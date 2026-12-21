@@ -49,11 +49,17 @@ class QuizAuthoring(ABC):
     async def create_set(self, imp: SetImport, created_by: str, now_ms: int) -> int:
         """Store an import as a draft, numbered max(seq)+1 in its bucket; returns the new id."""
 
-    @abstractmethod
-    async def set_status(self, set_id: int, status: str) -> None: ...
+    # Every write to an existing set takes the ``revision`` the caller read, or ``None``
+    # for no check. The check and the write are one step: when the set is no longer at
+    # that revision the write raises ``StaleRevision`` and stores nothing. Each accepted
+    # write raises the set's revision by one and (except delete) returns the new one.
+    # Raises ``NotFound``, having written nothing, when the set does not exist.
 
     @abstractmethod
-    async def set_visibility(self, set_id: int, visibility: str) -> None: ...
+    async def set_status(self, set_id: int, status: str, revision: int | None = None) -> int: ...
+
+    @abstractmethod
+    async def set_visibility(self, set_id: int, visibility: str, revision: int | None = None) -> int: ...
 
     @abstractmethod
     async def clone(self, set_id: int, created_by: str, now_ms: int) -> int:
@@ -64,21 +70,25 @@ class QuizAuthoring(ABC):
         """Every set in any status, with its attempt count."""
 
     @abstractmethod
+    async def attempt_count(self, set_id: int) -> int:
+        """How many attempts have been started on the set, open or finished."""
+
+    @abstractmethod
     async def get(self, set_id: int) -> QuizSetInfo | None:
         """A set in any status (drafts included), or ``None``."""
 
     @abstractmethod
-    async def delete(self, set_id: int) -> None:
-        """Hard-delete a set (questions/options cascade). Raises Conflict if it has attempts."""
+    async def delete(self, set_id: int, revision: int | None = None) -> None:
+        """Hard-delete a set (questions/options cascade). Its attempts stay, unlinked.
+        Does nothing when the set does not exist."""
 
     @abstractmethod
-    async def update(self, set_id: int, imp: SetImport, now_ms: int) -> None:
+    async def update(self, set_id: int, imp: SetImport, now_ms: int, revision: int | None = None) -> int:
         """Replace the set's mutable props and its questions/options, in place and in one
         transaction: all of it is stored, or the set is left exactly as it was. Allowed
         on a set with attempts (they read their own paper). A change of difficulty or
         style gives the set the next ``seq`` in its new group; raises Conflict, having
-        written nothing, if that number is taken all the same. Writes nothing when the
-        set does not exist."""
+        written nothing, if that number is taken all the same."""
 
     @abstractmethod
     async def questions(self, set_id: int) -> list[QuestionImport]:

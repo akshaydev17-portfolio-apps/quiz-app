@@ -32,7 +32,7 @@ def _set_ids(topics: dict) -> set[int]:
 class VisibilityCase(ApiCase):
     async def make_private(self, sid: int) -> None:
         got = await self.ok("POST", f"/admin/sets/{sid}/visibility", {"visibility": "private"}, ADMIN)
-        self.assertEqual(got, {"id": sid, "visibility": "private"})
+        self.assertEqual((got["id"], got["visibility"]), (sid, "private"))
 
     async def visibility_of(self, sid: int) -> str:
         return (await self.ok("GET", f"/admin/sets/{sid}", ident=ADMIN))["visibility"]
@@ -58,7 +58,8 @@ class SettingTest(VisibilityCase):
         await self.make_private(sid)
         self.assertEqual(await self.visibility_of(sid), "private")
         got = await self.ok("POST", f"/admin/sets/{sid}/visibility", {"visibility": "public"}, ADMIN)
-        self.assertEqual(got, {"id": sid, "visibility": "public"})
+        # Imported (1), published (2), made private (3), and now public again.
+        self.assertEqual(got, {"id": sid, "visibility": "public", "revision": 4})
         self.assertEqual(await self.visibility_of(sid), "public")
 
     async def test_the_toggle_works_on_a_draft(self):

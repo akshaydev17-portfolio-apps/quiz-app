@@ -106,7 +106,7 @@ class Handler(BaseHTTPRequestHandler):
     def _handle(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length).decode("utf-8", "replace") if length else None
-        body = decode_body(raw) if self.command in ("POST", "PUT", "PATCH") else None
+        body = decode_body(raw) if self.command in ("POST", "PUT", "PATCH", "DELETE") else None
         path = urlsplit(self.path).path
         try:
             with LOCK:

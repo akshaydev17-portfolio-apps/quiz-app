@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ..clock import Clock
-from ..errors import Conflict, NotFound
+from ..errors import Conflict, NotFound, StaleRevision
 from ..models import QuizSetInfo
 from ..ports import QuizAuthoring
 from ..validation import QuestionImport, SetImport
@@ -25,8 +25,28 @@ _NEXT_SEQ = (
 #: The index that keeps "Set N" unique within a (topic, subtopic, difficulty, style) group.
 _SEQ_INDEX = "uq_quiz_sets_bucket_seq"
 
+# The revision guard and the raise, in one assignment (ADR 0015). Binds: the revision
+# the caller read, twice.
+#
+# With none sent (NULL) the revision goes up by one. With one sent it goes up only if
+# the set is still at it; otherwise the CASE has no branch and yields NULL, which the
+# column's NOT NULL refuses, so the statement fails and takes its whole batch with it.
+# The check is therefore made by the write itself, not by a read before it: of two
+# writers who read the same revision, whichever runs second finds it already raised.
+_RAISE_REVISION = "revision = CASE WHEN ? IS NULL OR revision = ? THEN revision + 1 END"
+
+#: What the database says when that assignment refuses a stale write: sqlite3 raises
+#: IntegrityError with this text, and D1 raises its own error with the same text in it.
+_STALE = "NOT NULL constraint failed: quiz_sets.revision"
+
+
+def _is_stale(error: Exception, revision: int | None) -> bool:
+    return revision is not None and _STALE in str(error)
+
+
 # An edit's write to the set row. Binds: difficulty, style, difficulty, style, then the
-# assigned columns in order, then the set id.
+# assigned columns in order, the revision the caller read (twice), the time, then the
+# set id. Returns the revision it raised the set to, or no row when the set is gone.
 #
 # `seq` is decided here, in the statement that changes the group, so no other write can
 # land between reading the group's highest number and taking the next one (ADR 0016).
@@ -44,7 +64,7 @@ _UPDATE_SET = (
     "difficulty = ?, style = ?, title = ?, description = ?, "
     "time_limit_minutes = ?, scoring_policy = ?, shuffle_questions = ?, shuffle_options = ?, "
     "reveal_answers = ?, max_attempts = ?, visibility = COALESCE(?, visibility), "
-    "updated_at = ? WHERE id = ?"
+    f"{_RAISE_REVISION}, updated_at = ? WHERE id = ? RETURNING revision"
 )
 
 
@@ -112,15 +132,26 @@ class D1QuizAuthoring(QuizAuthoring):
                 for index, (body, correct) in enumerate(question.options)
             ])
 
-    async def set_status(self, set_id: int, status: str) -> None:
-        await self._db.prepare(
-            "UPDATE quiz_sets SET status = ?, updated_at = ? WHERE id = ?"
-        ).bind(status, self._clock.now_ms(), set_id).run()
+    async def set_status(self, set_id: int, status: str, revision: int | None = None) -> int:
+        return await self._set_column("status", status, set_id, revision)
 
-    async def set_visibility(self, set_id: int, visibility: str) -> None:
-        await self._db.prepare(
-            "UPDATE quiz_sets SET visibility = ?, updated_at = ? WHERE id = ?"
-        ).bind(visibility, self._clock.now_ms(), set_id).run()
+    async def set_visibility(self, set_id: int, visibility: str, revision: int | None = None) -> int:
+        return await self._set_column("visibility", visibility, set_id, revision)
+
+    async def _set_column(self, column: str, value: str, set_id: int, revision: int | None) -> int:
+        """Write one column of the set row and raise its revision, in one statement."""
+        try:
+            row = await self._db.prepare(
+                f"UPDATE quiz_sets SET {column} = ?, {_RAISE_REVISION}, updated_at = ? "
+                "WHERE id = ? RETURNING revision"
+            ).bind(value, revision, revision, self._clock.now_ms(), set_id).first()
+        except Exception as e:
+            if not _is_stale(e, revision):
+                raise
+            raise StaleRevision(revision) from None
+        if row is None:
+            raise NotFound("quiz set not found")
+        return row["revision"]
 
     async def clone(self, set_id: int, created_by: str, now_ms: int) -> int:
         source = await self._db.prepare("SELECT * FROM quiz_sets WHERE id = ?").bind(set_id).first()
@@ -176,15 +207,32 @@ class D1QuizAuthoring(QuizAuthoring):
         row = await self._db.prepare(f"{QUIZ_SET_SELECT} WHERE s.id = ?").bind(set_id).first()
         return quiz_set_from_row(row) if row else None
 
-    async def delete(self, set_id: int) -> None:
+    async def attempt_count(self, set_id: int) -> int:
+        return (await self._db.prepare(
+            "SELECT COUNT(*) AS n FROM attempts WHERE set_id = ?"
+        ).bind(set_id).first())["n"]
+
+    async def delete(self, set_id: int, revision: int | None = None) -> None:
         # A delete removes the catalogue and nothing else. Attempts keep their own copy
         # of what they were served and `attempts.set_id` is ON DELETE SET NULL, so their
         # score, name and per-question breakdown survive untouched — deleting a quiz is
         # an authoring act and must not rewrite a solver's record.
         # questions/options cascade; blobs are the caller's business.
-        await self._db.prepare("DELETE FROM quiz_sets WHERE id = ?").bind(set_id).run()
+        #
+        # One batch: the first statement is the revision guard, so a delete that names a
+        # revision the set has left fails there and removes nothing.
+        try:
+            await self._db.batch([
+                self._db.prepare(f"UPDATE quiz_sets SET {_RAISE_REVISION} WHERE id = ?").bind(
+                    revision, revision, set_id),
+                self._db.prepare("DELETE FROM quiz_sets WHERE id = ?").bind(set_id),
+            ])
+        except Exception as e:
+            if not _is_stale(e, revision):
+                raise
+            raise StaleRevision(revision) from None
 
-    async def update(self, set_id: int, imp: SetImport, now_ms: int) -> None:
+    async def update(self, set_id: int, imp: SetImport, now_ms: int, revision: int | None = None) -> int:
         # Safe to edit a set that has been played: attempts read their own paper and
         # never these rows, so an edit is invisible to them and visible to the next one.
         #
@@ -192,21 +240,28 @@ class D1QuizAuthoring(QuizAuthoring):
         # removal of its old questions (options cascade) and every new question and
         # option commit together or not at all. A failure part-way leaves the set as it
         # was, which matters because the set may be published and being served.
+        #
+        # The set row is written first, and that statement carries the revision guard:
+        # an edit that names a revision the set has left fails there, before anything of
+        # the set has been touched, and the batch ends with it.
         statements = [
             self._db.prepare(_UPDATE_SET).bind(
                 imp.difficulty, imp.style, imp.difficulty, imp.style,
                 imp.difficulty, imp.style, imp.title, imp.description, imp.time_limit_minutes,
                 imp.scoring_policy, int(imp.shuffle_questions), int(imp.shuffle_options),
-                int(imp.reveal_answers), imp.max_attempts, imp.visibility, now_ms, set_id,
+                int(imp.reveal_answers), imp.max_attempts, imp.visibility,
+                revision, revision, now_ms, set_id,
             ),
             # Replace the questions; options cascade. Only future attempts see this.
             self._db.prepare("DELETE FROM questions WHERE set_id = ?").bind(set_id),
             *self._question_statements(set_id, imp.questions),
         ]
         try:
-            await self._db.batch(statements)
+            results = await self._db.batch(statements)
         except Exception as e:
             # sqlite3.IntegrityError locally; D1 raises its own error with the same message.
+            if _is_stale(e, revision):
+                raise StaleRevision(revision) from None
             # The number is taken in the same statement that reads the group's highest, so
             # this needs a rival write inside that statement; it is refused, not crashed on.
             if _SEQ_INDEX not in str(e):
@@ -215,6 +270,10 @@ class D1QuizAuthoring(QuizAuthoring):
                 "another set already has this set's number in its new difficulty and style "
                 "group; nothing was saved, so save again"
             ) from None
+        written = results[0].results
+        if not written:
+            raise NotFound("quiz set not found")  # deleted in the meantime; nothing was inserted
+        return written[0]["revision"]
 
     def _question_statements(self, set_id: int, questions) -> list:
         """The inserts for a set's questions and options, for one batch.

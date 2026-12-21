@@ -1,5 +1,5 @@
 """Migrations over a live database's data: 0003 backfills papers, 0004 adds visibility,
-0005 adds subjective.
+0005 adds subjective, 0010 adds the set revision.
 
 0003 is the one migration that touches data it did not create, so it gets its own
 test: build a pre-0003 database by hand, seed it the way the old schema would have,
@@ -55,14 +55,17 @@ INSERT INTO attempt_selections (attempt_id, question_id, option_id) VALUES ('pau
 """
 
 
-def _migrated_from(seed_before: str, seed: str) -> SqliteD1:
-    """Every migration before ``seed_before`` (a file name), then ``seed``, then the rest.
+def _migrated_from(seed_before: str, seed: str, stop_before: str | None = None) -> SqliteD1:
+    """Every migration before ``seed_before`` (a file name), then ``seed``, then the rest,
+    or the rest up to but not including ``stop_before``.
 
     The repositories read the schema as it is at head, so a test of one migration's
     backfill applies every later migration too before using them."""
     db = SqliteD1(":memory:")
     paths = sorted(MIGRATIONS.glob("*.sql"))
     for path in paths:
+        if path.name == stop_before:
+            break
         if path.name == seed_before:
             db.executescript(seed)
         db.executescript(path.read_text())
@@ -619,6 +622,70 @@ class SubjectiveMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
         await self.fails(entry, -1)
         await self.db.prepare(entry).bind(None).run()           # no cap is allowed
         await self.fails(entry, 5)                              # one entry per key and model
+
+
+class SetRevisionMigrationTest(unittest.IsolatedAsyncioTestCase):
+    """0010 adds quiz_sets.revision. Every set that exists already reads as revision 1,
+    and nothing else in the database moves."""
+
+    FILE = "0010_set_revision.sql"
+
+    async def asyncSetUp(self):
+        self.db = _pre_migration_db()  # seeded before 0003, then every migration
+
+    async def rows(self, sql, *params):
+        return [dict(r) for r in (await self.db.prepare(sql).bind(*params).all()).results]
+
+    def test_it_is_one_added_column_and_nothing_else(self):
+        # Additive by construction: no UPDATE, no rebuild, no other table.
+        body = "\n".join(
+            line for line in (MIGRATIONS / self.FILE).read_text().splitlines()
+            if not line.lstrip().startswith("--")
+        )
+        statements = [" ".join(part.split()) for part in body.split(";") if part.strip()]
+        self.assertEqual(statements, ["ALTER TABLE quiz_sets ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"])
+
+    def test_it_is_the_last_migration_so_it_is_applied_after_every_other(self):
+        self.assertEqual(sorted(path.name for path in MIGRATIONS.glob("*.sql"))[-1], self.FILE)
+
+    async def test_existing_sets_start_at_revision_1(self):
+        self.assertEqual(await self.rows("SELECT id, revision FROM quiz_sets"), [{"id": 3, "revision": 1}])
+
+    async def test_new_rows_default_to_revision_1(self):
+        await self.db.prepare(
+            "INSERT INTO quiz_sets (id, topic_id, style, seq, scoring_policy, status, created_by, "
+            "created_at, updated_at) VALUES (4, 1, 'standard', 2, 'partial', 'draft', 'a@x.com', 1, 1)"
+        ).run()
+        self.assertEqual(await self.rows("SELECT revision FROM quiz_sets WHERE id = 4"), [{"revision": 1}])
+
+    async def test_a_revision_is_never_null(self):
+        # What the guard leans on: a stale write sets it to NULL and is refused whole.
+        with self.assertRaises(sqlite3.IntegrityError) as caught:
+            await self.db.prepare("UPDATE quiz_sets SET revision = NULL WHERE id = 3").run()
+        self.assertIn("NOT NULL constraint failed: quiz_sets.revision", str(caught.exception))
+
+    async def test_the_set_its_questions_and_its_attempts_are_untouched(self):
+        before = _migrated_from("0003_attempt_papers.sql", SEED, stop_before=self.FILE)
+        tables = ("quiz_sets", "questions", "options", "attempts", "attempt_questions", "attempt_options",
+                  "attempt_selections", "attempt_results")
+        for table in tables:
+            was = [dict(r) for r in (await before.prepare(f"SELECT * FROM {table} ORDER BY 1, 2").all()).results]
+            now = [{k: v for k, v in row.items() if k != "revision"}
+                   for row in await self.rows(f"SELECT * FROM {table} ORDER BY 1, 2")]
+            self.assertEqual(now, was, table)
+        self.assertEqual(await self.rows("PRAGMA foreign_key_check"), [])
+
+    async def test_a_worker_from_before_the_migration_still_writes_sets(self):
+        # If the deploy stops between the migration and the Worker, the old Worker runs
+        # against the new column. Its statements name their columns and never this one.
+        await self.db.prepare(
+            "UPDATE quiz_sets SET status = ?, updated_at = ? WHERE id = ?"
+        ).bind("archived", 2, 3).run()
+        await self.db.prepare("UPDATE quiz_sets SET visibility = ?, updated_at = ? WHERE id = ?").bind(
+            "private", 2, 3).run()
+        self.assertEqual(await self.rows("SELECT status, visibility, revision FROM quiz_sets WHERE id = 3"),
+                         [{"status": "archived", "visibility": "private", "revision": 1}])
+
 
 if __name__ == "__main__":
     unittest.main()

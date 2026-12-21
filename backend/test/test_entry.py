@@ -8,6 +8,7 @@ Run:  python3 test/test_entry.py
 from __future__ import annotations
 
 import importlib
+import json
 import sys
 import types
 import unittest
@@ -149,6 +150,75 @@ class WorkerPostTest(unittest.IsolatedAsyncioTestCase):
                                            None, 10.0)
         [(_, init)] = self.sent
         self.assertEqual((init["method"], "body" in init), ("GET", False))
+
+
+class FetchTest(unittest.IsolatedAsyncioTestCase):
+    """``Default.fetch`` end to end over the SQLite stand-in: which requests it reads a
+    body from. Deleting a set may name the revision it read, so DELETE is one of them."""
+
+    ADMIN = "admin@example.com"
+
+    async def asyncSetUp(self):
+        sys.path.insert(0, str(BACKEND / "test"))
+        from helpers import fresh_db, sample_import
+
+        self.sample_import = sample_import
+        # The outbound-HTTP shim needs the Workers runtime; nothing here sends anything.
+        self.saved = sys.modules.get("quiz_app.worker_http", _MISSING)
+        shim = types.ModuleType("quiz_app.worker_http")
+        shim.worker_send = None
+        sys.modules["quiz_app.worker_http"] = shim
+
+        class Access:
+            async def getIdentity(self):
+                return types.SimpleNamespace(email=FetchTest.ADMIN)
+
+        self.worker = entry.Default()
+        self.worker.env = types.SimpleNamespace(DB=fresh_db(), ADMIN_EMAILS=self.ADMIN)
+        self.worker.ctx = types.SimpleNamespace(access=Access())
+
+    async def asyncTearDown(self):
+        if self.saved is _MISSING:
+            sys.modules.pop("quiz_app.worker_http", None)
+        else:
+            sys.modules["quiz_app.worker_http"] = self.saved
+
+    async def send(self, method: str, path: str, body=None):
+        class Request:
+            url = f"https://akshayprabhakant.com/quiz/api{path}"
+
+            async def text(self):
+                return "" if body is None else json.dumps(body)
+
+        Request.method = method
+        response = await self.worker.fetch(Request())
+        return response.status, json.loads(response.body) if response.body else None
+
+    async def test_a_delete_reads_its_body_so_a_stale_revision_is_refused(self):
+        _, made = await self.send("POST", "/admin/sets", self.sample_import())
+        path = f"/admin/sets/{made['id']}"
+        await self.send("POST", f"{path}/publish")  # the set moves on to revision 2
+
+        status, body = await self.send("DELETE", path, {"revision": 1})
+        self.assertEqual((status, body["code"]), (409, "stale_revision"))
+        self.assertEqual((await self.send("GET", path))[0], 200)
+
+        self.assertEqual(await self.send("DELETE", path, {"revision": 2}), (204, None))
+        self.assertEqual((await self.send("GET", path))[0], 404)
+
+    async def test_a_delete_with_no_body_still_deletes(self):
+        _, made = await self.send("POST", "/admin/sets", self.sample_import())
+        self.assertEqual(await self.send("DELETE", f"/admin/sets/{made['id']}"), (204, None))
+
+    async def test_a_get_never_reads_a_body(self):
+        class Request:
+            method = "GET"
+            url = "https://akshayprabhakant.com/quiz/api/me"
+
+            async def text(self):
+                raise AssertionError("a GET's body was read")
+
+        self.assertEqual((await self.worker.fetch(Request())).status, 200)
 
 
 if __name__ == "__main__":

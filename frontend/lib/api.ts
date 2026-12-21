@@ -35,16 +35,20 @@ export const AUTH_RETRY_DELAY_MS = 300;
  * `signedOut` marks the one 401 that came from Cloudflare Access rather than the
  * Worker: the request carried no Access session at all, so Access redirected it
  * to its sign-in page. A real 401 from the Worker means a session it failed to read.
+ *
+ * `code` is the fixed word the Worker sends beside some errors (`stale_revision`).
  */
 export class ApiError extends Error {
   readonly status: number;
   readonly signedOut: boolean;
+  readonly code: string | undefined;
 
-  constructor(status: number, message: string, signedOut = false) {
+  constructor(status: number, message: string, signedOut = false, code?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.signedOut = signedOut;
+    this.code = code;
   }
 }
 
@@ -60,6 +64,14 @@ export function isSessionExpired(error: unknown): boolean {
  */
 export function isSignedOut(error: unknown): boolean {
   return error instanceof ApiError && error.signedOut;
+}
+
+/**
+ * True when a save was refused because the set was written by someone else after this
+ * page read it. Nothing was saved, and saving again from this page will be refused again.
+ */
+export function isStaleRevision(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.code === 'stale_revision';
 }
 
 /**
@@ -93,9 +105,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (res.type === 'opaqueredirect') throw new ApiError(401, 'not signed in', true);
   if (res.status === 401) throw new ApiError(401, 'session expired');
   if (res.status === 204) return undefined as T;
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string; code?: string };
   if (!res.ok) {
-    throw new ApiError(res.status, data.error ?? `Request failed: HTTP ${res.status}`);
+    throw new ApiError(res.status, data.error ?? `Request failed: HTTP ${res.status}`, false, data.code);
   }
   return data;
 }
@@ -197,7 +209,10 @@ export const adminClone = (setId: number) =>
 export const adminDelete = (setId: number) => send<void>('DELETE', `/admin/sets/${id(setId)}`);
 /** The set with its questions and answer key, for the in-place editor. */
 export const getAdminSet = (setId: number) => request<AdminSetDetail>(`/admin/sets/${id(setId)}`);
-/** Replace the set's props and questions in place. */
+/**
+ * Replace the set's props and questions in place. With the `revision` that was read in
+ * the body, the save is refused (see `isStaleRevision`) if the set has been written since.
+ */
 export const updateAdminSet = (setId: number, body: unknown) =>
   send<ImportResult>('PUT', `/admin/sets/${id(setId)}`, body);
 

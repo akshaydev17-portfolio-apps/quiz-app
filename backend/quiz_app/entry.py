@@ -54,7 +54,8 @@ class Default(WorkerEntrypoint):
     async def fetch(self, request):
         method = str(request.method).upper()
         body = None
-        if method in ("POST", "PUT", "PATCH"):
+        # DELETE too: deleting a set may name the revision it read (ADR 0015).
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
             body = decode_body(str(await request.text()))
         identity = await CloudflareAccessIdentity(getattr(self, "ctx", None)).identify(request)
         from .worker_http import worker_send  # Worker-only: needs the js and pyodide modules
