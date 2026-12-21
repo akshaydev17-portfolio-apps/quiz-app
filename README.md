@@ -72,8 +72,13 @@ claude plugin install quiz-tools@quiz-app --scope user
 dsh plugin --profile web add file:"$PWD/tools"
 ```
 
-**Full instructions — first-run Gmail setup, usage, troubleshooting, what it leaves
-on disk — are in [`tools/README.md`](tools/README.md).**
+The plugin also carries a local MCP server, read-only so far: it lists the sets, reads
+one as an outline or a single question, exports one to a file and validates a quiz file,
+signed in through `cloudflared`
+([ADR 0012](docs/adr/0012-authoring-moves-from-two-skills-to-an-mcp-server.md)).
+
+**Full instructions — first-run Gmail setup, usage, the MCP server, troubleshooting,
+what it leaves on disk — are in [`tools/README.md`](tools/README.md).**
 
 ## Repo layout
 

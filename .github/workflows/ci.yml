@@ -74,6 +74,17 @@ jobs:
         working-directory: backend
         run: uv run pytest -q
 
+      # ── quiz MCP server (tools/server) ───────────────────────────────────
+      # The plugin's local MCP server, run from source by uv with its own lock
+      # file. Its tests drive the backend's real Api over SQLite in one
+      # process, hold the plugin's copy of the validator to the backend's (the
+      # one parity test, docs/adr/0023), and start the server with the exact
+      # command in tools/.mcp.json. Nothing here reaches the live app: the
+      # live test is opt-in (QUIZ_MCP_LIVE=1), and that is never set in CI.
+      - name: MCP server — tests
+        working-directory: tools/server
+        run: uv run --frozen pytest -q
+
       # ── frontend ─────────────────────────────────────────────────────────
       - uses: actions/setup-node@v4
         with:

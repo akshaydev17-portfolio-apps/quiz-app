@@ -1,34 +1,32 @@
-"""The quiz-tools plugin's validator is a copy of the backend's, so a file the plugin
-passes cannot fail on upload. This runs the same payloads through both and requires the
-same result from each: the same parsed set, or the same error message.
+"""The plugin's validator is a copy of the backend's, so a file the plugin passes cannot
+fail on upload (docs/adr/0023). The copy lives in this package
+(``quiz_tools_mcp/quiz_validation.py``), where the ``validate_quiz`` tool and the two
+skills' scripts load it from. This is the one parity test: it runs the same payloads
+through both and requires the same result from each, the same parsed set or the same
+error message, and requires the two files to be the same text below their headers.
+That the copy runs with nothing installed is held by test_plugin.py, which runs the
+skills' scripts on a Python that has none of this package's dependencies.
 
-Run:  python3 test/test_plugin_validator.py
+Run:  uv run pytest tests/test_validator_parity.py   (in tools/server)
 """
 
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
-import sys
 import unittest
+from pathlib import Path
 
-import helpers  # noqa: F401  (sys.path)
+from support import BACKEND, sample_import  # puts the backend on sys.path
 
-from helpers import BACKEND, sample_import
-from quiz_app import validation as backend_validation
+from quiz_app import validation as backend_validation  # noqa: E402
 
-PLUGIN_COPY = BACKEND.parent / "tools" / "quiz_validation.py"
+from quiz_tools_mcp import quiz_validation as plugin_validation  # noqa: E402
 
-
-def load_plugin_validator():
-    spec = importlib.util.spec_from_file_location("plugin_quiz_validation", PLUGIN_COPY)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-plugin_validation = load_plugin_validator()
+PLUGIN_COPY = Path(plugin_validation.__file__)
+BACKEND_SOURCE = BACKEND / "quiz_app" / "validation.py"
+#: The first line the two files share: above it each has its own header and imports
+#: (the copy defines ``Invalid`` itself, where the backend imports it from ``errors``).
+SHARED_FROM = "# A set's own ``scoring_policy`` no longer decides how an attempt is marked"
 
 
 def outcome(module, payload, update: bool = False):
@@ -72,12 +70,25 @@ CASES = {
     "a subjective question with no model answer": (with_questions(subjective(model_answer="  ")), "invalid"),
     "a model answer on a choice question": (with_questions({**CHOICE, "model_answer": "x"}), "invalid"),
     "an unknown question type": (with_questions(subjective(type="essay")), "invalid"),
+    "a private set": (sample_import(visibility="private"), "ok"),
+    "an unknown visibility": (sample_import(visibility="hidden"), "invalid"),
+    "several problems at once": (
+        sample_import(difficulty="brutal", style="essay", time_limit_minutes=0, max_attempts=-1, questions=[]), "invalid"),
+    "a question with one option and none correct": (
+        sample_import(questions=[{"prompt": "p", "options": [{"body": "a", "correct": False}]}]), "invalid"),
+}
+#: Import only: an edit takes no topic, so these have no in-place counterpart.
+IMPORT_ONLY = {
+    "no topic": ({k: v for k, v in sample_import().items() if k != "topic"}, "invalid"),
+    "a topic slug with a capital letter": (sample_import(topic={"slug": "RAG", "name": "RAG"}), "invalid"),
+    "a topic with no slug, as an export has it": (sample_import(topic={"slug": None, "name": "RAG"}), "invalid"),
+    "a payload that is not an object": ([sample_import()], "invalid"),
 }
 
 
-class PluginValidatorTest(unittest.TestCase):
+class ValidatorParityTest(unittest.TestCase):
     def test_the_plugin_and_the_backend_agree_on_every_payload(self):
-        for name, (payload, expected) in CASES.items():
+        for name, (payload, expected) in {**CASES, **IMPORT_ONLY}.items():
             with self.subTest(case=name):
                 backend = outcome(backend_validation, payload)
                 self.assertEqual(backend[0], expected, backend[1])
@@ -89,6 +100,16 @@ class PluginValidatorTest(unittest.TestCase):
                 backend = outcome(backend_validation, body_of(payload), update=True)
                 self.assertEqual(backend[0], expected, backend[1])
                 self.assertEqual(outcome(plugin_validation, body_of(payload), update=True), backend)
+
+    def test_the_copy_is_the_backends_text_below_the_two_headers(self):
+        """The copy's contract is its text: it is the backend's file, re-copied below its header
+        (docs/adr/0023). A rule changed in the backend and not re-copied fails here even when no
+        payload above meets it."""
+        def shared(source: Path) -> str:
+            text = source.read_text(encoding="utf-8")
+            self.assertEqual(text.count(SHARED_FROM), 1, source)
+            return text[text.index(SHARED_FROM):]
+        self.assertEqual(shared(PLUGIN_COPY), shared(BACKEND_SOURCE))
 
 
 if __name__ == "__main__":

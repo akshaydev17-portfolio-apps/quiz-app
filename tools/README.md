@@ -13,6 +13,7 @@ self-check the set, then upload and publish it without touching a form.
 Part of the [`quiz-app`](../README.md) repository — the app these quizzes are
 published to.
 
+[**The MCP server**](#the-mcp-server-read-only-so-far) |
 [**Install (Claude Code)**](#install-claude-code) |
 [**Install (DSH)**](#install-dsh) |
 [**First run**](#first-run-per-machine) |
@@ -33,6 +34,48 @@ published to.
 
 Ask in plain language — "make me a quiz on Raft consensus", then "upload it" — or
 run them directly as `/quiz-tools:quiz-create` and `/quiz-tools:quiz-upload`.
+
+## The MCP server (read-only so far)
+
+The plugin also carries a local MCP server, `quiz`, at [`server/`](server): the first step
+of moving authoring from the two skills to tools
+([ADR 0012](../docs/adr/0012-authoring-moves-from-two-skills-to-an-mcp-server.md)). It
+reads the app as its signed-in admin and cannot change it: it sends nothing but `GET`s,
+to three addresses.
+
+| Tool | What it returns |
+| --- | --- |
+| `whoami` | who is signed in, and whether they are an admin |
+| `list_quizzes` | every set: id, name, topic, status, visibility, question and attempt counts |
+| `get_quiz` | one set's settings and an outline of its questions, never their full text |
+| `get_question` | one question in full, by its position |
+| `export_quiz` | writes a whole set to a new JSON file; returns the path and counts |
+| `validate_quiz` | checks a quiz JSON file with the app's own validator: counts, warnings, or every error |
+
+It signs in through `cloudflared`, as the graph-notes server does
+([ADR 0013](../docs/adr/0013-the-mcp-server-signs-in-through-cloudflared.md)). The first
+sign-in for the quiz app needs one browser login:
+
+```sh
+cloudflared access login https://akshayprabhakant.com/quiz/signin
+```
+
+It needs `uv` and `cloudflared` on the machine. The skills below are unchanged and still
+upload the way they did. The plugin's version has not changed for this, so a copy already
+installed at this version does not pick the server up by updating; try it from a checkout:
+
+```sh
+claude --plugin-dir ./quiz-app/tools
+```
+
+Its tests run offline against the backend's real API over SQLite:
+
+```sh
+cd server && uv run --frozen pytest -q
+```
+
+The live test only reads, is opt-in, and is for the owner to run, after the browser
+login above: `QUIZ_MCP_LIVE=1 uv run --frozen pytest tests/test_live.py -s`.
 
 ## Install (Claude Code)
 
