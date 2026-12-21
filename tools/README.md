@@ -4,7 +4,7 @@
 
 # quiz-tools
 
-![version](https://img.shields.io/github/package-json/v/akshayDev17/quiz-app?filename=tools%2Fpackage.json&label=version&color=3a4bd8)
+![version](https://img.shields.io/github/package-json/v/akshaydev17-portfolio-apps/quiz-app?filename=tools%2Fpackage.json&label=version&color=3a4bd8)
 ![license](https://img.shields.io/badge/license-MIT-0f1220)
 
 Two skills that author quiz sets for `/quiz` and ship them hands-off — write and
@@ -37,7 +37,7 @@ run them directly as `/quiz-tools:quiz-create` and `/quiz-tools:quiz-upload`.
 ## Install (Claude Code)
 
 ```sh
-claude plugin marketplace add akshayDev17/quiz-app
+claude plugin marketplace add akshaydev17-portfolio-apps/quiz-app
 claude plugin install quiz-tools@quiz-app --scope user
 ```
 

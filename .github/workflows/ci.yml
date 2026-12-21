@@ -110,7 +110,7 @@ jobs:
       # `build:check`: wrangler.jsonc serves out/, which only `build` writes.
       - uses: actions/checkout@v6
         with:
-          repository: akshayDev17/site-themes
+          repository: akshaydev17-portfolio-apps/site-themes
           ref: main
           path: site-themes
 

@@ -1,4 +1,4 @@
-// <site-slot>: a place site-shell (akshayDev17/site-themes, shell/) fills at the
+// <site-slot>: a place site-shell (akshaydev17-portfolio-apps/site-themes, shell/) fills at the
 // edge from the site's app list. The element stays; only its content is replaced,
 // so what the app renders inside it is the fallback.
 import type { DetailedHTMLProps, HTMLAttributes } from 'react';

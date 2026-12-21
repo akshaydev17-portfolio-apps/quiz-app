@@ -1,6 +1,6 @@
 // Shared by the site-shell tests: one `wrangler dev` session per test over the
 // static export, with no Cloudflare account. It needs the export (`npm run
-// build`, which writes out/) and a checkout of akshayDev17/site-themes in
+// build`, which writes out/) and a checkout of akshaydev17-portfolio-apps/site-themes in
 // SITE_THEMES_DIR.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -52,7 +52,7 @@ export const TAILS = {
 };
 
 before(() => {
-  assert.ok(siteThemes, 'set SITE_THEMES_DIR to a checkout of akshayDev17/site-themes');
+  assert.ok(siteThemes, 'set SITE_THEMES_DIR to a checkout of akshaydev17-portfolio-apps/site-themes');
   assert.ok(existsSync(SHELL), `no site-shell config at ${SHELL}`);
   assert.ok(existsSync(join(out, 'index.html')), 'no static export: run `npm run build` first');
 });

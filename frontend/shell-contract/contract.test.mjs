@@ -1,7 +1,7 @@
 // The frontend Worker against the real site-shell, in local workerd: each test
 // is one `wrangler dev` session over the static export (harness.mjs). It needs
 // the export (`npm run build`, which writes out/) and a checkout of
-// akshayDev17/site-themes:
+// akshaydev17-portfolio-apps/site-themes:
 //
 //   SITE_THEMES_DIR=/path/to/site-themes npm run test:shell
 import assert from 'node:assert/strict';

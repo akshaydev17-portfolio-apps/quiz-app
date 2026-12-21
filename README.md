@@ -5,7 +5,7 @@
 # The Quiz Room
 
 [![live](https://img.shields.io/badge/live-akshayprabhakant.com%2Fquiz-3a4bd8)](https://akshayprabhakant.com/quiz)
-[![CI](https://github.com/akshayDev17/quiz-app/actions/workflows/ci.yml/badge.svg)](https://github.com/akshayDev17/quiz-app/actions/workflows/ci.yml)
+[![CI](https://github.com/akshaydev17-portfolio-apps/quiz-app/actions/workflows/ci.yml/badge.svg)](https://github.com/akshaydev17-portfolio-apps/quiz-app/actions/workflows/ci.yml)
 
 Invite-only, timed, multiple-choice quizzes. Questions live in **sets** under
 **topics**; a question has any number of options and any number of them may be
@@ -65,7 +65,7 @@ JSON. It lives in this repo at **[`tools/`](tools/README.md)** and gives two ski
 
 ```sh
 # Claude Code
-claude plugin marketplace add akshayDev17/quiz-app
+claude plugin marketplace add akshaydev17-portfolio-apps/quiz-app
 claude plugin install quiz-tools@quiz-app --scope user
 
 # DSH
