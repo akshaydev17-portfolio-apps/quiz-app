@@ -1,5 +1,5 @@
 /* site-shell fallback: Classic Light when the shared tokens are missing.
-   A verbatim copy of akshayDev17/site-themes shell/generated/fallback.css. The
+   A verbatim copy of akshaydev17-portfolio-apps/site-themes shell/generated/fallback.css. The
    shared tokens come from the theme block site-shell adds to every page's
    <head>, and many rules here use them with no var() fallback. If that block is
    ever missing (site-shell down, or `next dev`, which has no Worker), this

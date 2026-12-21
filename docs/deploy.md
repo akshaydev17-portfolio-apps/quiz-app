@@ -226,7 +226,7 @@ empty list, so it deploys fine but nobody is an admin and `/quiz/admin` shows
 "Not available".
 
 **The shared site theme: site-shell.** The frontend Worker binds the Worker
-`site-shell` (`akshayDev17/site-themes`, `shell/`) as `SHELL` and passes every
+`site-shell` (`akshaydev17-portfolio-apps/site-themes`, `shell/`) as `SHELL` and passes every
 200 HTML page through its `compose()`, which inserts the theme's boot script and
 tokens right after `<meta charset>`, plus the script that defines the masthead's
 `<site-theme-picker>`. The app bundles no theme code of its own, so a theme or
@@ -248,7 +248,7 @@ which does not yet exist").
 
 ## E. CI (deploy on push)
 
-In github.com/akshayDev17/quiz-app → Settings → Environments, create
+In github.com/akshaydev17-portfolio-apps/quiz-app → Settings → Environments, create
 `production`, then add two **environment secrets**. GitHub secrets are per-repo
 and cannot be copied across or read back, so both must be entered again:
 
@@ -265,7 +265,7 @@ and cannot be copied across or read back, so both must be entered again:
 `.github/workflows/ci.yml` runs the tests on every push and pull request,
 including the export tests (`npm run test:export`: no bundled theme, the picker
 element, tokens only in the fallback), the site-shell contract: the static export
-served by `wrangler dev` with `akshayDev17/site-themes` `main`'s site-shell
+served by `wrangler dev` with `akshaydev17-portfolio-apps/site-themes` `main`'s site-shell
 (`npm run test:shell`), and each composed page hydrating in headless Chrome with
 no console error, an upgraded `<site-theme-picker>` and the site path still in
 the masthead after hydration and after a client-side navigation, and each unbound
@@ -376,7 +376,7 @@ Tests:
 cd backend  && for t in test/test_*.py; do python3 $t || exit 1; done && uv run pytest -q
 cd frontend && npm run test:lib && npm run test:worker && npm run build:check
 
-# the export, then the Worker with the real site-shell (needs out/ and a checkout of akshayDev17/site-themes)
+# the export, then the Worker with the real site-shell (needs out/ and a checkout of akshaydev17-portfolio-apps/site-themes)
 cd frontend && NEXT_PUBLIC_API_BASE= npm run build && npm run test:export && SITE_THEMES_DIR=../../site-themes npm run test:shell
 # the same pages in a local Google Chrome: no hydration or console error, picker upgraded; Classic Light unbound
 cd frontend && SITE_THEMES_DIR=../../site-themes npm run test:hydration

@@ -21,7 +21,7 @@
  * to GitHub Pages, so a same-origin Location is re-prefixed on the way out.
  *
  * Every HTML page then passes through site-shell (the `SHELL` service binding,
- * akshayDev17/site-themes `shell/`), which adds the shared site theme to the
+ * akshaydev17-portfolio-apps/site-themes `shell/`), which adds the shared site theme to the
  * page's <head> as it streams out and fills the masthead's site path slot; the
  * app bundles no theme code of its own.
  * `/quiz/_site/*` and `/_site/*` forward to site-shell's own files (its picker

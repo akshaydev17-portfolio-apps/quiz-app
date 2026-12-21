@@ -398,7 +398,7 @@ The quiz must look like part of the same site as `my-github-io/index.html` and
 `ai-chat-archive`. It uses their shared palette and type, not its own:
 
 - **Tokens**: colours, elevation, card radius and fonts come from the shared
-  site theme, which site-shell (`akshayDev17/site-themes`, `shell/`) adds at
+  site theme, which site-shell (`akshaydev17-portfolio-apps/site-themes`, `shell/`) adds at
   the edge: the frontend Worker passes every page through it, and it inlines
   the boot script and tokens in `<head>` and adds its picker script
   (`/_site/<id>/site.js`). Nothing theme-related is bundled into the build; a

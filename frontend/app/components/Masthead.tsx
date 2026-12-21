@@ -128,7 +128,7 @@ async function fetchComposedRow(pathname: string): Promise<string | null> {
  * site's home and to every other app.
  *
  * The site path is the shared switcher, `<site-slot name="site-path">`, which site-shell
- * (akshayDev17/site-themes, shell/) fills at the edge from the site's app list: the site
+ * (akshaydev17-portfolio-apps/site-themes, shell/) fills at the edge from the site's app list: the site
  * row, and on pages below the quiz home the page's trail on its own line under it. `tail`
  * is this page's crumbs after "Quiz Room", passed as `data-tail`. React must never replace
  * what site-shell put there, so the slot renders through dangerouslySetInnerHTML with

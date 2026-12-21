@@ -1,5 +1,5 @@
 // <site-theme-picker>: the shared theme picker, a custom element defined by
-// site-shell's /_site/<build>/site.js (akshayDev17/site-themes, shell/).
+// site-shell's /_site/<build>/site.js (akshaydev17-portfolio-apps/site-themes, shell/).
 import type { DetailedHTMLProps, HTMLAttributes } from 'react';
 
 declare module 'react' {
