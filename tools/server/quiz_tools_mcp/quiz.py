@@ -71,8 +71,6 @@ def outline(questions: list[dict]) -> list[dict]:
         if row["kind"] == "choice":
             options = question.get("options") or []
             row |= {"option_count": len(options), "correct_count": sum(1 for o in options if o.get("correct") is True)}
-        else:
-            row["key_point_count"] = len(question.get("key_points") or [])
         rows.append(row)
     return rows
 

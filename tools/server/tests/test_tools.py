@@ -129,8 +129,7 @@ def test_get_quiz_gives_the_settings_and_an_outline(app):
          "option_count": 2, "correct_count": 1},
         {"position": 4, "kind": "choice", "prompt_start": LONG_PROMPT[:80] + "…", "option_count": 4, "correct_count": 2},
         {"position": 5, "kind": "subjective",
-         "prompt_start": written()["prompt"][:80] + "…",
-         "key_point_count": 2},
+         "prompt_start": written()["prompt"][:80] + "…"},
     ]
 
 
@@ -142,7 +141,7 @@ def test_get_quiz_leaks_no_full_question_text(app):
         assert text not in said, text
     assert LONG_PROMPT[:80] in said and LONG_PROMPT[:81] not in said
     for row in result.data["outline"]:
-        assert set(row) <= {"position", "kind", "prompt_start", "option_count", "correct_count", "key_point_count"}
+        assert set(row) <= {"position", "kind", "prompt_start", "option_count", "correct_count"}
         assert len(row["prompt_start"]) <= 81
     # The stand-in holds the full text, so its absence above is the tool's doing.
     assert all(text in json.dumps(app.edge.as_user("GET", "/admin/sets/1")) for text in FULL_TEXT)
