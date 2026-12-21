@@ -74,7 +74,8 @@ dsh plugin --profile web add file:"$PWD/tools"
 
 The plugin also carries a local MCP server, read-only so far: it lists the sets, reads
 one as an outline or a single question, exports one to a file and validates a quiz file,
-signed in through `cloudflared`
+signed in through `cloudflared`, and it serves the house rules for writing a quiz as a
+guide. Both skills are to be retired in its favour at a later plugin release
 ([ADR 0012](docs/adr/0012-authoring-moves-from-two-skills-to-an-mcp-server.md)).
 
 **Full instructions — first-run Gmail setup, usage, the MCP server, troubleshooting,

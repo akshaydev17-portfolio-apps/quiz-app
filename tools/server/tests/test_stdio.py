@@ -140,6 +140,7 @@ def stdio(edge, tmp_path):
                                           "clientInfo": {"name": "raw-stdio-test", "version": "0"}})
     assert hello["result"]["serverInfo"]["name"] == "quiz"
     assert f"`cloudflared access login {edge.origin}/quiz/signin`" in hello["result"]["instructions"]
+    assert "call quiz_authoring_guide" in hello["result"]["instructions"]  # before any tool is called
     server.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
     yield server
     if server.process.poll() is None:
@@ -148,8 +149,9 @@ def stdio(edge, tmp_path):
 
 def test_the_tools_are_listed_with_their_read_only_marks_as_a_harness_reads_them(stdio):
     tools = {tool["name"]: tool for tool in stdio.request("tools/list", {})["result"]["tools"]}
-    assert set(tools) == {"whoami", "list_quizzes", "get_quiz", "get_question", "export_quiz", "validate_quiz"}
-    for name in ("whoami", "list_quizzes", "get_quiz", "get_question", "validate_quiz"):
+    assert set(tools) == {"quiz_authoring_guide", "whoami", "list_quizzes", "get_quiz", "get_question", "export_quiz",
+                          "validate_quiz"}
+    for name in ("quiz_authoring_guide", "whoami", "list_quizzes", "get_quiz", "get_question", "validate_quiz"):
         assert tools[name]["annotations"]["readOnlyHint"] is True, name
     assert tools["export_quiz"]["annotations"] == {"readOnlyHint": False, "destructiveHint": False}
     stdio.close()
@@ -161,6 +163,9 @@ def test_stdout_is_protocol_only_while_cloudflared_signs_in_and_the_session_is_s
     (tmp_path / "login-gives").write_text(session)  # nothing saved yet: the first call has to sign in
     set_id = edge.seed()
 
+    guide = stdio.call("quiz_authoring_guide")  # before any sign-in: it sends nothing to the app
+    assert guide["isError"] is False and "13. **Sprinkle the written questions in.**" in guide["content"][0]["text"]
+    assert edge.methods == [] and not (tmp_path / "calls").exists()
     me = stdio.call("whoami")
     assert me["isError"] is False and me["structuredContent"] == {"email": "owner@example.com", "is_admin": True}
     listed = stdio.call("list_quizzes")["structuredContent"]
@@ -234,7 +239,7 @@ def test_the_live_run_reads_its_own_test_set_and_no_other(rehearsal, edge, capfd
     assert asked == ["/quiz/api/admin/sets", f"/quiz/api/admin/sets/{mine}", "/quiz/api/me"]
     assert real != mine != real_draft and set(edge.methods) == {"GET"}
     said = capfd.readouterr().out  # capfd: the stdio client hands the server a real stderr
-    assert said.count("PASS |") == 8 and "nothing changed: the 3 sets are as they were" in said
+    assert said.count("PASS |") == 9 and "nothing changed: the 3 sets are as they were" in said
     assert "synthetic" not in said and "safe to delete" not in said  # counts, never a quiz's name
 
 

@@ -1,9 +1,9 @@
 """The MCP server: the quiz app's sets, read as their admin, as tools.
 
 This is the read-only first step (docs/adr/0012): who is signed in, the list of sets,
-one set as an outline, one question, a set exported to a file, and a quiz file checked
-by the app's own validator. No tool changes the app, and ``client`` cannot send it
-anything but a ``GET``.
+one set as an outline, one question, a set exported to a file, a quiz file checked by
+the app's own validator, and the guide to writing a quiz (``guide``). No tool changes
+the app, and ``client`` cannot send it anything but a ``GET``.
 
 A whole set is never a tool result: a median set is about 15,000 tokens. ``get_quiz``
 returns its settings and an outline, ``get_question`` one question, and ``export_quiz``
@@ -27,6 +27,7 @@ from pydantic import Field
 
 from . import client, quiz
 from .client import Api, ApiError
+from .guide import DIRECTIVE, ESSENTIALS, GuideRecord
 from .session import Session, SignInError, first_login
 
 APP_URL = "https://akshayprabhakant.com/quiz"
@@ -45,13 +46,23 @@ ADDS = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
 SetId = Annotated[int, Field(ge=1, description="The quiz set's id, a whole number, as list_quizzes shows it.")]
 
 
+#: Claude Code shows the model this many characters of a server's instructions and cuts the rest.
+INSTRUCTIONS_LIMIT = 4096
+#: Its limit before v2.1.296: what must reach the model whatever the version comes before this.
+EARLIER_INSTRUCTIONS_LIMIT = 2048
+
+
 def instructions(app_url: str) -> str:
+    """What a harness shows the model before any call. What it must act on comes first (read
+    the guide before writing, validate before upload, how the first sign-in goes), then the
+    rules that matter most, so a harness that cuts the text short cuts the list and not those."""
     return (
-        "Reads the quiz sets of the quiz app (The Quiz Room) as the signed-in admin. Read-only so far: nothing "
-        "here can change the app. list_quizzes shows what exists; get_quiz gives one set's settings and an outline "
-        "of its questions; get_question gives one question in full; export_quiz writes a whole set to a file "
-        "rather than returning it; validate_quiz checks a quiz JSON file with the app's own rules. Questions are "
-        f"numbered from 1 in authored order. {first_login(sign_in_url(app_url))}"
+        "Reads the quiz sets of the quiz app (The Quiz Room) as the signed-in admin, and holds the house rules "
+        "for writing a quiz. Read-only so far: nothing here can change the app. list_quizzes shows what exists; "
+        "get_quiz gives one set's settings and an outline of its questions; get_question gives one question in "
+        "full; export_quiz writes a whole set to a file rather than returning it; validate_quiz checks a quiz "
+        "JSON file with the app's own rules. Questions are numbered from 1 in authored order.\n\n"
+        f"{DIRECTIVE}\n\n{first_login(sign_in_url(app_url))}\n\n{ESSENTIALS}"
     )
 
 
@@ -65,8 +76,11 @@ def explained(failure: ApiError) -> str:
     return str(failure)
 
 
-def build_server(api: Api) -> FastMCP:
-    """The server over ``api``; tests pass an ``Api`` whose ``send`` is a stand-in for the app."""
+def build_server(api: Api, guide: GuideRecord | None = None) -> FastMCP:
+    """The server over ``api``; tests pass an ``Api`` whose ``send`` is a stand-in for the app.
+    ``guide`` is this session's record of whether the authoring guide has been served; the tools
+    that write quiz content, in later steps, call its ``require`` first."""
+    guide = guide or GuideRecord()
     mcp = FastMCP("quiz", instructions=instructions(api.app_url), version=importlib.metadata.version("quiz-tools-mcp"))
 
     def tool(annotations: ToolAnnotations) -> Callable:
@@ -83,6 +97,14 @@ def build_server(api: Api) -> FastMCP:
             mcp.tool(annotations=annotations)(reporting)
             return fn
         return register
+
+    @tool(READS)
+    def quiz_authoring_guide() -> str:
+        """The house rules for writing a quiz set for this app: the steps, the audience, all thirteen craft
+        rules each with its check, the critic pass by a fresh reviewer, the rules for quizzing code, the
+        justification sidecar and the shape of a quiz file. Call it before writing or rewriting any quiz or
+        any question, and follow it. Sends nothing to the app and needs no sign-in."""
+        return guide.serve()
 
     @tool(READS)
     def whoami() -> dict:

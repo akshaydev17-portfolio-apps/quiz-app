@@ -2,9 +2,9 @@
 
 Every tool call of the live run goes through ``guarded`` first, so no id of a real quiz
 can reach the live app from the test, whatever the test's own code says, and no file is
-read or written outside the test's own temporary folder. ``whoami`` and ``list_quizzes``
-name no set; the list is how the test finds its own sets (``own_sets``), and the test
-prints counts from it, never a name.
+read or written outside the test's own temporary folder. ``quiz_authoring_guide`` sends
+nothing to the app; ``whoami`` and ``list_quizzes`` name no set. The list is how the test
+finds its own sets (``own_sets``), and the test prints counts from it, never a name.
 
 A tool the guard does not know is refused. The tools that write, when they come, reach
 the live app from a test only once this guard has been taught which sets they may touch.
@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 
 TOPIC = "MCP live test"
-NO_SET_NAMED = {"whoami": set(), "list_quizzes": {"topic", "status"}}  # tool: the arguments it may be given
+NO_SET_NAMED = {"quiz_authoring_guide": set(), "whoami": set(), "list_quizzes": {"topic", "status"}}  # tool: the arguments it may be given
 SET_NAMED = {"get_quiz": {"set_id"}, "get_question": {"set_id", "position"}, "export_quiz": {"set_id", "path"}}
 FILE_ONLY = {"validate_quiz": {"path"}}
 

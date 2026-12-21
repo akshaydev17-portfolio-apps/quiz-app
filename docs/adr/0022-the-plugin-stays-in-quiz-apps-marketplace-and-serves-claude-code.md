@@ -5,7 +5,8 @@ Date: 2026-12-22
 
 This records the parts decided so far: where the plugin lives and which harness its MCP
 server serves in its first release. How the plugin is versioned and released when the
-server replaces the skills is decided at the plugin release step and will be added here.
+server replaces both skills (ADR 0012) is decided at the plugin release step and will be
+added here.
 
 ## Context
 

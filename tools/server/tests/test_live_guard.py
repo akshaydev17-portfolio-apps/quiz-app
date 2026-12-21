@@ -72,9 +72,10 @@ def test_with_no_test_set_on_the_app_nothing_that_names_a_set_passes(folder):
 
 def test_the_reads_that_name_no_set_pass_with_their_own_arguments_only(folder):
     assert guarded("whoami", {}, ALLOWED, folder) == {}
+    assert guarded("quiz_authoring_guide", {}, set(), folder) == {}
     assert guarded("list_quizzes", {}, set(), folder) == {}
     assert guarded("list_quizzes", {"topic": TOPIC, "status": "draft"}, ALLOWED, folder)
-    for tool, arguments in (("whoami", {"set_id": 1}), ("list_quizzes", {"set_id": 1}), ("get_quiz", {"set_id": 7, "path": "/tmp/x"}),
+    for tool, arguments in (("whoami", {"set_id": 1}), ("quiz_authoring_guide", {"set_id": 1}), ("list_quizzes", {"set_id": 1}), ("get_quiz", {"set_id": 7, "path": "/tmp/x"}),
                             ("validate_quiz", {"path": str(folder / "a.json"), "set_id": 1})):
         with pytest.raises(NotATestSet, match="refused"):
             guarded(tool, arguments, ALLOWED, folder)

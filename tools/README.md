@@ -41,10 +41,12 @@ The plugin also carries a local MCP server, `quiz`, at [`server/`](server): the 
 of moving authoring from the two skills to tools
 ([ADR 0012](../docs/adr/0012-authoring-moves-from-two-skills-to-an-mcp-server.md)). It
 reads the app as its signed-in admin and cannot change it: it sends nothing but `GET`s,
-to three addresses.
+to three addresses. It also holds the house rules for writing a quiz, which both skills
+hand over to it when they are retired at the plugin release step.
 
 | Tool | What it returns |
 | --- | --- |
+| `quiz_authoring_guide` | how to write a quiz set: the steps, all thirteen craft rules with their checks, the critic pass, the rules for code material, the justification sidecar and the file's shape; sends nothing to the app |
 | `whoami` | who is signed in, and whether they are an admin |
 | `list_quizzes` | every set: id, name, topic, status, visibility, question and attempt counts; subtopic is returned once the backend's admin list sends it and is absent until then |
 | `get_quiz` | one set's settings and an outline of its questions, never their full text |
@@ -60,8 +62,15 @@ sign-in for the quiz app needs one browser login:
 cloudflared access login https://akshayprabhakant.com/quiz/signin
 ```
 
+The server's instructions tell the model to call `quiz_authoring_guide` before writing or
+rewriting any quiz or question, and to run `validate_quiz` before any upload. The server
+also remembers, for each run, whether the guide was asked for, so that the tools that
+write quiz content, when they come, can refuse until it has been.
+
 It needs `uv` and `cloudflared` on the machine. The skills below are unchanged and still
-upload the way they did. The plugin's version has not changed for this, so a copy already
+write and upload the way they did, until the plugin release step retires both; until
+then the house rules are in two places, the `quiz-create` skill and the server's guide,
+and a change to one has to be made to the other. The plugin's version has not changed for this, so a copy already
 installed at this version does not pick the server up by updating; try it from a checkout:
 
 ```sh

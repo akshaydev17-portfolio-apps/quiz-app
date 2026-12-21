@@ -18,7 +18,7 @@ from fastmcp.exceptions import ToolError
 
 from support import ADMIN, LONG_PROMPT, MODEL_ANSWER, REPO, SOLVER, App, sample_import, synthetic, written
 
-TOOLS = {"whoami", "list_quizzes", "get_quiz", "get_question", "export_quiz", "validate_quiz"}
+TOOLS = {"quiz_authoring_guide", "whoami", "list_quizzes", "get_quiz", "get_question", "export_quiz", "validate_quiz"}
 WRITES_A_FILE = {"export_quiz"}
 SETTINGS = {"id", "name", "topic", "subtopic", "status", "seq", "question_count", "difficulty", "style", "title",
             "description", "time_limit_minutes", "scoring_policy", "max_attempts", "shuffle_questions",
@@ -41,7 +41,7 @@ def listed(app: App) -> list:
     return asyncio.run(tools())
 
 
-def test_the_tools_are_the_six_reads_and_none_of_them_changes_the_app(app):
+def test_the_tools_are_the_guide_and_the_six_reads_and_none_of_them_changes_the_app(app):
     tools = listed(app)
     assert {t.name for t in tools} == TOOLS
     assert all(t.description and len(t.description) > 40 for t in tools)

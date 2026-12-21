@@ -44,8 +44,8 @@ way would have made a third copy.
 - **The house-style warnings are not the validator.** A written question with no key
   points, and written questions bunched at the end of an unshuffled set, are accepted
   by the app and warned about by the plugin. The server computes them for
-  `validate_quiz`; the create skill's script still computes them for itself until it is
-  retired, and a test requires the two to say the same thing about the same files.
+  `validate_quiz`; the create skill's script still computes them for itself until both
+  skills are retired at the plugin release step (ADR 0012), and a test requires the two to say the same thing about the same files.
 
 ## Consequences
 

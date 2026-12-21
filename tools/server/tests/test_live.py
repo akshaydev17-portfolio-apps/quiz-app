@@ -75,6 +75,10 @@ async def live_run(folder: Path, with_a_set: bool, env: dict[str, str] | None = 
         assert tools == TOOLS
         report(f"connected over stdio: {len(tools)} tools, protocol {mcp.protocol_version}")
 
+        guide = await ok("quiz_authoring_guide")
+        assert "13. **Sprinkle the written questions in.**" in guide
+        report(f"quiz_authoring_guide: the guide to writing a quiz, {len(guide)} characters")
+
         me = await ok("whoami")
         assert me["is_admin"] is True, "the signed-in account is not an admin of the quiz app"
         report("whoami: signed in through cloudflared, as an admin")

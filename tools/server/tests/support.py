@@ -38,6 +38,7 @@ from quiz_app.composition import build_api  # noqa: E402
 from quiz_app.d1.sqlite_binding import SqliteD1  # noqa: E402
 
 from quiz_tools_mcp.client import Api, Response  # noqa: E402
+from quiz_tools_mcp.guide import GuideRecord  # noqa: E402
 from quiz_tools_mcp.server import build_server, sign_in_url  # noqa: E402
 from quiz_tools_mcp.session import Session, expired  # noqa: E402
 
@@ -197,7 +198,8 @@ class App:
         store = Path(self._store.name)
         self.cloudflared = FakeCloudflared(self.edge, store, self.session_value if signed_in else None)
         self.api = Api(APP_URL, Session(SIGN_IN, run=self.cloudflared, store=store), send=self.edge.send)
-        self.server = build_server(self.api)
+        self.guide = GuideRecord()  # this server session's record that the authoring guide was served
+        self.server = build_server(self.api, self.guide)
 
     def path(self, name: str) -> str:
         return str(Path(self.files.name).resolve() / name)
@@ -231,6 +233,7 @@ def tour(app: App) -> list:
 
     first = app.edge.seed()
     app.edge.seed(sample_import(topic={"slug": "raft", "name": "Raft"}, subtopic=None), publish=True)
+    do("quiz_authoring_guide")
     do("whoami")
     do("list_quizzes")
     do("list_quizzes", topic="raft", status="published")
