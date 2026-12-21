@@ -53,7 +53,7 @@ class QuizAuthoring(ABC):
     # for no check. The check and the write are one step: when the set is no longer at
     # that revision the write raises ``StaleRevision`` and stores nothing. Each accepted
     # write raises the set's revision by one and (except delete) returns the new one.
-    # Raises ``NotFound``, having written nothing, when the set does not exist.
+    # When the set does not exist nothing is written, and all but delete raise ``NotFound``.
 
     @abstractmethod
     async def set_status(self, set_id: int, status: str, revision: int | None = None) -> int: ...

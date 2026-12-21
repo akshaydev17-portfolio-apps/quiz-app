@@ -42,13 +42,13 @@ app already uses to write an attempt's paper when the attempt starts (ADR 0005).
 
 - **A failure at any statement leaves the set exactly as it was**: title, settings,
   questions, options and their ids. The caller gets the error and can save again.
-- **The request and the response do not change.** The editor sends what it sent and
-  gets `{id, name}` back.
+- **Making the edit one batch does not change the request or the response.** The
+  amendment below adds a `revision` to both.
 - **An edit of a set that was deleted in the meantime writes nothing** and answers
   404. A question insert selects from the set's row, so with no row it inserts nothing
   instead of failing a foreign key.
-- Import, clone, delete, publish, archive and visibility are untouched. Import and
-  clone still write in several calls and clean up their draft on failure.
+- Import and clone still write in several calls and clean up their draft on failure.
+  The amendment below changes how delete, publish, archive and visibility write.
 
 ### How large a set the batch is good for
 
@@ -63,7 +63,7 @@ whole batch; a batch counts as one query against the queries-per-invocation limi
 (1,000 on the paid plan, 50 on the free one). Neither page gives a limit on the number
 of statements in a batch or on a batch's total size.
 
-Against those: every statement here is a fixed text of under 1 KB with at most 17 bound
+Against those: every statement here is a fixed text of under 1 KB with at most 19 bound
 parameters, and the question text travels as bound values, so no limit is approached as
 a set grows except the 30 seconds for the batch. A single prompt, option or model
 answer over 2 MB is refused, as it was before.
