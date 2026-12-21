@@ -172,7 +172,6 @@ def test_revision_and_attempt_count_are_left_out_while_the_backend_does_not_send
     assert "revision" not in quiz and "attempt_count" not in quiz
     assert "revision" not in app.call("get_question", set_id=set_id, position=1)
     assert "revision" not in app.call("export_quiz", set_id=set_id, path=app.path("out.json"))
-    assert "revision" not in app.call("list_quizzes")["quizzes"][0]
 
 
 def test_revision_and_attempt_count_are_returned_once_the_backend_sends_them(app):
@@ -183,7 +182,7 @@ def test_revision_and_attempt_count_are_returned_once_the_backend_sends_them(app
     assert app.call("get_question", set_id=set_id, position=1)["revision"] == 7
     assert app.call("export_quiz", set_id=set_id, path=app.path("out.json"))["revision"] == 7
     row = app.call("list_quizzes")["quizzes"][0]
-    assert (row["revision"], row["attempt_count"], row["subtopic"]) == (7, 3, "Embeddings and vector space")
+    assert (row["attempt_count"], row["subtopic"]) == (3, "Embeddings and vector space")
     assert "revision" not in json.loads(Path(app.path("out.json")).read_text())  # not part of an import file
 
 

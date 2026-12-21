@@ -28,7 +28,7 @@ SETTINGS = ("id", "name", "topic", "subtopic", "status", "seq", "question_count"
             "shuffle_options", "reveal_answers", "visibility")
 LISTED = ("id", "name", "topic", "status", "visibility", "question_count", "attempt_count")
 OPTIONAL = ("revision", "attempt_count")
-LISTED_OPTIONAL = ("subtopic", "revision")
+LISTED_OPTIONAL = ("subtopic",)
 #: A set's own fields in an import file (spec section 4), beside topic, subtopic and questions.
 IMPORT_FIELDS = ("difficulty", "style", "title", "description", "time_limit_minutes", "scoring_policy",
                  "shuffle_questions", "shuffle_options", "reveal_answers", "max_attempts", "visibility")
@@ -93,11 +93,9 @@ def question_at(detail: dict, position: int) -> dict:
 
 def _named(value: object) -> dict | None:
     """A topic or subtopic for an import file. The app's admin read gives its name only, so
-    the slug is null until the app sends one."""
+    the slug is null."""
     if value is None:
         return None
-    if isinstance(value, dict):
-        return {"slug": value.get("slug"), "name": value.get("name")}
     return {"slug": None, "name": value}
 
 
