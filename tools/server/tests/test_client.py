@@ -120,6 +120,14 @@ def test_an_answer_that_is_not_json_is_an_error_without_its_body():
 
 # ── the real sender ────────────────────────────────────────────────────────
 
+BROKEN = {
+    "/cut-reply": b"HTTP/1.1 200 OK\r\ncontent-length: 500\r\n\r\nPART-OF-THE-BODY",
+    "/cut-refusal": b"HTTP/1.1 404 Not Found\r\ncontent-length: 500\r\n\r\nPART-OF-THE-BODY",
+    "/cut-chunk": b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n500\r\nPART-OF-THE-BODY",
+    "/not-http": b"PART-OF-THE-BODY\r\n\r\n",
+}
+
+
 class Recorder(BaseHTTPRequestHandler):
     seen: list[tuple[str, str, dict[str, str], bytes]] = []
 
@@ -130,6 +138,10 @@ class Recorder(BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("location", f"http://127.0.0.1:{self.server.server_port}/followed")
             self.end_headers()
+            return
+        if self.path in BROKEN:
+            self.wfile.write(BROKEN[self.path])
+            self.close_connection = True
             return
         status, payload = (404, b'{"error": "quiz set not found"}') if self.path == "/missing" else (200, b'{"ok": true}')
         self.send_response(status)
@@ -189,3 +201,12 @@ def test_no_answer_at_all_is_an_error_that_names_only_the_host():
         urllib_send("GET", "http://127.0.0.1:1/quiz/api/me", {"cf-access-token": "a.session.value"})
     assert failure.value.status == 0 and failure.value.message.startswith("could not reach 127.0.0.1: ")
     assert "a.session.value" not in failure.value.message and failure.value.__cause__ is None
+
+
+@pytest.mark.parametrize("path", BROKEN)
+def test_a_reply_that_cannot_be_read_in_full_is_an_error_that_holds_none_of_it(server, path):
+    with pytest.raises(ApiError) as failure:
+        urllib_send("GET", f"{server}{path}", client.headers_for("a.session.value"))
+    assert failure.value.status == 0 and failure.value.message.startswith("could not reach 127.0.0.1: ")
+    assert "a.session.value" not in failure.value.message and "PART-OF-THE-BODY" not in failure.value.message
+    assert failure.value.__cause__ is None

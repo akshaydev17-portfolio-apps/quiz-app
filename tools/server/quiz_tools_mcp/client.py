@@ -19,6 +19,7 @@ What a client that is not a browser has to send, found against the live app
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.error
@@ -65,17 +66,19 @@ _opener = urllib.request.build_opener(_NoRedirect)
 
 def urllib_send(method: str, url: str, headers: dict[str, str]) -> Response:
     """One ``GET``, no redirects followed, no body. Raises ``ApiError(0)`` for any other
-    method, before anything is sent, and when there is no answer."""
+    method, before anything is sent, and when there is no answer or it cannot be read in full."""
     if method not in METHODS:
         raise ApiError(0, f"{method} is not something this server sends: it only reads")
     request = urllib.request.Request(url, data=None, method="GET", headers=headers)
     try:
-        with _opener.open(request, timeout=TIMEOUT_SECONDS) as reply:
+        try:
+            reply = _opener.open(request, timeout=TIMEOUT_SECONDS)
+        except urllib.error.HTTPError as refused:
+            reply = refused
+        with reply:
             return Response(reply.status, reply.read())
-    except urllib.error.HTTPError as refused:
-        return Response(refused.code, refused.read())
-    except (urllib.error.URLError, TimeoutError, OSError) as failure:
-        reason = getattr(failure, "reason", failure)
+    except (OSError, http.client.HTTPException) as failure:
+        reason = getattr(failure, "reason", failure) if isinstance(failure, OSError) else type(failure).__name__
         raise ApiError(0, f"could not reach {urlsplit(url).hostname}: {reason}") from None
 
 

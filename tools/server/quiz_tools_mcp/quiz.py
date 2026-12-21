@@ -14,6 +14,7 @@ on when present and left out when not.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from collections import Counter
@@ -202,6 +203,11 @@ def write_new(path: object, payload: dict) -> tuple[Path, int]:
         raise Problem(f"'{place}' already exists and is never overwritten; give another path") from None
     except OSError as failure:
         raise Problem(f"could not write '{place}': {failure.strerror or failure}") from None
-    with os.fdopen(handle, "wb") as file:
-        file.write(data)
+    try:
+        with os.fdopen(handle, "wb") as file:
+            file.write(data)
+    except OSError as failure:
+        with contextlib.suppress(OSError):
+            place.unlink()
+        raise Problem(f"could not write '{place}': {failure.strerror or failure}") from None
     return place, len(data)

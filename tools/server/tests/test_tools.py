@@ -4,6 +4,7 @@ stand-in for Cloudflare (support.py)."""
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import stat
@@ -277,6 +278,38 @@ def test_export_quiz_never_overwrites_and_asks_the_app_for_nothing_when_the_path
             app.call("export_quiz", set_id=set_id, path=path)
     assert app.edge.requests == []
     assert json.loads(kept.read_text()) == {"mine": True} and not Path(app.path("nowhere.json")).exists()
+
+
+@pytest.mark.parametrize("failing", ["write", "close"])
+def test_a_write_that_fails_part_way_leaves_no_file_so_the_same_path_works_again(tmp_path, monkeypatch, failing):
+    from quiz_tools_mcp import quiz
+    real_fdopen = os.fdopen
+
+    class FullDisk:
+        def __init__(self, handle, mode):
+            self.file = real_fdopen(handle, mode)
+
+        def __enter__(self):
+            return self
+
+        def write(self, data):
+            self.file.write(data[: len(data) // 2])
+            if failing == "write":
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        def __exit__(self, *raised):
+            self.file.close()
+            if failing == "close":
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+    place = tmp_path / "export.json"
+    with monkeypatch.context() as patched:
+        patched.setattr(quiz.os, "fdopen", FullDisk)
+        with pytest.raises(quiz.Problem, match="could not write .*No space left on device"):
+            quiz.write_new(str(place), {"questions": []})
+    assert not place.exists()
+    assert quiz.write_new(str(place), {"questions": []})[0] == place
+    assert json.loads(place.read_text()) == {"questions": []}
 
 
 def test_export_quiz_writes_nothing_for_a_set_that_is_not_there(app):
