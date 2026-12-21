@@ -352,8 +352,8 @@ questions scores 0 out of 0, so the results page, the set card and history read 
 ### Authoring in v1 (my call)
 
 Sets are written as JSON, posted to `POST /admin/sets` (or loaded with a
-`scripts/import_set.py` that calls it), then published. A browser editor is
-phase 2. JSON shape:
+`scripts/import_set.py` that calls it), then published, and revised in the
+admin editor. JSON shape:
 
 ```json
 {
