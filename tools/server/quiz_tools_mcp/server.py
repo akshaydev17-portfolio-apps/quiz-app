@@ -27,7 +27,7 @@ from pydantic import Field
 
 from . import client, quiz
 from .client import Api, ApiError
-from .guide import DIRECTIVE, ESSENTIALS, GuideRecord
+from .guide import DIRECTIVE, ESSENTIALS, GUIDE
 from .session import Session, SignInError, first_login
 
 APP_URL = "https://akshayprabhakant.com/quiz"
@@ -76,11 +76,8 @@ def explained(failure: ApiError) -> str:
     return str(failure)
 
 
-def build_server(api: Api, guide: GuideRecord | None = None) -> FastMCP:
-    """The server over ``api``; tests pass an ``Api`` whose ``send`` is a stand-in for the app.
-    ``guide`` is this session's record of whether the authoring guide has been served; the tools
-    that write quiz content, in later steps, call its ``require`` first."""
-    guide = guide or GuideRecord()
+def build_server(api: Api) -> FastMCP:
+    """The server over ``api``; tests pass an ``Api`` whose ``send`` is a stand-in for the app."""
     mcp = FastMCP("quiz", instructions=instructions(api.app_url), version=importlib.metadata.version("quiz-tools-mcp"))
 
     def tool(annotations: ToolAnnotations) -> Callable:
@@ -104,7 +101,7 @@ def build_server(api: Api, guide: GuideRecord | None = None) -> FastMCP:
         rules each with its check, the critic pass by a fresh reviewer, the rules for quizzing code, the
         justification sidecar and the shape of a quiz file. Call it before writing or rewriting any quiz or
         any question, and follow it. Sends nothing to the app and needs no sign-in."""
-        return guide.serve()
+        return GUIDE
 
     @tool(READS)
     def whoami() -> dict:

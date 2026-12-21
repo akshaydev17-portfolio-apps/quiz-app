@@ -63,9 +63,7 @@ cloudflared access login https://akshayprabhakant.com/quiz/signin
 ```
 
 The server's instructions tell the model to call `quiz_authoring_guide` before writing or
-rewriting any quiz or question, and to run `validate_quiz` before any upload. The server
-also remembers, for each run, whether the guide was asked for, so that the tools that
-write quiz content, when they come, can refuse until it has been.
+rewriting any quiz or question, and to run `validate_quiz` before any upload.
 
 It needs `uv` and `cloudflared` on the machine. The skills below are unchanged and still
 write and upload the way they did, until the plugin release step retires both; until

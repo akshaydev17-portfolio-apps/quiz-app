@@ -82,7 +82,7 @@ read returns the whole set, and the edit route replaces it.
 
 Both skills are retired at the plugin release step. `quiz-upload` has nothing a tool
 cannot do. `quiz-create`'s validator is the `validate_quiz` tool, and its craft is served
-by the server in three parts:
+by the server in two parts:
 
 - **A guide tool, `quiz_authoring_guide`**, read-only, as graph-notes has `about_graphs`:
   one call returns the whole guidance. It holds the seven steps, the audiences, all
@@ -98,12 +98,11 @@ by the server in three parts:
   `validate_quiz` before any upload, and carry a short list of the rules that matter
   most. Claude Code shows 4,096 characters of a server's instructions and cuts the rest
   (2,048 before its v2.1.296), so the text is kept under 4,096, with what must be acted
-  on inside the first 2,048 and the list of rules after it. Tests hold both.
-- **A record, per server session, that the guide was served.** The tools that write quiz
-  content (`upload_quiz`, `replace_question` and `add_question`, in later steps) ask it
-  first and refuse, with a message that says to call the guide, until it has been. A
-  session is one run of the server process. The record and its refusal are built and
-  tested in this step; nothing calls them yet, because no tool writes yet.
+  on inside the first 2,048 and the list of rules after it. Tests hold both. The list
+  marks the rules that are for prose only and sends code material to the guide's own
+  section, which replaces them.
+
+The tools that write quiz content will refuse until the guide has been called in the session; that is to be built with those tools (the first is `upload_quiz`, in the next server step).
 
 ## Consequences
 
@@ -124,12 +123,9 @@ by the server in three parts:
   returns slugs, a person fills them in before uploading an export as a new set. This
   matters to the later delete step, whose safety rests on an export that can be
   uploaded again.
-- The craft is now where every MCP client can reach it, and the tools that write can
-  check that it was asked for. The record says the guide was called in this session. It
-  does not say the rules were followed, and it outlasts a long conversation's own memory
-  of the text: a harness that has summarised the conversation may no longer hold the
-  guide, and the record still stands. The instructions' short list is what stays in
-  front of the model then.
+- The craft is now where every MCP client can reach it. A harness that has summarised a
+  long conversation may no longer hold the guide; the instructions' short list is what
+  stays in front of the model then.
 - The guide is about 21,000 characters, roughly 5,000 tokens, each time it is called.
 - The critic pass needs a harness that can start a second agent with its own context.
   That was true of the skill as well; the server cannot supply one.

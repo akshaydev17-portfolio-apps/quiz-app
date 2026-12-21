@@ -1,5 +1,5 @@
-"""The guide to writing a quiz, as a model receives it: the ``quiz_authoring_guide`` tool,
-the server's instructions, and the session's record that the guide was served.
+"""The guide to writing a quiz, as a model receives it: the ``quiz_authoring_guide`` tool
+and the server's instructions.
 
 The guide's text is what the tool gives a model, so these tests read it from the tool's
 result through a real MCP client session, never from the module's source.
@@ -13,8 +13,6 @@ import re
 import pytest
 from fastmcp import Client
 
-from quiz_tools_mcp import quiz
-from quiz_tools_mcp.guide import GuideNotRead
 from quiz_tools_mcp.server import APP_URL, EARLIER_INSTRUCTIONS_LIMIT, INSTRUCTIONS_LIMIT, instructions
 from support import App, synthetic
 
@@ -24,8 +22,6 @@ RULES = (
     "Varied difficulty.", "Varied, hidden correct count.", "Teach in the explanation.", "Right-size.", "Score fair.",
     "Justify every question.", "Order-free, or say so.", "Sprinkle the written questions in.",
 )
-#: The tools that write quiz content, built in later steps: they refuse until the guide has been served.
-WRITERS = ("upload_quiz", "replace_question", "add_question")
 
 
 @pytest.fixture
@@ -167,49 +163,19 @@ def test_the_instructions_say_to_read_the_guide_before_writing_and_to_validate_b
         assert instructions(APP_URL).index(must) + len(must) < EARLIER_INSTRUCTIONS_LIMIT, must
 
 
-def test_the_instructions_carry_the_rules_that_matter_most(app):
+def test_the_instructions_carry_the_rules_that_matter_most_and_keep_the_prose_ones_to_prose(app):
     shown = handshake(app)
+    prose, both = shown[shown.index("For prose material only"):].split("For prose and code alike:")
     for rule in ("Quiz the idea, not the document", "Solvable cold", "Paraphrase", "Fresh scenarios",
-                 "traps, not giveaways", "never says how many are correct", "why each wrong option is wrong",
-                 "About one question in five is written", "Order-free", "justification sidecar", "fresh reviewer"):
-        assert rule in shown, rule
+                 "traps, not giveaways", "never says how many are correct", "why each wrong option is wrong"):
+        assert rule in prose, rule  # the guide's code section replaces these: its rules 1 to 8
+    for rule in ("About one question in five is written", "Order-free", "justification sidecar", "fresh reviewer"):
+        assert rule in both, rule
 
 
-# ── the session's record that the guide was served ──────────────────────────
-
-
-@pytest.mark.parametrize("writer", WRITERS)
-def test_a_tool_that_writes_quiz_content_is_refused_until_the_guide_has_been_served(app, writer):
-    with pytest.raises(GuideNotRead) as refused:
-        app.guide.require(writer)
-    assert str(refused.value) == (
-        f"{writer} writes quiz content, and quiz_authoring_guide has not been called in this session. Call "
-        f"quiz_authoring_guide, follow it for what you are writing, then call {writer} again.")
-    assert isinstance(refused.value, quiz.Problem)  # the kind of failure every tool reports as a message, not a crash
-
-    app.call("quiz_authoring_guide")
-    app.guide.require(writer)  # no refusal now
-
-
-def test_only_the_guide_tool_sets_the_record(app):
-    set_id = app.edge.seed()
-    app.call("whoami")
-    app.call("list_quizzes")
-    app.call("get_quiz", set_id=set_id)
-    app.call("get_question", set_id=set_id, position=1)
-    app.call("export_quiz", set_id=set_id, path=app.path("out.json"))
-    app.call("validate_quiz", path=app.file("good.json", synthetic()))
-    assert app.result("get_quiz", set_id=999).is_error
-    assert app.guide.served is False
-    with pytest.raises(GuideNotRead):
-        app.guide.require("upload_quiz")
-
-
-def test_the_record_belongs_to_one_server_session(app):
-    app.call("quiz_authoring_guide")
-    app.call("quiz_authoring_guide")  # asking again is fine
-    assert app.guide.served is True
-    another = App()
-    assert another.guide.served is False
-    with pytest.raises(GuideNotRead):
-        another.guide.require("upload_quiz")
+def test_the_instructions_point_code_material_at_the_guide(app, guide):
+    shown = handshake(app)
+    assert "For prose material only" in shown
+    assert 'Code material follows the guide\'s "Code material" section instead, which replaces rules 1 to 8' in shown
+    assert "exact outputs, exact lines and the codebase's own symbols are legal answers" in shown
+    assert part(guide, "## Code material")  # the section it names is there

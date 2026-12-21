@@ -5,14 +5,9 @@ server can run, so the server serves them the way graph-notes serves ``about_gra
 one read-only tool returns the whole guide, and the server's instructions, which a
 harness shows the model before any call, say to read it first and carry the rules that
 matter most (docs/adr/0012).
-
-``GuideRecord`` remembers, for one run of the server, that the guide was served. The
-tools that write quiz content, when they come, ask it first and refuse until it has been.
 """
 
 from __future__ import annotations
-
-from .quiz import Problem
 
 GUIDE_TOOL = "quiz_authoring_guide"
 
@@ -24,9 +19,12 @@ DIRECTIVE = (
     "with no warnings."
 )
 
-#: The rules that matter most, short enough to be in front of the model always.
+#: The rules that matter most, short enough to be in front of the model always. The guide's
+#: code section replaces rules 1 to 8, so what comes from those is listed for prose only.
 ESSENTIALS = """\
-The rules that matter most (the guide has every rule and how to check it):
+The rules that matter most (the guide has every rule and how to check it).
+
+For prose material only (notes, papers, docs). Code material follows the guide's "Code material" section instead, which replaces rules 1 to 8: there, exact outputs, exact lines and the codebase's own symbols are legal answers.
 - Quiz the idea, not the document: test definitions, mechanisms, distinctions and tradeoffs, never the source's own labels, section numbers, lists or examples. The answer is derivable from the question, not recalled from the source.
 - Solvable cold: someone who knows the field but has not read the source answers from the question's own text; gloss any term the source coined.
 - Paraphrase: no exact figure, percentage or verbatim phrase as the only correct answer.
@@ -34,9 +32,11 @@ The rules that matter most (the guide has every rule and how to check it):
 - Wrong options are traps, not giveaways: a neighbouring concept, a common misconception or a half-truth, never wrong on a technicality.
 - Vary the difficulty (recall, identification, distinction) and the number of correct options (1, 2 or 3); the prompt never says how many are correct.
 - Every explanation says why the right answer is right and why each wrong option is wrong.
+
+For prose and code alike:
 - About one question in five is written (AI-marked, worth 4): a prompt that bounds the answer, a complete model answer, and 2 to 4 key points that are its checkable essentials.
 - Order-free: questions and options are shuffled, so no "All of the above", "option B" or "the previous question".
-- Write the justification sidecar (two lines per question), check every question against every rule, then have a fresh reviewer who has not seen the conversation judge each question, for at most two rounds."""
+- Write the justification sidecar (two lines per question), check every question against every rule for its material, then have a fresh reviewer who has not seen the conversation judge each question, for at most two rounds."""
 
 GUIDE = """\
 # Writing a quiz set for the quiz app
@@ -395,30 +395,3 @@ The two lines stay; the first is reworded:
   option defines what it names.
 ```
 """
-
-
-class GuideNotRead(Problem):
-    """A tool that writes quiz content was called before the guide was served in this session."""
-
-
-class GuideRecord:
-    """Whether the guide has been served in this server session: one run of the server
-    process, which is one conversation's connection to it. It starts unserved, and nothing
-    but serving the guide sets it. It records that the tool was called, which is all a
-    server can know: not that the rules were followed."""
-
-    def __init__(self) -> None:
-        self.served = False
-
-    def serve(self) -> str:
-        """The guide, remembering that it was asked for."""
-        self.served = True
-        return GUIDE
-
-    def require(self, tool: str) -> None:
-        """Raises ``GuideNotRead``, a message for the model, unless the guide has been
-        served: ``tool`` is the tool that is about to write quiz content."""
-        if not self.served:
-            raise GuideNotRead(
-                f"{tool} writes quiz content, and {GUIDE_TOOL} has not been called in this session. Call "
-                f"{GUIDE_TOOL}, follow it for what you are writing, then call {tool} again.")
