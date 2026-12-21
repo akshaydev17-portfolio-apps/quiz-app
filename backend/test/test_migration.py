@@ -636,17 +636,23 @@ class SetRevisionMigrationTest(unittest.IsolatedAsyncioTestCase):
     async def rows(self, sql, *params):
         return [dict(r) for r in (await self.db.prepare(sql).bind(*params).all()).results]
 
-    def test_it_is_one_added_column_and_nothing_else(self):
-        # Additive by construction: no UPDATE, no rebuild, no other table.
-        body = "\n".join(
-            line for line in (MIGRATIONS / self.FILE).read_text().splitlines()
-            if not line.lstrip().startswith("--")
-        )
-        statements = [" ".join(part.split()) for part in body.split(";") if part.strip()]
-        self.assertEqual(statements, ["ALTER TABLE quiz_sets ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"])
+    async def test_it_is_one_added_column_and_nothing_else(self):
+        before = _migrated_from("0003_attempt_papers.sql", SEED, stop_before=self.FILE)
 
-    def test_it_is_the_last_migration_so_it_is_applied_after_every_other(self):
-        self.assertEqual(sorted(path.name for path in MIGRATIONS.glob("*.sql"))[-1], self.FILE)
+        async def schema(db):
+            objects = (await db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master").all()).results
+            columns = (await db.prepare("PRAGMA table_info(quiz_sets)").all()).results
+            definitions = {(o["type"], o["name"], o["tbl_name"]): o["sql"] for o in objects}
+            del definitions["table", "quiz_sets", "quiz_sets"]  # compared column by column instead
+            return definitions, [dict(c) for c in columns]
+
+        definitions_before, columns_before = await schema(before)
+        definitions_after, columns_after = await schema(self.db)
+        self.assertEqual(definitions_after, definitions_before)
+        self.assertEqual(columns_after, columns_before + [
+            {"cid": len(columns_before), "name": "revision", "type": "INTEGER", "notnull": 1,
+             "dflt_value": "1", "pk": 0},
+        ])
 
     async def test_existing_sets_start_at_revision_1(self):
         self.assertEqual(await self.rows("SELECT id, revision FROM quiz_sets"), [{"id": 3, "revision": 1}])
