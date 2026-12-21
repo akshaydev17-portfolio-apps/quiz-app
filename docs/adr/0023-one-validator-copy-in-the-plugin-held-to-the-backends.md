@@ -31,18 +31,14 @@ way would have made a third copy.
   putting the package's folder on the import path, so no module of the server can
   shadow one a script imports.
 - **One parity test, beside the copy**: `tools/server/tests/test_validator_parity.py`.
-  It requires two things:
-  1. the copy and the backend give the same result, the same parsed set or the same
-     error message, for the same payloads, as an import and as an in-place edit;
-  2. the copy is the backend's text, character for character, below the two files'
-     headers (the copy defines `Invalid` itself where the backend imports it), so a
-     rule changed in the backend and not re-copied fails the test even when no payload
-     in the test meets that rule.
+  It requires the copy and the backend to give the same result, the same parsed set or
+  the same error message, for the same payloads, as an import and as an in-place edit.
 
   That the copy runs with nothing installed is held separately: the plugin's tests run
   both skills' scripts on a Python that has none of the server's packages.
 - **CI runs the server's tests on every push and pull request**, in the same job as the
-  backend's, so a backend change that leaves the copy behind fails that change.
+  backend's, so a backend change on which the two disagree for a tested payload fails that
+  change.
 - **The procedure does not change**: change `backend/quiz_app/validation.py` first, then
   re-copy the file below its header.
 - **The house-style warnings are not the validator.** A written question with no key
@@ -55,8 +51,9 @@ way would have made a third copy.
 
 - Two copies of the rules and one parity test, as before; the server added neither.
 - The parity test left `backend/test/`. A backend-only test run on a developer's
-  machine no longer notices that the copy fell behind; CI does, and so does the
-  server's own suite.
+  machine no longer runs it; CI does, and so does the server's own suite.
+- A rule changed in the backend and not re-copied is noticed only when a payload in the
+  test meets that rule.
 - The copy's path is part of the two scripts and of the DSH package's file list, which
   now name `server/quiz_tools_mcp/quiz_validation.py`.
 - An installed plugin can still be behind the app, because installs update only when

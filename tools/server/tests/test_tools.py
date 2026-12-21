@@ -116,13 +116,10 @@ def test_list_quizzes_filters_by_topic_name_and_by_status(app):
 
 def test_get_quiz_gives_the_settings_and_an_outline(app):
     quiz = app.call("get_quiz", set_id=app.edge.seed())
-    assert set(quiz) == SETTINGS | {"written_count", "correct_count_spread", "outline"}
+    assert set(quiz) == SETTINGS | {"outline"}
     assert (quiz["id"], quiz["name"], quiz["topic"], quiz["subtopic"]) == (1, "Embeddings, synthetic", "RAG", "Embeddings and vector space")
     assert (quiz["status"], quiz["visibility"], quiz["time_limit_minutes"], quiz["question_count"]) == ("draft", "private", 15, 5)
     assert quiz["description"] == "A made-up set for the MCP server's tests."
-    assert quiz["written_count"] == 1
-    assert quiz["correct_count_spread"] == [{"correct_options": 1, "questions": 1}, {"correct_options": 2, "questions": 2},
-                                            {"correct_options": 3, "questions": 1}]
     assert quiz["outline"] == [
         {"position": 1, "kind": "choice", "prompt_start": "Which of these change when you swap the embedding model?",
          "option_count": 4, "correct_count": 3},

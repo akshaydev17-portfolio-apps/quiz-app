@@ -82,10 +82,6 @@ def spread(correct_counts: list[int]) -> list[dict]:
     return [{"correct_options": n, "questions": count} for n, count in sorted(Counter(correct_counts).items())]
 
 
-def spread_of(questions: list[dict]) -> list[dict]:
-    return spread([row["correct_count"] for row in outline(questions) if row["kind"] == "choice"])
-
-
 def question_at(detail: dict, position: int) -> dict:
     """The question at ``position`` (from 1), in import shape."""
     questions = detail.get("questions") or []

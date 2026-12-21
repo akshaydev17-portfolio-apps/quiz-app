@@ -2,7 +2,7 @@
 # package: an installed plugin holds tools/ only, so it cannot reach into backend/.
 # The server's validate_quiz tool and the two skills' scripts all use this one copy
 # (docs/adr/0023). When the import schema changes, update backend/quiz_app/validation.py
-# first, then re-copy this file; tests/test_validator_parity.py fails until the two agree.
+# first, then re-copy this file; tests/test_validator_parity.py runs the same payloads through both.
 """``QuizValidator``: a JSON import payload (spec §4) becomes a ``SetImport``.
 
 ``parse`` collects every problem and raises one ``Invalid`` joining them with

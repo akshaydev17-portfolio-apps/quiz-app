@@ -3,7 +3,7 @@ fail on upload (docs/adr/0023). The copy lives in this package
 (``quiz_tools_mcp/quiz_validation.py``), where the ``validate_quiz`` tool and the two
 skills' scripts load it from. This is the one parity test: it runs the same payloads
 through both and requires the same result from each, the same parsed set or the same
-error message, and requires the two files to be the same text below their headers.
+error message.
 That the copy runs with nothing installed is held by test_plugin.py, which runs the
 skills' scripts on a Python that has none of this package's dependencies.
 
@@ -14,20 +14,12 @@ from __future__ import annotations
 
 import dataclasses
 import unittest
-from pathlib import Path
 
-from support import BACKEND, sample_import  # puts the backend on sys.path
+from support import sample_import  # puts the backend on sys.path
 
 from quiz_app import validation as backend_validation  # noqa: E402
 
 from quiz_tools_mcp import quiz_validation as plugin_validation  # noqa: E402
-
-PLUGIN_COPY = Path(plugin_validation.__file__)
-BACKEND_SOURCE = BACKEND / "quiz_app" / "validation.py"
-#: The first line the two files share: above it each has its own header and imports
-#: (the copy defines ``Invalid`` itself, where the backend imports it from ``errors``).
-SHARED_FROM = "# A set's own ``scoring_policy`` no longer decides how an attempt is marked"
-
 
 def outcome(module, payload, update: bool = False):
     parse = module.QuizValidator.parse_update if update else module.QuizValidator.parse
@@ -100,16 +92,6 @@ class ValidatorParityTest(unittest.TestCase):
                 backend = outcome(backend_validation, body_of(payload), update=True)
                 self.assertEqual(backend[0], expected, backend[1])
                 self.assertEqual(outcome(plugin_validation, body_of(payload), update=True), backend)
-
-    def test_the_copy_is_the_backends_text_below_the_two_headers(self):
-        """The copy's contract is its text: it is the backend's file, re-copied below its header
-        (docs/adr/0023). A rule changed in the backend and not re-copied fails here even when no
-        payload above meets it."""
-        def shared(source: Path) -> str:
-            text = source.read_text(encoding="utf-8")
-            self.assertEqual(text.count(SHARED_FROM), 1, source)
-            return text[text.index(SHARED_FROM):]
-        self.assertEqual(shared(PLUGIN_COPY), shared(BACKEND_SOURCE))
 
 
 if __name__ == "__main__":

@@ -46,7 +46,7 @@ to three addresses.
 | Tool | What it returns |
 | --- | --- |
 | `whoami` | who is signed in, and whether they are an admin |
-| `list_quizzes` | every set: id, name, topic, status, visibility, question and attempt counts |
+| `list_quizzes` | every set: id, name, topic, status, visibility, question and attempt counts; subtopic is returned once the backend's admin list sends it and is absent until then |
 | `get_quiz` | one set's settings and an outline of its questions, never their full text |
 | `get_question` | one question in full, by its position |
 | `export_quiz` | writes a whole set to a new JSON file; returns the path and counts |

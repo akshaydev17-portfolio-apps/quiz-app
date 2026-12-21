@@ -43,6 +43,11 @@ Evidence, all against the live site:
   token for `https://akshayprabhakant.com/quiz/signin`, the one page of the app the
   Access login always guards (`/quiz` itself answers signed-out visitors with the public
   list, ADR 0009, and so gives `cloudflared` no login to find the application from).
+  As graph-notes does, the server also adds `/opt/homebrew/bin` and `/usr/local/bin` to
+  the end of its `PATH`, to find `cloudflared` when a desktop harness starts it.
+- **The app is the one live app**, `https://akshayprabhakant.com/quiz`, by default.
+  `QUIZ_APP_URL` overrides it only as a seam for the tests and the offline rehearsal of
+  the live run.
 - **Every request carries it as `cf-access-token`, with a named user agent**
   (`quiz-tools-mcp/0.1`). No cookie is sent: the header works, so the fallback of
   sending the same token as `CF_Authorization` is not built.

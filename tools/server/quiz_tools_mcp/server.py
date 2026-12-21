@@ -101,7 +101,8 @@ def build_server(api: Api) -> FastMCP:
     ) -> dict:
         """Every quiz set of the app, whatever its status or visibility: per set its id, name, topic,
         status ('draft', 'published' or 'archived'), visibility ('public' or 'private'), question_count
-        and attempt_count (how many attempts have been started on it). Admins only."""
+        and attempt_count (how many attempts have been started on it). subtopic is returned once the backend's
+        admin list sends it and is absent until then. Admins only."""
         rows = client.list_sets(api)
         wanted = topic.strip().casefold() if topic and topic.strip() else None
         shown = [quiz.listed(row) for row in rows
@@ -118,11 +119,7 @@ def build_server(api: Api) -> FastMCP:
         has and how many are correct. Use get_question for one question in full, export_quiz for the whole
         set as a file. Admins only."""
         detail = client.read_set(api, set_id)
-        questions = detail.get("questions") or []
-        return {**quiz.settings(detail),
-                "written_count": sum(1 for q in questions if quiz.kind_of(q) == "subjective"),
-                "correct_count_spread": quiz.spread_of(questions),
-                "outline": quiz.outline(questions)}
+        return {**quiz.settings(detail), "outline": quiz.outline(detail.get("questions") or [])}
 
     @tool(READS)
     def get_question(
@@ -182,12 +179,14 @@ def build_server(api: Api) -> FastMCP:
 def search_path(path: str) -> str:
     """``PATH`` with the places Homebrew and the usual installers put ``cloudflared`` added
     after what it already names: a harness started from the desktop, not from a shell,
-    runs its servers with a bare PATH. (No empty entry: that would mean the current directory.)"""
+    runs its servers with a bare PATH. (No empty entry: that would mean the current directory.)
+    The graph-notes MCP server does the same, so it is part of signing in the same way."""
     return os.pathsep.join(dict.fromkeys([*filter(None, path.split(os.pathsep)), "/opt/homebrew/bin", "/usr/local/bin"]))
 
 
 def main() -> None:
-    """Runs the server on stdio. ``QUIZ_APP_URL`` points it at another deployment of the app."""
+    """Runs the server on stdio against the one live app, ``APP_URL``. ``QUIZ_APP_URL`` is a seam
+    for the tests and the offline rehearsal of the live run."""
     app_url = os.environ.get("QUIZ_APP_URL", APP_URL).rstrip("/")
     os.environ["PATH"] = search_path(os.environ.get("PATH", ""))
     notices = logging.StreamHandler(sys.stderr)  # stdout is the protocol's
