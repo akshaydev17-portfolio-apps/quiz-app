@@ -374,6 +374,8 @@ Tests:
 
 ```sh
 cd backend  && for t in test/test_*.py; do python3 $t || exit 1; done && uv run pytest -q
+# the plugin's MCP server, and its copy of the validator held to the backend's (docs/adr/0023)
+cd tools/server && uv run --frozen pytest -q
 cd frontend && npm run test:lib && npm run test:worker && npm run build:check
 
 # the export, then the Worker with the real site-shell (needs out/ and a checkout of akshaydev17-portfolio-apps/site-themes)

@@ -91,8 +91,9 @@ claude plugin marketplace add akshaydev17-portfolio-apps/quiz-app
 claude plugin install quiz-tools@quiz-app --scope user
 ```
 
-Brings both skills **and** the Gmail MCP server the upload flow reads its login code
-with. Try it without installing: `claude --plugin-dir ./quiz-app/tools`.
+Brings both skills, [the quiz MCP server](#the-mcp-server-read-only-so-far) **and** the
+Gmail MCP server the upload flow reads its login code with. Try it without installing:
+`claude --plugin-dir ./quiz-app/tools`.
 
 **Getting a new version** (the badge above is the current one): refresh the
 marketplace, then update the plugin, and start a new session so the skills reload:
@@ -109,8 +110,8 @@ dsh plugin --profile web add file:"$PWD/tools"
 ```
 
 Restart `dsh web` to load the skills. On this harness the Gmail MCP is declared in
-the DSH profile rather than by the plugin. The plugin is read from your checkout, so
-a new version arrives with `git pull` in it and a `dsh web` restart.
+the DSH profile rather than by the plugin, and the quiz MCP server is not
+mounted. The plugin is read from your checkout, so a new version arrives with `git pull` in it and a `dsh web` restart.
 
 ## First run
 
@@ -190,7 +191,9 @@ you:  upload it and publish
 | Playwright and its Chromium | yes, on first use |
 | The Gmail OAuth grant | guided — a human still clicks Allow |
 | The app's OAuth client (`gcp-oauth.keys.json`) | yes — ships inside the plugin |
-| `python3`, `node`/`npx` | **no** — the only real prerequisites |
+| Quiz MCP server and its Python environment | yes, on first start (Claude Code only) |
+| `python3`, `node`/`npx` | **no** — prerequisites of the skills |
+| `uv`, `cloudflared` | **no** — prerequisites of the quiz MCP server |
 
 ## Troubleshooting
 
@@ -211,12 +214,14 @@ you:  upload it and publish
 | `~/.quiz/session.json` | cached Cloudflare Access cookie (~24 h) | no |
 | `~/.quiz/access-browser/` | the browser profile the login step drives | no |
 | `~/.gmail-mcp/` | your Gmail token (the MCP's own default location) | no |
+| `~/.cloudflared/` | the quiz MCP server's sign-in, saved by `cloudflared` | no |
 
 ## Why two manifests
 
 `skills/` is the only copy of the skills. DSH reads `plugin.json` plus a skill
 provider (`lib/index.js`, `cordis.patch.yml`); Claude Code reads
-`.claude-plugin/plugin.json` plus `.mcp.json`. Same skills, two thin shells.
+`.claude-plugin/plugin.json` plus `.mcp.json`, which also starts the quiz MCP server.
+Same skills, two thin shells.
 
 ## Licence
 
