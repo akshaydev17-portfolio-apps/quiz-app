@@ -153,7 +153,7 @@ Design notes:
 | Topic → optional **subtopic** → set (not a strict 3 levels) | Some quizzes cover a whole course ("RAG, Easy, Set 1"), others one module or concept ("Prefix caching, Set 1"). A nullable `subtopic_id` covers both without inventing a "General" subtopic. |
 | Subtopics are **authored freely**, not seeded from the coursework folders | "Prefix caching" is a concept inside a module, not a module itself. Coursework modules are a good starting list, not a constraint. |
 | **Difficulty and style are separate columns**, both optional | "Easy" and "scenario-based" are independent: a set can be both. As columns rather than free-text tags they can be filtered and grouped. |
-| **Set names are derived**, not stored: `[subtopic] · [difficulty] · [Scenario] · Set {seq}` | `seq` is assigned as max+1 within its (topic, subtopic, difficulty, style) group, so "Set 2" can't be mistyped. An optional `title` overrides the name for one-offs. |
+| **Set names are derived**, not stored: `[subtopic] · [difficulty] · [Scenario] · Set {seq}` | `seq` is assigned as max+1 within its (topic, subtopic, difficulty, style) group, so "Set 2" can't be mistyped. An optional `title` overrides the name for one-offs. An edit that changes difficulty or style moves the set to another group: it takes max+1 there, and the sets it leaves keep their numbers (ADR 0016). |
 | Composite FK `(subtopic_id, topic_id) → subtopics(id, topic_id)` | A set can't point at another course's subtopic. D1 enforces foreign keys by default. |
 | Epoch-ms integers for all times | Deadline checks become integer comparisons, with no ISO parsing in Python or JS. |
 
@@ -162,7 +162,9 @@ its own paper at start, the three actions no longer conflict:
 
 - **Editing** a set that has been played is allowed and takes effect for the
   next attempt only. Nothing an existing attempt reads is touched, so a paused
-  solver resumes into the quiz they started.
+  solver resumes into the quiz they started. An edit replaces the set's settings
+  and all its questions in one D1 batch, so it is stored whole or not at all: a
+  failure part-way leaves the set, published or not, exactly as it was (ADR 0015).
 - **Archiving** hides a set from solvers and changes nothing for attempts
   already on it; unarchiving is the same one-click status flip back.
 - **Deleting** removes the catalogue — the set, its questions and options —
@@ -237,6 +239,7 @@ attempt's existence isn't revealed.
 | `GET  /attempts` | your history |
 | `POST /admin/sets` | import a set from JSON (admin) |
 | `POST /admin/sets/{id}/publish` · `/archive` · `/clone` | lifecycle (admin) |
+| `GET  /admin/sets/{id}` · `PUT /admin/sets/{id}` | the editor (admin): read a set with its answer key · replace its settings and all its questions, whole or not at all (ADR 0015). The topic and subtopic are not editable here. A change of difficulty or style renumbers the set in its new group (ADR 0016); `409` if that number is taken all the same, with nothing saved. |
 | `POST /admin/sets/{id}/visibility` | body `{"visibility": "public" \| "private"}` (admin). Also settable on import and in the editor's `PUT /admin/sets/{id}`, where leaving it out keeps the current one. |
 | `GET  /admin/sets/{id}/attempts` | who took it, scores (admin) |
 
@@ -349,8 +352,8 @@ questions scores 0 out of 0, so the results page, the set card and history read 
 ### Authoring in v1 (my call)
 
 Sets are written as JSON, posted to `POST /admin/sets` (or loaded with a
-`scripts/import_set.py` that calls it), then published. A browser editor is
-phase 2. JSON shape:
+`scripts/import_set.py` that calls it), then published, and revised in the
+admin editor. JSON shape:
 
 ```json
 {

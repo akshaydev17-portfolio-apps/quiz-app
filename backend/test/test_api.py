@@ -173,6 +173,35 @@ class AdminTest(ApiCase):
         for action in ("publish", "archive", "clone"):
             self.assertEqual((await self.call("POST", f"/admin/sets/999/{action}", None, ADMIN))[0], 404)
 
+    async def test_edit_into_a_group_where_the_number_is_taken_renumbers(self):
+        plain = await self.ok("POST", "/admin/sets", sample_import(), ADMIN, 201)
+        await self.ok("POST", "/admin/sets", sample_import(difficulty="hard"), ADMIN, 201)
+
+        edited = await self.ok("PUT", f"/admin/sets/{plain['id']}", sample_import(difficulty="hard"), ADMIN)
+
+        # The same response shape as before: the id and the (re-derived) name.
+        self.assertEqual(edited, {"id": plain["id"], "name": "Embeddings and vector space · Hard · Set 2"})
+
+    async def test_edit_whose_number_is_still_taken_is_409_and_changes_nothing(self):
+        made = await self.ok("POST", "/admin/sets", sample_import(), ADMIN, 201)
+        # A rival row takes, in the destination group, the number this edit takes
+        # (see GroupChangeTest in test_authoring.py).
+        self.db.executescript(
+            "CREATE TRIGGER rival_set AFTER UPDATE OF difficulty ON quiz_sets BEGIN "
+            "INSERT INTO quiz_sets (topic_id, subtopic_id, difficulty, style, seq, created_by, created_at, updated_at) "
+            "VALUES (NEW.topic_id, NEW.subtopic_id, NEW.difficulty, NEW.style, NEW.seq, NEW.created_by, 0, 0); END;"
+        )
+        before = await self.ok("GET", f"/admin/sets/{made['id']}", ident=ADMIN)
+
+        status, body = await self.call(
+            "PUT", f"/admin/sets/{made['id']}", sample_import(difficulty="hard", title="Edited title"), ADMIN
+        )
+
+        self.assertEqual(status, 409, body)
+        self.assertEqual(list(body), ["error"])
+        self.assertIn("nothing was saved", body["error"])
+        self.assertEqual(await self.ok("GET", f"/admin/sets/{made['id']}", ident=ADMIN), before)
+
 
 class FlowTest(ApiCase):
     async def test_full_flow(self):
