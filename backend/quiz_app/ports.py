@@ -73,8 +73,12 @@ class QuizAuthoring(ABC):
 
     @abstractmethod
     async def update(self, set_id: int, imp: SetImport, now_ms: int) -> None:
-        """Replace the set's mutable props and its questions/options, in place. Raises
-        Conflict when the set has attempts (replacing questions would orphan them)."""
+        """Replace the set's mutable props and its questions/options, in place and in one
+        transaction: all of it is stored, or the set is left exactly as it was. Allowed
+        on a set with attempts (they read their own paper). A change of difficulty or
+        style gives the set the next ``seq`` in its new group; raises Conflict, having
+        written nothing, if that number is taken all the same. Writes nothing when the
+        set does not exist."""
 
     @abstractmethod
     async def questions(self, set_id: int) -> list[QuestionImport]:

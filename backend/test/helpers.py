@@ -17,11 +17,12 @@ if str(BACKEND) not in sys.path:
 MIGRATIONS = BACKEND / "migrations"
 
 
-def fresh_db():
-    """A migrated, empty ``SqliteD1`` over ``:memory:``."""
+def fresh_db(conn=None):
+    """A migrated, empty ``SqliteD1`` over ``:memory:``, or over ``conn`` (an open,
+    empty ``sqlite3.Connection``) when a test needs its own connection class."""
     from quiz_app.d1.sqlite_binding import SqliteD1
 
-    db = SqliteD1(":memory:")
+    db = SqliteD1(":memory:" if conn is None else conn)
     for path in sorted(MIGRATIONS.glob("*.sql")):
         db.executescript(path.read_text())
     return db

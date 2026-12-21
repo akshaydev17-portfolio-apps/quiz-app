@@ -1,6 +1,9 @@
-"""Authoring: import a set from JSON, then publish, archive, clone it or set its visibility. Admins only.
+"""Authoring: import a set from JSON, then edit, publish, archive, clone or delete it, or set
+its visibility. Admins only.
 
-v1 has no edit: clone is how a set is revised.
+An edit replaces a set's settings and all its questions in place, whole or not at all
+(ADR 0015); it does not move the set to another topic or subtopic. Clone is how a set is
+copied before a larger revision.
 """
 
 from __future__ import annotations

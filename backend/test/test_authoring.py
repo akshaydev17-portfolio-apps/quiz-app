@@ -378,6 +378,256 @@ class UpdateTest(AuthoringCase):
             await self.service.update(SOLVER, info.id, sample_import())
 
 
+class _FlakyConnection(sqlite3.Connection):
+    """Raises on the Nth statement after ``arm(n)``: the database failing part-way.
+
+    Transaction control is not counted, so N walks the statements the repository sends.
+    """
+
+    _fail_at: int | None = None
+    _seen = 0
+
+    def arm(self, fail_at: int) -> None:
+        self._fail_at, self._seen = fail_at, 0
+
+    def disarm(self) -> None:
+        self._fail_at = None
+
+    def execute(self, sql, *args):
+        if self._fail_at is not None and sql.split(None, 1)[0].upper() not in ("BEGIN", "COMMIT", "ROLLBACK"):
+            self._seen += 1
+            if self._seen == self._fail_at:
+                raise RuntimeError(f"simulated database failure on statement {self._fail_at}")
+        return super().execute(sql, *args)
+
+
+async def _stored(db, set_id: int) -> dict:
+    """Everything an edit can touch, ids included: the set row, its questions, their options."""
+    async def rows(sql):
+        return (await db.prepare(sql).bind(set_id).all()).results
+
+    return {
+        "set": await rows("SELECT * FROM quiz_sets WHERE id = ?"),
+        "questions": await rows("SELECT * FROM questions WHERE set_id = ? ORDER BY position"),
+        "options": await rows(
+            "SELECT o.* FROM options o JOIN questions q ON q.id = o.question_id "
+            "WHERE q.set_id = ? ORDER BY q.position, o.position"
+        ),
+    }
+
+
+#: An edit that touches the title, the settings and every question, with a written
+#: question (no options) in the middle.
+EDIT = dict(
+    title="Edited title", difficulty="hard", time_limit_minutes=5, visibility="private",
+    questions=[
+        {"prompt": "First, rewritten", "options": [
+            {"body": "a", "correct": True}, {"body": "b", "correct": False}, {"body": "c", "correct": True},
+        ]},
+        {"type": "subjective", "prompt": "Explain.", "model_answer": "Because.", "key_points": ["One point"]},
+        {"prompt": "Third, new", "options": [{"body": "x", "correct": False}, {"body": "y", "correct": True}]},
+    ],
+)
+
+
+class AtomicUpdateTest(AuthoringCase):
+    """An edit commits whole or not at all (ADR 0015)."""
+
+    async def test_failed_option_insert_leaves_the_set_exactly_as_it_was(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        before = await _stored(self.db, info.id)
+        # Bypass the validator: a correct flag of 2 violates the CHECK on the second
+        # question's options, after the title and the first question have been written.
+        imp = QuizValidator.parse_update(sample_import(title="Edited title"))
+        bad = imp.questions[1].options + (("x", 2),)
+        imp = replace(imp, questions=(imp.questions[0], replace(imp.questions[1], options=bad), imp.questions[2]))
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            await self.repo.update(info.id, imp, START + 1000)
+
+        self.assertEqual(await _stored(self.db, info.id), before)
+
+    async def test_a_failure_at_any_statement_leaves_the_set_exactly_as_it_was(self):
+        imp = QuizValidator.parse_update(sample_import(**EDIT))
+        fail_at = 0
+        while True:
+            fail_at += 1
+            conn = sqlite3.connect(":memory:", factory=_FlakyConnection)
+            self.addCleanup(conn.close)
+            db = fresh_db(conn)
+            await D1UserRepository(db, self.clock).get_or_create(ADMIN.email)
+            repo = D1QuizAuthoring(db, self.clock)
+            set_id = await repo.create_set(QuizValidator.parse(sample_import()), ADMIN.email, START)
+            before = await _stored(db, set_id)
+
+            conn.arm(fail_at)
+            try:
+                await repo.update(set_id, imp, START + 1000)
+            except RuntimeError:
+                conn.disarm()
+                with self.subTest(failed_statement=fail_at):
+                    self.assertEqual(await _stored(db, set_id), before)
+                continue
+            conn.disarm()
+            break
+
+        # The walk reached past the last statement: the set row, the delete, three
+        # questions and five options. Unarmed, the same edit is stored whole.
+        self.assertGreater(fail_at, 10)
+        after = await _stored(db, set_id)
+        self.assertEqual((after["set"][0]["title"], after["set"][0]["updated_at"]), ("Edited title", START + 1000))
+        self.assertEqual([q["prompt"] for q in after["questions"]], ["First, rewritten", "Explain.", "Third, new"])
+        self.assertEqual([o["body"] for o in after["options"]], ["a", "b", "c", "x", "y"])
+
+    async def test_an_edit_stores_every_kind_of_question_in_authored_order(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        await self.service.update(ADMIN, info.id, sample_import(**EDIT))
+
+        updated, questions = await self.service.detail(ADMIN, info.id)
+        self.assertEqual((updated.title, updated.difficulty, updated.time_limit_minutes, updated.visibility),
+                         ("Edited title", "hard", 5, "private"))
+        self.assertEqual([(q.kind, q.prompt) for q in questions],
+                         [("choice", "First, rewritten"), ("subjective", "Explain."), ("choice", "Third, new")])
+        self.assertEqual(questions[0].options, (("a", True), ("b", False), ("c", True)))
+        self.assertEqual((questions[1].options, questions[1].model_answer, questions[1].key_points),
+                         ((), "Because.", ("One point",)))
+        self.assertEqual(questions[2].options, (("x", False), ("y", True)))
+        stored = await _stored(self.db, info.id)
+        self.assertEqual([q["position"] for q in stored["questions"]], [0, 1, 2])
+        self.assertEqual([o["position"] for o in stored["options"]], [0, 1, 2, 0, 1])
+
+    async def test_an_edit_leaves_every_other_set_alone(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        other = await self.service.import_set(ADMIN, sample_import())
+        before = await _stored(self.db, other.id)
+        await self.service.update(ADMIN, info.id, sample_import(**EDIT))
+        self.assertEqual(await _stored(self.db, other.id), before)
+
+    async def test_an_edit_of_a_set_deleted_under_it_writes_nothing(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        await self.repo.delete(info.id)
+        # The service checks the set exists, then writes: a delete can land in between.
+        await self.repo.update(info.id, QuizValidator.parse_update(sample_import(**EDIT)), START)
+        self.assertEqual((await self.rows("SELECT COUNT(*) AS n FROM questions"))[0]["n"], 0)
+        self.assertEqual((await self.rows("SELECT COUNT(*) AS n FROM options"))[0]["n"], 0)
+
+    async def test_an_edit_that_loses_the_race_with_a_delete_is_not_found(self):
+        class DeletedJustBeforeTheWrite(D1QuizAuthoring):
+            async def update(self, set_id, imp, now_ms):
+                await self.delete(set_id)
+                await super().update(set_id, imp, now_ms)
+
+        info = await self.service.import_set(ADMIN, sample_import())
+        service = AuthoringService(DeletedJustBeforeTheWrite(self.db, self.clock), self.clock)
+        with self.assertRaises(NotFound):
+            await service.update(ADMIN, info.id, sample_import(**EDIT))
+        self.assertEqual((await self.rows("SELECT COUNT(*) AS n FROM questions"))[0]["n"], 0)
+
+
+class GroupChangeTest(AuthoringCase):
+    """An edit that changes difficulty or style moves the set to another numbering
+    group; it takes the next number there (ADR 0016)."""
+
+    async def edit(self, info, **changes):
+        return await self.service.update(ADMIN, info.id, sample_import(**changes))
+
+    async def test_moving_into_a_group_where_its_number_is_taken_takes_the_next_one(self):
+        plain = await self.service.import_set(ADMIN, sample_import())
+        hard = await self.service.import_set(ADMIN, sample_import(difficulty="hard"))
+        self.assertEqual((plain.seq, hard.seq), (1, 1))
+
+        moved = await self.edit(plain, difficulty="hard")
+
+        self.assertEqual((moved.difficulty, moved.seq), ("hard", 2))
+        self.assertEqual(moved.name, "Embeddings and vector space · Hard · Set 2")
+        self.assertEqual((await self.repo.get(hard.id)).seq, 1)
+
+    async def test_the_only_set_of_its_new_group_is_set_1(self):
+        await self.service.import_set(ADMIN, sample_import())
+        second = await self.service.import_set(ADMIN, sample_import())
+        self.assertEqual(second.seq, 2)
+
+        moved = await self.edit(second, difficulty="easy")
+
+        self.assertEqual(moved.seq, 1)
+        self.assertEqual(moved.name, "Embeddings and vector space · Easy · Set 1")
+
+    async def test_a_style_change_is_a_group_change_too(self):
+        await self.service.import_set(ADMIN, sample_import())
+        second = await self.service.import_set(ADMIN, sample_import())
+        scenario = await self.service.import_set(ADMIN, sample_import(style="scenario"))
+
+        moved = await self.edit(second, style="scenario")
+
+        self.assertEqual((moved.style, moved.seq), ("scenario", 2))
+        self.assertEqual(moved.name, "Embeddings and vector space · Scenario · Set 2")
+        self.assertEqual((await self.repo.get(scenario.id)).seq, 1)
+
+    async def test_the_sets_left_behind_are_not_renumbered(self):
+        first = await self.service.import_set(ADMIN, sample_import())
+        second = await self.service.import_set(ADMIN, sample_import())
+        third = await self.service.import_set(ADMIN, sample_import())
+
+        await self.edit(second, difficulty="medium")
+
+        self.assertEqual([(await self.repo.get(s.id)).seq for s in (first, third)], [1, 3])
+
+    async def test_an_edit_that_keeps_the_group_keeps_the_number(self):
+        first = await self.service.import_set(ADMIN, sample_import(difficulty="hard"))
+        second = await self.service.import_set(ADMIN, sample_import(difficulty="hard"))
+        await self.service.delete(ADMIN, first.id)  # a gap below it must not pull it down
+
+        kept = await self.edit(second, difficulty="hard", title="Renamed", time_limit_minutes=9)
+
+        self.assertEqual((kept.seq, kept.title), (2, "Renamed"))
+
+    async def test_the_new_number_is_counted_within_the_sets_own_topic_and_subtopic(self):
+        # Same difficulty, other subtopic and whole-topic: neither is the destination group.
+        other = sample_import(subtopic={"slug": "chunking", "name": "Chunking"}, difficulty="hard")
+        await self.service.import_set(ADMIN, other)
+        await self.service.import_set(ADMIN, other)
+        await self.service.import_set(ADMIN, sample_import(subtopic=None, difficulty="hard"))
+        plain = await self.service.import_set(ADMIN, sample_import())
+
+        self.assertEqual((await self.edit(plain, difficulty="hard")).seq, 1)
+
+    async def test_a_whole_topic_set_is_numbered_among_whole_topic_sets(self):
+        await self.service.import_set(ADMIN, sample_import(difficulty="hard"))  # under the subtopic
+        await self.service.import_set(ADMIN, sample_import(subtopic=None, difficulty="hard"))
+        whole = await self.service.import_set(ADMIN, sample_import(subtopic=None))
+
+        moved = await self.edit(whole, difficulty="hard")
+
+        self.assertEqual((moved.seq, moved.name), (2, "Hard · Set 2"))
+
+    async def test_clearing_the_difficulty_is_a_group_change(self):
+        await self.service.import_set(ADMIN, sample_import())
+        hard = await self.service.import_set(ADMIN, sample_import(difficulty="hard"))
+
+        moved = await self.edit(hard, difficulty=None)
+
+        self.assertEqual((moved.difficulty, moved.seq), (None, 2))
+
+    async def test_a_number_still_taken_is_a_conflict_and_nothing_is_written(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        # The one way the index can still be violated: a rival row holding, in the
+        # destination group, the very number this edit takes. A trigger writes it
+        # inside the edit's own statement, so the error is the database's own.
+        self.db.executescript(
+            "CREATE TRIGGER rival_set AFTER UPDATE OF difficulty ON quiz_sets BEGIN "
+            "INSERT INTO quiz_sets (topic_id, subtopic_id, difficulty, style, seq, created_by, created_at, updated_at) "
+            "VALUES (NEW.topic_id, NEW.subtopic_id, NEW.difficulty, NEW.style, NEW.seq, NEW.created_by, 0, 0); END;"
+        )
+        before = await _stored(self.db, info.id)
+
+        with self.assertRaises(Conflict) as caught:
+            await self.edit(info, difficulty="hard", title="Edited title")
+
+        self.assertIn("number", caught.exception.message)
+        self.assertEqual(await _stored(self.db, info.id), before)
+        self.assertEqual((await self.rows("SELECT COUNT(*) AS n FROM quiz_sets"))[0]["n"], 1)
+
+
 class UserServiceTest(AuthoringCase):
     def service_for(self, admins=("admin@example.com",)):
         return UserService(self.users, frozenset(admins))
