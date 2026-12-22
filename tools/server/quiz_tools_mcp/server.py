@@ -1,11 +1,12 @@
 """The MCP server: the quiz app's sets, read and changed as their admin, as tools.
 
 The reads (docs/adr/0012): who is signed in, the list of sets, one set as an outline, one
-question, a set exported to a file, a quiz file checked by the app's own validator, and
-the guide to writing a quiz (``guide``). The first writes: ``upload_quiz`` adds a quiz
-file as a new draft, ``set_status`` publishes or archives a set, and ``set_visibility``
-makes one public or private. ``client`` can send the app those four ``POST``s and
-nothing else that changes it.
+question, a set exported to a file, a quiz file checked by the app's own validator, the
+topics and subtopics there are, and the guide to writing a quiz (``guide``). The writes:
+``upload_quiz`` adds a quiz file as a new draft, ``set_status`` publishes or archives a
+set, ``set_visibility`` makes one public or private, and ``move_quiz`` moves one to
+another topic and subtopic (docs/adr/0018). ``client`` can send the app those five
+``POST``s and nothing else that changes it.
 
 A whole set is never a tool argument or a tool result: a median set is about 15,000
 tokens. ``get_quiz`` returns its settings and an outline, ``get_question`` one question,
@@ -31,7 +32,7 @@ from typing import Annotated, Callable, Literal
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import client, quiz
 from .client import Api, ApiError
@@ -58,6 +59,21 @@ Revision = Annotated[int, Field(ge=1, strict=True, description=(
     "The set's revision as get_quiz last showed it, or as the last change to the set returned it: a whole number "
     "that goes up each time the set changes. If the set is no longer at it, nothing is changed."))]
 
+
+
+class Place(BaseModel):
+    """A topic or a subtopic, as a quiz file names one: found by its slug, or created with this name."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str = Field(description=(
+        "Its slug, which is what finds it: lowercase letters and digits, in words joined by single hyphens, e.g. "
+        "'vector-search'. Use one list_topics shows unless the person asked for a new one."))
+    name: str = Field(description=(
+        "Its name as people read it, e.g. 'Vector search'. Used only when the slug is new: a slug the app already "
+        "has keeps the name the app has for it."))
+
+
 #: What to do when a set is no longer at the revision a change was sent with.
 READ_AGAIN = ("Someone, or another tool, changed it in between. Call get_quiz to see the set as it is now, check "
               "that the change is still wanted, and send the revision get_quiz shows.")
@@ -78,12 +94,15 @@ def instructions(app_url: str) -> str:
         "house rules for writing a quiz. list_quizzes shows what exists; get_quiz gives one set's settings, its "
         "revision and an outline of its questions; get_question gives one question in full; export_quiz writes a "
         "whole set to a file rather than returning it; validate_quiz checks a quiz JSON file with the app's own "
-        "rules. Questions are numbered from 1 in authored order.\n\n"
+        "rules; list_topics shows the topics and subtopics with their slugs. Questions are numbered from 1 in "
+        "authored order.\n\n"
         f"{DIRECTIVE}\n\n{first_login(sign_in_url(app_url))}\n\n"
-        "Three tools change the app; use one only when the person asked for that change. upload_quiz adds a quiz "
+        "Four tools change the app; use one only when the person asked for that change. upload_quiz adds a quiz "
         "file as a new draft and is refused until quiz_authoring_guide has been called in this session. set_status "
-        "publishes or archives a set and set_visibility makes it public or private: each takes the revision "
-        "get_quiz showed and changes nothing if the set has changed since. A set that is published and public is "
+        "publishes or archives a set, set_visibility makes it public or private and move_quiz moves it to another "
+        "topic and subtopic: each takes the revision get_quiz showed and changes nothing if the set has changed "
+        "since. Before move_quiz, call list_topics and reuse a slug it shows: a slug it does not show makes a new "
+        "topic or subtopic, which nothing can delete. A set that is published and public is "
         "shown to visitors who are not signed in, with its answer key when reveal_answers is on: tell the person "
         "before publishing a public set or making a published one public.\n\n"
         f"{ESSENTIALS}"
@@ -95,6 +114,9 @@ def explained(failure: ApiError) -> str:
     if failure.status == 403 and failure.message == "admin only":
         return ("the quiz app answered 'admin only': the signed-in account is not one of its admins, and these "
                 "tools read and change what only an admin may. whoami shows which account is signed in.")
+    if failure.status == 404 and failure.message == "not found":  # no such route, where a missing set is "quiz set not found"
+        return ("the quiz app does not know this request, so nothing was changed: the app is older than these tools "
+                "and cannot do this yet.")
     if failure.status == 404:
         return f"{failure.message} (list_quizzes shows the sets there are)"
     if failure.status == 409 and failure.code == client.STALE:
@@ -320,6 +342,59 @@ def build_server(api: Api) -> FastMCP:
         answered = client.set_visibility(api, set_id, visibility, revision)
         return {**quiz.after_a_write(detail, visibility=answered.get("visibility", visibility)),
                 "visibility_was": detail.get("visibility"), **quiz.optional(answered, ("revision",))}
+
+    @tool(READS)
+    def list_topics() -> dict:
+        """Every topic of the app and, under each, its subtopics: per topic its slug, name, set_count (the sets
+        under it in any status, those under its subtopics included), whole_topic_set_count (how many of them have
+        no subtopic) and subtopics, each with its slug, name and set_count. A topic or subtopic that no set is
+        under is listed too, with a count of 0: nothing deletes one, and its slug keeps its name. The slug is
+        what move_quiz and a quiz file name a topic or subtopic by, so call this before move_quiz and before
+        choosing a quiz file's topic, and reuse a slug from it rather than make a near-duplicate. A subtopic
+        belongs to one topic: the same subtopic slug under two topics is two subtopics. Admins only."""
+        topics = [quiz.topic_listed(topic) for topic in client.list_topics(api) if isinstance(topic, dict)]
+        return {"topics": topics, "total": len(topics)}
+
+    @tool(CHANGES)
+    def move_quiz(
+        set_id: SetId,
+        topic: Annotated[Place, Field(description=(
+            "The topic to move the set under, as {slug, name}. A slug list_topics shows is that topic, whatever "
+            "name is given; a slug it does not show creates a new topic with this name."))],
+        subtopic: Annotated[Place | None, Field(description=(
+            "The subtopic, under that topic, to move the set under, as {slug, name}; or null for no subtopic (a set "
+            "that spans the whole topic). It has to be given, as one or the other. A slug list_topics shows under "
+            "that topic is that subtopic; any other creates a new subtopic under the topic."))],
+        revision: Revision,
+    ) -> dict:
+        """Moves a quiz set to another topic and subtopic. Its questions, title, status and visibility stay as
+        they are. Call list_topics first and reuse a slug it shows: the topic and the subtopic are each found by
+        slug, and a slug the app does not have creates a new topic or subtopic, which nothing can delete or
+        rename afterwards. So never make a near-duplicate of one that exists ('vector-db' beside
+        'vector-search'), and create one only when the person asked for a new one. A slug the app has keeps the
+        app's name for it, whatever name is given. A subtopic belongs to one topic, so the same subtopic slug
+        under another topic is another subtopic. The set takes the next free number ('Set N') among the sets of
+        its own difficulty and style where it lands; the sets it leaves are not renumbered, and a topic or
+        subtopic left with no set stays. A set with no title is named from its subtopic and number, so its name
+        changes; one with a title keeps it. Attempts already started or finished keep the topic, subtopic and
+        name they were started under. A published set is listed under its new topic to signed-in solvers at
+        once and, when it is public, to visitors who are not signed in within a minute. Moving a set to where it
+        already is changes nothing but its revision (moved is then false). Needs the revision get_quiz showed:
+        if the set has changed since, nothing is changed and the answer says to read it again. Returns the
+        set's id, name, topic, topic_slug, subtopic, subtopic_slug and seq (its number) as they are now, name_was,
+        topic_was, subtopic_was and seq_was, moved, topic_created and subtopic_created (whether this call made a
+        new topic or subtopic), names_kept (only when a name given was not used, because the slug existed),
+        status, visibility, reveal_answers, question_count, signed_out_visitors_see and its new revision. Admins
+        only."""
+        to_topic, to_subtopic = quiz.placement(topic.model_dump(), None if subtopic is None else subtopic.model_dump())
+        detail = at_revision(set_id, revision)  # a place that is not one is refused above, before the app is asked
+        answered = client.move_set(api, set_id, to_topic, to_subtopic, revision)
+        now = quiz.optional(answered, quiz.AFTER_A_MOVE)
+        kept = quiz.names_kept(to_topic, to_subtopic, now)
+        return {**quiz.after_a_write(detail, **{name: now[name] for name in ("name", "topic", "subtopic") if name in now}),
+                **now, "name_was": detail.get("name"), "topic_was": detail.get("topic"),
+                "subtopic_was": detail.get("subtopic"), "seq_was": detail.get("seq"),
+                **({"names_kept": kept} if kept else {})}
 
     return mcp
 

@@ -25,7 +25,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from .quiz_validation import Invalid, QuizValidator, SetImport
+from .quiz_validation import Invalid, QuizValidator, SetImport, parse_placement
 
 EXCERPT_CHARS = 80
 JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
@@ -38,6 +38,11 @@ OPTIONAL = ("revision", "attempt_count")
 LISTED_OPTIONAL = ("subtopic",)
 #: What a tool that changed a set, or made one, says of it afterwards. No text of a question.
 AFTER_A_WRITE = ("id", "name", "topic", "subtopic", "status", "visibility", "reveal_answers", "question_count")
+#: What a tool that moved a set says of where it is now: the app's answer to the move. No text of a question.
+AFTER_A_MOVE = ("id", "name", "topic", "topic_slug", "subtopic", "subtopic_slug", "seq", "moved", "topic_created",
+                "subtopic_created", "revision")
+TOPIC = ("slug", "name", "set_count", "whole_topic_set_count")
+SUBTOPIC = ("slug", "name", "set_count")
 #: A set's own fields in an import file (spec section 4), beside topic, subtopic and questions.
 IMPORT_FIELDS = ("difficulty", "style", "title", "description", "time_limit_minutes", "scoring_policy",
                  "shuffle_questions", "shuffle_options", "reveal_answers", "max_attempts", "visibility")
@@ -59,6 +64,37 @@ def listed(row: dict) -> dict:
 
 def settings(detail: dict) -> dict:
     return {**{name: detail.get(name) for name in SETTINGS}, **optional(detail)}
+
+
+def topic_listed(topic: dict) -> dict:
+    """One topic of the admin's list, as list_topics shows it, with its subtopics."""
+    subtopics = topic.get("subtopics")
+    return {**{name: topic.get(name) for name in TOPIC},
+            "subtopics": [{name: sub.get(name) for name in SUBTOPIC} for sub in subtopics or [] if isinstance(sub, dict)]}
+
+
+def placement(topic: dict, subtopic: dict | None) -> tuple[dict, dict | None]:
+    """Where a move sends a set, checked by the app's own rules for a topic and a subtopic
+    before anything is sent: each as ``{slug, name}``, the name trimmed as the app trims it."""
+    try:
+        (topic_slug, topic_name), sub = parse_placement({"topic": topic, "subtopic": subtopic})
+    except Invalid as invalid:
+        raise Problem(f"that is not somewhere a set can be moved to, so nothing was sent: {invalid.message}. A slug "
+                      "is lowercase letters and digits, in words joined by single hyphens (e.g. 'vector-search'); "
+                      "list_topics shows the slugs there are.") from None
+    return {"slug": topic_slug, "name": topic_name}, None if sub is None else {"slug": sub[0], "name": sub[1]}
+
+
+def names_kept(topic: dict, subtopic: dict | None, now: dict) -> list[str]:
+    """What to say when a move named a slug the app already had with another name: the app
+    kept its own, and a model told nothing would report a rename that did not happen."""
+    said = []
+    for what, asked in (("topic", topic), ("subtopic", subtopic)):
+        has = now.get(what)
+        if asked is not None and now.get(f"{what}_created") is False and isinstance(has, str) and has != asked["name"]:
+            said.append(f"the {what} '{asked['slug']}' already existed and keeps its name '{has}'; the name given "
+                        f"('{asked['name']}') was not used")
+    return said
 
 
 def kind_of(question: dict) -> str:

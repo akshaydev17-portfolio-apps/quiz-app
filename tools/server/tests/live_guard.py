@@ -3,8 +3,9 @@
 Every tool call of the live run goes through ``guarded`` first, so no id of a real quiz
 can reach the live app from the test, whatever the test's own code says, and no file is
 read or written outside the test's own temporary folder. ``quiz_authoring_guide`` sends
-nothing to the app; ``whoami`` and ``list_quizzes`` name no set. The list is how the test
-finds its own sets (``own_sets``), and the test prints counts from it, never a name.
+nothing to the app; ``whoami``, ``list_quizzes`` and ``list_topics`` name no set. The list
+of sets is how the test finds its own (``own_sets``), and the test prints counts from
+both lists, never a name.
 
 The tools that write get through only where what they leave is still a private draft
 under the test topic:
@@ -13,6 +14,9 @@ under the test topic:
   the test topic, so what it makes is one more such draft;
 - ``set_visibility``, on one of the test's own sets and only to ``private``, which is
   what the set already is;
+- ``move_quiz``, on one of the test's own sets and only to the test topic itself with no
+  subtopic (``HOME``), which is where the test's set already is: such a move makes no
+  topic and no subtopic, and the set stays under the test topic;
 - ``set_status`` never: it publishes or archives, and either way the set stops being a
   draft, for good.
 
@@ -25,11 +29,15 @@ import json
 from pathlib import Path
 
 TOPIC = "MCP live test"
-NO_SET_NAMED = {"quiz_authoring_guide": set(), "whoami": set(), "list_quizzes": {"topic", "status"}}  # tool: the arguments it may be given
+#: The test topic as a move names it, with the slug the fixture file gives it.
+HOME = {"slug": "mcp-live-test", "name": TOPIC}
+NO_SET_NAMED = {"quiz_authoring_guide": set(), "whoami": set(), "list_quizzes": {"topic", "status"},
+                "list_topics": set()}  # tool: the arguments it may be given
 SET_NAMED = {"get_quiz": {"set_id"}, "get_question": {"set_id", "position"}, "export_quiz": {"set_id", "path"}}
 FILE_ONLY = {"validate_quiz": {"path"}}
 UPLOADS = {"upload_quiz": {"path"}}
 KEEPS_PRIVATE = {"set_visibility": {"set_id", "visibility", "revision"}}
+STAYS_PUT = {"move_quiz": {"set_id", "topic", "subtopic", "revision"}}
 NEVER = {"set_status"}
 
 
@@ -49,7 +57,7 @@ def guarded(tool: str, arguments: dict, allowed: set[int], folder: Path) -> dict
     file inside ``folder``."""
     if tool in NEVER:
         raise NotATestSet(f"the live test never publishes or archives a set: {tool} refused")
-    known = {**NO_SET_NAMED, **SET_NAMED, **FILE_ONLY, **UPLOADS, **KEEPS_PRIVATE}
+    known = {**NO_SET_NAMED, **SET_NAMED, **FILE_ONLY, **UPLOADS, **KEEPS_PRIVATE, **STAYS_PUT}
     if tool not in known:
         raise NotATestSet(f"the live test does not know the tool {tool!r}: refused")
     if not set(arguments) <= known[tool]:
@@ -61,6 +69,9 @@ def guarded(tool: str, arguments: dict, allowed: set[int], folder: Path) -> dict
                               f"{tool}(set_id={set_id!r}) refused")
     if tool in KEEPS_PRIVATE and arguments.get("visibility") != "private":
         raise NotATestSet(f"the live test keeps its sets private: {tool}(visibility={arguments.get('visibility')!r}) refused")
+    if tool in STAYS_PUT and (arguments.get("topic") != HOME or "subtopic" not in arguments or arguments["subtopic"] is not None):
+        raise NotATestSet(f"the live test moves a set only to the topic '{TOPIC}' itself, with no subtopic: "
+                          f"{tool}(topic={arguments.get('topic')!r}, subtopic={arguments.get('subtopic')!r}) refused")
     if "path" in known[tool]:
         path = arguments.get("path")
         inside = isinstance(path, str) and Path(path).is_absolute() and Path(path).resolve().is_relative_to(folder.resolve())

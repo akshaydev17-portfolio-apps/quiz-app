@@ -163,9 +163,13 @@ def test_the_instructions_say_to_read_the_guide_before_writing_and_to_validate_b
         assert instructions(APP_URL).index(must) + len(must) < EARLIER_INSTRUCTIONS_LIMIT, must
 
 
-def test_the_instructions_say_what_the_three_writing_tools_need_and_what_publishing_shows(app):
+def test_the_instructions_say_what_the_four_writing_tools_need_and_what_publishing_shows(app):
     for shown in (handshake(app), instructions(APP_URL)):
-        for said in ("Three tools change the app; use one only when the person asked for that change",
+        for said in ("Four tools change the app; use one only when the person asked for that change",
+                     "move_quiz moves it to another topic and subtopic",
+                     "Before move_quiz, call list_topics and reuse a slug it shows: a slug it does not show makes a "
+                     "new topic or subtopic, which nothing can delete",
+                     "list_topics shows the topics and subtopics with their slugs",
                      "upload_quiz adds a quiz file as a new draft and is refused until quiz_authoring_guide has been "
                      "called in this session",
                      "each takes the revision get_quiz showed and changes nothing if the set has changed since",

@@ -76,6 +76,32 @@ IMPORT_ONLY = {
     "a topic with no slug, as an export from an older app has it": (sample_import(topic={"slug": None, "name": "RAG"}), "invalid"),
     "a payload that is not an object": ([sample_import()], "invalid"),
 }
+RAFT, LOGS = {"slug": "raft", "name": " Raft "}, {"slug": "logs", "name": "Log replication"}
+#: Where a move sends a set (docs/adr/0018): the topic and subtopic of an import, on their own.
+PLACEMENTS = {
+    "a topic and a subtopic": ({"topic": RAFT, "subtopic": LOGS}, "ok"),
+    "a topic and no subtopic": ({"topic": RAFT, "subtopic": None, "revision": 3, "anything": "else"}, "ok"),
+    "the subtopic left out": ({"topic": RAFT}, "invalid"),
+    "no topic": ({"subtopic": LOGS}, "invalid"),
+    "neither": ({}, "invalid"),
+    "a topic that is its slug alone": ({"topic": "raft", "subtopic": None}, "invalid"),
+    "a slug with a capital, a space, an underscore": (
+        {"topic": {"slug": "Raft", "name": "Raft"}, "subtopic": {"slug": "log replication_1", "name": "Logs"}}, "invalid"),
+    "a slug that starts or ends with a hyphen": (
+        {"topic": {"slug": "-raft", "name": "Raft"}, "subtopic": {"slug": "logs-", "name": "Logs"}}, "invalid"),
+    "blank names": ({"topic": {"slug": "raft", "name": " "}, "subtopic": {"slug": "logs", "name": ""}}, "invalid"),
+    "names and slugs that are not text": ({"topic": {"slug": 1, "name": 2}, "subtopic": {"slug": None, "name": []}}, "invalid"),
+    "a subtopic that is a list": ({"topic": RAFT, "subtopic": [LOGS]}, "invalid"),
+    "a body that is not an object": ([RAFT, LOGS], "invalid"),
+    "no body": (None, "invalid"),
+}
+
+
+def placed(module, payload):
+    try:
+        return "ok", module.parse_placement(payload)
+    except module.Invalid as e:
+        return "invalid", str(e)
 
 
 class ValidatorParityTest(unittest.TestCase):
@@ -92,6 +118,15 @@ class ValidatorParityTest(unittest.TestCase):
                 backend = outcome(backend_validation, body_of(payload), update=True)
                 self.assertEqual(backend[0], expected, backend[1])
                 self.assertEqual(outcome(plugin_validation, body_of(payload), update=True), backend)
+
+    def test_they_agree_on_where_a_move_sends_a_set(self):
+        for name, (payload, expected) in PLACEMENTS.items():
+            with self.subTest(case=name):
+                backend = placed(backend_validation, payload)
+                self.assertEqual(backend[0], expected, backend[1])
+                self.assertEqual(placed(plugin_validation, payload), backend)
+        self.assertEqual(placed(plugin_validation, PLACEMENTS["a topic and a subtopic"][0]),
+                         ("ok", (("raft", "Raft"), ("logs", "Log replication"))))
 
 
 if __name__ == "__main__":

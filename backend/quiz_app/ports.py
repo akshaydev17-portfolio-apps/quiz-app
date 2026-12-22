@@ -7,12 +7,14 @@ from abc import ABC, abstractmethod
 from .models import (
     Attempt,
     GradeResult,
+    Moved,
     QuestionForSolver,
     QuestionKey,
     QuestionResult,
     QuizSetInfo,
     ReviewQuestion,
     TextMark,
+    TopicInfo,
     User,
 )
 from .set_changes import SetChange
@@ -61,6 +63,26 @@ class QuizAuthoring(ABC):
 
     @abstractmethod
     async def set_visibility(self, set_id: int, visibility: str, revision: int | None = None) -> int: ...
+
+    @abstractmethod
+    async def move(
+        self,
+        set_id: int,
+        topic: tuple[str, str],
+        subtopic: tuple[str, str] | None,
+        now_ms: int,
+        revision: int | None = None,
+    ) -> Moved:
+        """Move the set under ``topic`` and ``subtopic`` (each a (slug, name); ``None`` for
+        no subtopic), in one transaction. A slug that exists is reused and keeps its name;
+        one that does not is created. The set takes the next ``seq`` in the group it joins
+        and the sets it leaves keep theirs; a set that is already there keeps its ``seq``.
+        Raises Conflict, having written nothing, if that number is taken all the same."""
+
+    @abstractmethod
+    async def topics(self) -> list[TopicInfo]:
+        """Every topic with its subtopics, in display order, each with how many sets it
+        holds in any status. One with no set under it is listed too."""
 
     @abstractmethod
     async def clone(self, set_id: int, created_by: str, now_ms: int) -> int:

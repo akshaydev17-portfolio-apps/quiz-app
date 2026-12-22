@@ -7,8 +7,9 @@ The first test only reads. The second also writes, and only inside one envelope:
 ``live_guard`` refuses, before a call is made, any set that is not a private draft under
 the topic "MCP live test", any file outside the run's temporary folder, any upload that
 is not itself a private set under that topic, any change of visibility to anything but
-private, and every publish or archive. So whatever the run touches is a private draft
-under the test topic before and after. It prints counts, never a quiz's name or a
+private, any move to anywhere but the test topic itself with no subtopic, and every
+publish or archive. So whatever the run touches is a private draft under the test topic
+before and after. It prints counts, never a quiz's name or a
 question. It needs a saved sign-in and will not start one: run ``cloudflared access login
 <app>/signin`` first.
 
@@ -19,7 +20,13 @@ What the second test writes to the live app:
   run finds that set and uploads nothing, so runs do not pile up sets;
 - it sets that draft's visibility to ``private``, which it already is: the set reads the
   same afterwards and its revision is one higher. It then sends the older revision once
-  more and requires the refusal.
+  more and requires the refusal;
+- it moves that draft, with ``move_quiz``, to the test topic with no subtopic, which is
+  where it already is: no topic or subtopic is made, the set keeps its number, and its
+  revision is one higher again. It then sends the older revision once more and requires
+  the refusal. It does this only after ``list_topics`` and ``get_quiz`` have shown that
+  the set is there; otherwise it says so and moves nothing. A move to anywhere else is
+  tested offline only, because it would leave a topic or subtopic the app cannot remove.
 
 It never publishes or archives: ``set_status`` is tested offline only. Nothing here
 deletes the test set (the server cannot delete); delete it on the admin page whenever
@@ -42,7 +49,7 @@ from fastmcp import Client
 from fastmcp.client.transports import StdioTransport
 
 from quiz_tools_mcp.server import APP_URL, sign_in_url
-from live_guard import TOPIC, guarded, own_sets
+from live_guard import HOME, TOPIC, guarded, own_sets
 from test_tools import TOOLS
 
 pytestmark = pytest.mark.skipif(os.environ.get("QUIZ_MCP_LIVE") != "1", reason="live run: set QUIZ_MCP_LIVE=1")
@@ -106,6 +113,14 @@ async def live_run(folder: Path, with_a_set: bool, env: dict[str, str] | None = 
         assert all(q["status"] == "draft" for q in drafts["quizzes"]) and drafts["total"] == before["total"]
         report(f"list_quizzes: {before['total']} sets, {drafts['shown']} of them drafts")
 
+        topics = await ok("list_topics")
+        assert topics["total"] == len(topics["topics"]) and len({t["slug"] for t in topics["topics"]}) == topics["total"]
+        assert {q["topic"] for q in before["quizzes"]} <= {t["name"] for t in topics["topics"]}  # every set's topic is listed
+        assert sum(t["set_count"] for t in topics["topics"]) == before["total"]
+        assert all(t["set_count"] == t["whole_topic_set_count"] + sum(s["set_count"] for s in t["subtopics"]) for t in topics["topics"])
+        report(f"list_topics: {topics['total']} topics and {sum(len(t['subtopics']) for t in topics['topics'])} subtopics, "
+               f"holding the {before['total']} sets between them")
+
         if not with_a_set:
             return
         copy = folder / "fixture.json"
@@ -162,6 +177,24 @@ async def live_run(folder: Path, with_a_set: bool, env: dict[str, str] | None = 
         assert f"this set has changed since revision {read} of it was read" in again and "nothing was changed" in again
         assert (await ok("get_quiz", set_id=set_id))["revision"] == read + 1
         report("set_visibility: the test set kept private at a new revision, and the older revision was refused")
+
+        # The one move the guard lets through: to where the set already is. Nothing is made; its revision goes up.
+        now = await ok("get_quiz", set_id=set_id)
+        topics_then = await ok("list_topics")
+        home = [t for t in topics_then["topics"] if t["slug"] == HOME["slug"]]
+        if (now["topic"], now["subtopic"]) == (TOPIC, None) and [t["name"] for t in home] == [TOPIC]:
+            stayed = await ok("move_quiz", set_id=set_id, topic=HOME, subtopic=None, revision=now["revision"])
+            assert (stayed["moved"], stayed["topic_created"], stayed["subtopic_created"]) == (False, False, False)
+            assert (stayed["topic"], stayed["topic_slug"], stayed["subtopic"]) == (TOPIC, HOME["slug"], None)
+            assert (stayed["name"], stayed["seq"]) == (stayed["name_was"], stayed["seq_was"]) == (now["name"], now["seq"])
+            assert stayed["revision"] == now["revision"] + 1 and (stayed["status"], stayed["visibility"]) == ("draft", "private")
+            again = await refused("move_quiz", set_id=set_id, topic=HOME, subtopic=None, revision=now["revision"])
+            assert f"this set has changed since revision {now['revision']} of it was read" in again and "nothing was changed" in again
+            assert await ok("list_topics") == topics_then, "the move made or changed a topic or subtopic"
+            report("move_quiz: the test set moved to where it already is, so nothing was made and it kept its number, "
+                   "at a new revision; the older revision was refused")
+        else:
+            report("move_quiz: not called, the test set is not directly under the test topic's own slug")
 
         after = await ok("list_quizzes")
         assert unchanged(after) == sorted(unchanged(before) + unchanged({"quizzes": made})), "a set changed while the live test ran"

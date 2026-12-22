@@ -152,14 +152,18 @@ def stdio(edge, tmp_path):
 def test_the_tools_are_listed_with_their_marks_as_a_harness_reads_them(stdio):
     tools = {tool["name"]: tool for tool in stdio.request("tools/list", {})["result"]["tools"]}
     assert set(tools) == {"quiz_authoring_guide", "whoami", "list_quizzes", "get_quiz", "get_question", "export_quiz",
-                          "validate_quiz", "upload_quiz", "set_status", "set_visibility"}
-    for name in ("quiz_authoring_guide", "whoami", "list_quizzes", "get_quiz", "get_question", "validate_quiz"):
+                          "validate_quiz", "upload_quiz", "set_status", "set_visibility", "list_topics", "move_quiz"}
+    for name in ("quiz_authoring_guide", "whoami", "list_quizzes", "get_quiz", "get_question", "validate_quiz", "list_topics"):
         assert tools[name]["annotations"]["readOnlyHint"] is True, name
     for name in ("export_quiz", "upload_quiz"):  # each makes something new and alters nothing there is
         assert tools[name]["annotations"] == {"readOnlyHint": False, "destructiveHint": False}, name
     for name in ("set_status", "set_visibility"):  # each alters a set that exists
         assert tools[name]["annotations"] == {"readOnlyHint": False, "destructiveHint": True}, name
         assert tools[name]["inputSchema"]["required"] == ["set_id", name.removeprefix("set_"), "revision"]
+    move = tools["move_quiz"]  # it alters a set that exists too, and has to be told the subtopic, if only as null
+    assert move["annotations"] == {"readOnlyHint": False, "destructiveHint": True}
+    assert move["inputSchema"]["required"] == ["set_id", "topic", "subtopic", "revision"]
+    assert tools["list_topics"]["inputSchema"].get("required", []) == []
     stdio.close()
 
 
@@ -265,17 +269,22 @@ def test_the_live_run_touches_its_own_test_set_and_no_other(rehearsal, edge, cap
     real = edge.seed(synthetic(), publish=True)                      # someone's real quiz
     real_draft = edge.seed(synthetic(title="A private draft that is not the test's"))
     mine = edge.seed(json.loads(FIXTURE.read_text()))
-    before = everything(edge)
+    before, topics_before = everything(edge), edge.as_user("GET", "/admin/topics")
     assert asyncio.run(live_run(folder, with_a_set=True, env=env)) is None
     asked = sorted({url[len(edge.origin):] for _, url, _ in edge.requests})
-    assert asked == ["/quiz/api/admin/sets", f"/quiz/api/admin/sets/{mine}", f"/quiz/api/admin/sets/{mine}/visibility",
-                     "/quiz/api/me"]
+    assert asked == ["/quiz/api/admin/sets", f"/quiz/api/admin/sets/{mine}", f"/quiz/api/admin/sets/{mine}/topic",
+                     f"/quiz/api/admin/sets/{mine}/visibility", "/quiz/api/admin/topics", "/quiz/api/me"]
     assert real != mine != real_draft
-    assert edge.bodies == [("POST", f"/admin/sets/{mine}/visibility", {"visibility": "private", "revision": 1})]
-    assert everything(edge) == before  # no set reads differently: the one write kept the test set as it was
-    assert edge.as_user("GET", f"/admin/sets/{mine}")["revision"] == 2
+    assert edge.bodies == [("POST", f"/admin/sets/{mine}/visibility", {"visibility": "private", "revision": 1}),
+                           ("POST", f"/admin/sets/{mine}/topic", {"topic": {"slug": "mcp-live-test", "name": TOPIC},
+                                                                  "subtopic": None, "revision": 2})]
+    assert everything(edge) == before  # no set reads differently: the two writes kept the test set as it was
+    assert edge.as_user("GET", f"/admin/sets/{mine}")["revision"] == 3
+    assert edge.as_user("GET", "/admin/topics") == topics_before  # and no topic or subtopic was made
     said = capfd.readouterr().out  # capfd: the stdio client hands the server a real stderr
-    assert said.count("PASS |") == 11 and "nothing else changed: the 3 sets that were there are as they were" in said
+    assert said.count("PASS |") == 13 and "nothing else changed: the 3 sets that were there are as they were" in said
+    assert "list_topics: 2 topics and 1 subtopics, holding the 3 sets between them" in said
+    assert "move_quiz: the test set moved to where it already is" in said
     assert "upload_quiz: not called, the app already has 1 test set(s)" in said
     assert "the export is a file the app would accept" in said and "the older revision was refused" in said
     assert "synthetic" not in said and "safe to delete" not in said  # counts, never a quiz's name
@@ -289,7 +298,8 @@ def test_the_live_run_uploads_its_own_test_set_when_there_is_none_and_only_then(
     mine = other + 1
     made = edge.as_user("GET", f"/admin/sets/{mine}")
     assert (made["topic"], made["status"], made["visibility"], made["question_count"]) == (TOPIC, "draft", "private", 4)
-    assert [(method, path) for method, path, _ in edge.bodies] == [("POST", "/admin/sets"), ("POST", f"/admin/sets/{mine}/visibility")]
+    assert [(method, path) for method, path, _ in edge.bodies] == [
+        ("POST", "/admin/sets"), ("POST", f"/admin/sets/{mine}/visibility"), ("POST", f"/admin/sets/{mine}/topic")]
     assert edge.bodies[0][2]["topic"]["name"] == TOPIC and edge.bodies[0][2]["visibility"] == "private"
     assert [held for held in everything(edge) if held["id"] != mine] == before  # the other set is untouched
     said = capfd.readouterr().out
@@ -307,7 +317,8 @@ def test_the_live_run_that_only_reads_sends_no_write(rehearsal, edge):
     folder, env = rehearsal
     edge.seed(synthetic())
     assert asyncio.run(live_run(folder, with_a_set=False, env=env)) is None
-    assert sorted({url[len(edge.origin):] for _, url, _ in edge.requests}) == ["/quiz/api/admin/sets", "/quiz/api/me"]
+    assert sorted({url[len(edge.origin):] for _, url, _ in edge.requests}) == [
+        "/quiz/api/admin/sets", "/quiz/api/admin/topics", "/quiz/api/me"]
     assert edge.bodies == [] and set(edge.methods) == {"GET"}
 
 

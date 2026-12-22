@@ -40,7 +40,8 @@ whether it is shown or not.
 - Moving a set back to a group it left gives it a new number there, not its old one.
 
 A group is only ever changed here by difficulty or style: an edit does not move a set
-to another topic or subtopic.
+to another topic or subtopic. (A move does, by a route of its own, and follows the same
+rules: ADR 0018.)
 
 ## Consequences
 
