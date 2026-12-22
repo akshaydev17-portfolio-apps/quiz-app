@@ -102,7 +102,8 @@ def test_the_nine_edits_are_listed_and_each_takes_a_revision_or_a_version_that_c
         schema = tools[name].input_schema
         other = "version" if takes == "revision" else "revision"
         assert takes in schema["required"] and other not in schema["properties"], name
-        assert schema["required"] == list(schema["properties"]), name  # no argument has a default
+        optional = ["at"] if name == "add_options" else []  # the one argument that may be left out
+        assert schema["required"] + optional == list(schema["properties"]), name
         assert (tools[name].annotations.read_only_hint, tools[name].annotations.destructive_hint) == (False, True), name
 
 
@@ -432,6 +433,32 @@ def test_add_options_puts_new_options_after_the_ones_a_question_has(app):
     assert now["questions"][2] == {**before["questions"][2], "options": before["questions"][2]["options"] + new}
     assert now["questions"][:2] + now["questions"][3:] == before["questions"][:2] + before["questions"][3:]
     assert now["question_versions"] == [1, 1, 2, 1, 1]
+
+
+@pytest.mark.parametrize("at,order", [(1, "NEW NEW a b"), (2, "a NEW NEW b"), (3, "a b NEW NEW")])
+def test_add_options_puts_new_options_at_the_place_named_and_moves_the_rest_down(app, at, order):
+    set_id = app.edge.seed()
+    was = held(app, set_id)["questions"][2]["options"]  # question 3 has two options
+    new = [{"body": "ADDED-OPTION one", "correct": True}, {"body": "ADDED-OPTION two", "correct": False}]
+    result = app.result("add_options", set_id=set_id, position=3, version=1, options=new, at=at)
+    assert (result.data["question"]["option_count"], result.data["question"]["correct_count"]) == (4, 2)
+    assert not any(text in repr(result) for text in FULL_TEXT + NEW_TEXT)
+    names = {"a": was[0], "b": was[1]}
+    news = iter(new)
+    assert held(app, set_id)["questions"][2]["options"] == [names[n] if n in names else next(news) for n in order.split()]
+
+
+def test_a_place_for_new_options_that_the_question_does_not_have_is_refused_before_it_is_sent(app):
+    set_id = app.edge.seed()
+    new = [{"body": "ADDED-OPTION", "correct": False}]
+    with pytest.raises(ToolError) as refused:
+        app.call("add_options", set_id=set_id, position=3, version=1, options=new, at=4)
+    assert str(refused.value) == ("question 3 has 2 options, so a new one can go at 1 to 3: there is no place 4. "
+                                  "Nothing was changed.")
+    for at in (0, -1, "1", 1.0, True):
+        with pytest.raises(ToolError):
+            app.call("add_options", set_id=set_id, position=3, version=1, options=new, at=at)
+    assert patches(app) == [] and len(held(app, set_id)["questions"][2]["options"]) == 2
 
 
 def test_delete_options_removes_the_options_named_and_the_rest_keep_their_order(app):

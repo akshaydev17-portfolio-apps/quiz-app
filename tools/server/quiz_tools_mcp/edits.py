@@ -147,10 +147,17 @@ def with_correct(question: dict, position: int, correct: list[int]) -> dict:
                                                  for n, option in enumerate(options, start=1)]}, position)
 
 
-def with_options_added(question: dict, position: int, options: list[NewOption]) -> dict:
-    """``question`` with ``options`` after the ones it has, in the order given."""
+def with_options_added(question: dict, position: int, options: list[NewOption], at: int | None = None) -> dict:
+    """``question`` with ``options`` in the order given: after the ones it has, or, with ``at``, so that the
+    first of them becomes option ``at`` (from 1) and the options from there on move down."""
+    has = _options(question, position)
     added = [{"body": option.body, "correct": option.correct} for option in options]
-    return _still_valid({**question, "options": _options(question, position) + added}, position)
+    if at is None:
+        at = len(has) + 1
+    if not _whole(at) or not 1 <= at <= len(has) + 1:
+        raise Problem(f"question {position} has {len(has)} options, so a new one can go at 1 to {len(has) + 1}: "
+                      f"there is no place {at}. Nothing was changed.")
+    return _still_valid({**question, "options": has[:at - 1] + added + has[at - 1:]}, position)
 
 
 def without_options(question: dict, position: int, option_positions: list[int]) -> dict:

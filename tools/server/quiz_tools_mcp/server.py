@@ -497,10 +497,14 @@ def build_server(api: Api) -> FastMCP:
         position: edits.Position,
         version: edits.Version,
         options: Annotated[list[edits.NewOption], Field(min_length=1, description=(
-            "The options to add, each as {body, correct}: its text, and whether ticking it is right. They go "
-            "after the options the question has, in this order."))],
+            "The options to add, each as {body, correct}: its text, and whether ticking it is right. They go in "
+            "this order."))],
+        at: Annotated[int | None, Field(ge=1, strict=True, description=(
+            "Where the first new option goes, counted from 1 in the order get_question shows the options: the "
+            "options from there on move down. Leave it out to add after the last option."))] = None,
     ) -> dict:
-        """Adds options to one choice question, after the ones it has. The options it has are not changed.
+        """Adds options to one choice question: after the ones it has, or from the place `at` names. The
+        options it has are not changed, only moved down when `at` puts new ones before them.
         An added option that is correct raises the number of correct options and what the question is worth;
         a wrong one should be a trap, not a giveaway, as the house rules ask. In a published set the new
         options are live at once in every attempt started from now on, and for a public set, within a minute, in
@@ -511,7 +515,8 @@ def build_server(api: Api) -> FastMCP:
         and version_was, question and question_was (its outline row after and before, with option and correct
         counts), correct_count_spread_was and correct_count_spread, warnings, signed_out_visitors_see, attempts
         and the set's new revision. Admins only."""
-        return change_question(set_id, position, version, lambda was: edits.with_options_added(was, position, options))
+        return change_question(set_id, position, version,
+                               lambda was: edits.with_options_added(was, position, options, at))
 
     @tool(CHANGES)
     def delete_options(

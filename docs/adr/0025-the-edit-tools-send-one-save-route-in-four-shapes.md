@@ -30,6 +30,10 @@ The owner's decisions that shape this step:
 ADR 0024 listed which request each tool would use and said no further backend work was
 needed. That held: this change is in `tools/server` only.
 
+The design report set aside ADR 0017 for "rename means the title" and ADR 0020 for
+"corrections do not re-mark attempts already taken". Both are recorded here instead,
+since each is one line of what these tools do.
+
 ## Decision
 
 ### Nine tools, one route, four shapes of body
@@ -45,7 +49,7 @@ Every tool reads the set (`GET /quiz/api/admin/sets/{id}`) and then sends one
 | `delete_question` | `{revision, delete: [position]}` | the set's revision |
 | `replace_question` | `{questions: [{position, version, question}]}` | that question's version |
 | `set_correct_options` | the same, with the question as read and its options' `correct` changed | that question's version |
-| `add_options` | the same, with the new options after the ones it has | that question's version |
+| `add_options` | the same, with the new options after the ones it has, or from the place `at` names | that question's version |
 | `delete_options` | the same, without the options named | that question's version |
 | `set_written_answer` | the same, with a new `model_answer` | that question's version |
 
@@ -115,9 +119,10 @@ No tool returns a question's text. Each returns the set's name, status, visibili
 
 ### What the tools do not do
 
-- **No position for a new question or option.** `add_question` adds at the end and
-  `add_options` adds after the options a question has. A question in the middle, or a
-  reorder, needs the whole-set edit, which no tool sends.
+- **No position for a new question.** `add_question` adds at the end, which is all the
+  save route's `add` does (ADR 0024). A question in the middle, or a reorder, needs the
+  whole-set edit, which no tool sends. A new option can be placed: `add_options` takes
+  an optional `at`, since the options travel inside the one question it saves.
 - **No key points tool.** `set_written_answer` changes the model answer only. Key points
   travel through `replace_question`.
 - **No marking scheme.** Every written question is marked out of 4

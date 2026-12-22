@@ -105,7 +105,7 @@ These edit a set that is already there, in place
 | `delete_question` | deletes one question, for good. The questions after it move up one place. A set's only question cannot be deleted. |
 | `replace_question` | puts a new question in place of one: a written one for a choice one, a choice one for a written one, or a rewrite of the same kind. It is also how a written question's key points are changed. |
 | `set_correct_options` | names the options of a choice question that are correct; every other option becomes wrong. |
-| `add_options` | adds options to a choice question, after the ones it has. |
+| `add_options` | adds options to a choice question: after the ones it has, or from the place `at` names. |
 | `delete_options` | deletes options of a choice question, for good. |
 | `set_written_answer` | changes a written question's model answer. Its key points stay as they are. |
 
