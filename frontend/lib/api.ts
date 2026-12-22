@@ -13,6 +13,7 @@ import type {
   NewKey,
   RerunResult,
   Results,
+  SetChangesResult,
   SetIntro,
   SetStatusResult,
   SetVisibilityResult,
@@ -20,6 +21,7 @@ import type {
   TopicsResponse,
   Visibility,
 } from './types';
+import type { SetChanges } from './setChanges';
 
 // Empty in production, where the Worker shares the site's origin. Point it at
 // the local dev server's origin while developing.
@@ -36,19 +38,22 @@ export const AUTH_RETRY_DELAY_MS = 300;
  * Worker: the request carried no Access session at all, so Access redirected it
  * to its sign-in page. A real 401 from the Worker means a session it failed to read.
  *
- * `code` is the fixed word the Worker sends beside some errors (`stale_revision`).
+ * `code` is the fixed word the Worker sends beside some errors (`stale_revision`,
+ * `stale_questions`), and `questions` the question positions it names with the second.
  */
 export class ApiError extends Error {
   readonly status: number;
   readonly signedOut: boolean;
   readonly code: string | undefined;
+  readonly questions: number[] | undefined;
 
-  constructor(status: number, message: string, signedOut = false, code?: string) {
+  constructor(status: number, message: string, signedOut = false, code?: string, questions?: number[]) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.signedOut = signedOut;
     this.code = code;
+    this.questions = questions;
   }
 }
 
@@ -72,6 +77,15 @@ export function isSignedOut(error: unknown): boolean {
  */
 export function isStaleRevision(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === 'stale_revision';
+}
+
+/**
+ * The questions a save was refused for, by position from 1: each was written or moved by
+ * someone else after this page read it. `null` for any other failure. Nothing was saved.
+ */
+export function staleQuestionsOf(error: unknown): number[] | null {
+  if (!(error instanceof ApiError) || error.status !== 409 || error.code !== 'stale_questions') return null;
+  return error.questions ?? [];
 }
 
 /**
@@ -105,9 +119,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (res.type === 'opaqueredirect') throw new ApiError(401, 'not signed in', true);
   if (res.status === 401) throw new ApiError(401, 'session expired');
   if (res.status === 204) return undefined as T;
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string; code?: string };
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string; code?: string; questions?: unknown };
   if (!res.ok) {
-    throw new ApiError(res.status, data.error ?? `Request failed: HTTP ${res.status}`, false, data.code);
+    const questions = Array.isArray(data.questions)
+      ? data.questions.filter((n): n is number => typeof n === 'number')
+      : undefined;
+    throw new ApiError(res.status, data.error ?? `Request failed: HTTP ${res.status}`, false, data.code, questions);
   }
   return data;
 }
@@ -210,11 +227,12 @@ export const adminDelete = (setId: number) => send<void>('DELETE', `/admin/sets/
 /** The set with its questions and answer key, for the in-place editor. */
 export const getAdminSet = (setId: number) => request<AdminSetDetail>(`/admin/sets/${id(setId)}`);
 /**
- * Replace the set's props and questions in place. With the `revision` that was read in
- * the body, the save is refused (see `isStaleRevision`) if the set has been written since.
+ * Save only what was changed (`setChanges.changesOf`). Refused, with nothing written, when
+ * a question it names was changed elsewhere (see `staleQuestionsOf`) or, for a change to
+ * the quiz's own fields or its list of questions, when the quiz was (see `isStaleRevision`).
  */
-export const updateAdminSet = (setId: number, body: unknown) =>
-  send<ImportResult>('PUT', `/admin/sets/${id(setId)}`, body);
+export const saveAdminSetChanges = (setId: number, changes: SetChanges) =>
+  send<SetChangesResult>('PATCH', `/admin/sets/${id(setId)}`, changes);
 
 /** The AI evaluators of written answers (admin only): each call returns the whole page's state. */
 export const adminEvaluators = () => request<AdminEvaluators>('/admin/evaluators');

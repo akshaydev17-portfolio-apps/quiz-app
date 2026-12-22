@@ -6,6 +6,7 @@ Import this first in a test file (or do the same two lines inline) so that
 
 from __future__ import annotations
 
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -88,3 +89,41 @@ async def authored_key(db, attempt_id: str) -> list:
         "SELECT id FROM attempt_questions WHERE attempt_id = ? ORDER BY source_question_id"
     ).bind(attempt_id).all()).results
     return [served[r["id"]] for r in rows if r["id"] in served]
+
+
+class FlakyConnection(sqlite3.Connection):
+    """Raises on the Nth statement after ``arm(n)``: the database failing part-way.
+
+    Transaction control is not counted, so N walks the statements the repository sends.
+    """
+
+    _fail_at: int | None = None
+    _seen = 0
+
+    def arm(self, fail_at: int) -> None:
+        self._fail_at, self._seen = fail_at, 0
+
+    def disarm(self) -> None:
+        self._fail_at = None
+
+    def execute(self, sql, *args):
+        if self._fail_at is not None and sql.split(None, 1)[0].upper() not in ("BEGIN", "COMMIT", "ROLLBACK"):
+            self._seen += 1
+            if self._seen == self._fail_at:
+                raise RuntimeError(f"simulated database failure on statement {self._fail_at}")
+        return super().execute(sql, *args)
+
+
+async def stored(db, set_id: int) -> dict:
+    """Everything an edit can touch, ids included: the set row, its questions, their options."""
+    async def rows(sql):
+        return (await db.prepare(sql).bind(set_id).all()).results
+
+    return {
+        "set": await rows("SELECT * FROM quiz_sets WHERE id = ?"),
+        "questions": await rows("SELECT * FROM questions WHERE set_id = ? ORDER BY position"),
+        "options": await rows(
+            "SELECT o.* FROM options o JOIN questions q ON q.id = o.question_id "
+            "WHERE q.set_id = ? ORDER BY q.position, o.position"
+        ),
+    }

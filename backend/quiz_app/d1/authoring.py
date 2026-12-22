@@ -1,11 +1,13 @@
-"""D1-backed authoring: create (import), edit, status and visibility changes, clone, admin listing."""
+"""D1-backed authoring: create (import), edit, save (only what changed), status and
+visibility changes, clone, admin listing."""
 
 from __future__ import annotations
 
 from ..clock import Clock
-from ..errors import Conflict, NotFound, StaleRevision
+from ..errors import Conflict, NotFound, StaleQuestions, StaleRevision
 from ..models import QuizSetInfo
 from ..ports import QuizAuthoring
+from ..set_changes import SetChange
 from ..validation import QuestionImport, SetImport
 from ._rows import (
     QUIZ_SET_COLUMNS,
@@ -42,6 +44,36 @@ _STALE = "NOT NULL constraint failed: quiz_sets.revision"
 
 def _is_stale(error: Exception, revision: int | None) -> bool:
     return revision is not None and _STALE in str(error)
+
+
+# A question's version is the revision of its set at the write that last wrote or moved
+# the question (ADR 0024). Each write below raises the set's revision in its first
+# statement, so a later statement of the same batch reads the new one here.
+_STAMP = "(SELECT revision FROM quiz_sets WHERE id = questions.set_id)"
+
+# A save's guard for one question it replaces. Binds: the question's position and the
+# version the caller read for it, then the set id.
+#
+# It is the revision guard's trick, pointed at a question: when the set has a question
+# at that position and that version, the set row is left as it is; when it has not (the
+# question was written since, has moved, or is gone), the CASE yields NULL, NOT NULL
+# refuses it, and the whole batch is rolled back. It runs after the statement that raised
+# the revision, so what it leaves alone is the raised one.
+_QUESTION_UNCHANGED = (
+    "UPDATE quiz_sets SET revision = CASE WHEN EXISTS ("
+    "SELECT 1 FROM questions q WHERE q.set_id = quiz_sets.id AND q.position = ? AND q.version = ?"
+    ") THEN revision END WHERE id = ?"
+)
+
+_ADD_QUESTION = (
+    "INSERT INTO questions "
+    "(set_id, position, prompt, explanation, points, kind, model_answer, key_points, version) "
+    "SELECT id, ?, ?, ?, ?, ?, ?, ?, revision FROM quiz_sets WHERE id = ?"
+)
+_ADD_OPTION = (
+    "INSERT INTO options (question_id, position, body, is_correct) "
+    "SELECT q.id, ?, ?, ? FROM questions q WHERE q.set_id = ? AND q.position = ?"
+)
 
 
 # An edit's write to the set row. Binds: difficulty, style, difficulty, style, then the
@@ -245,13 +277,7 @@ class D1QuizAuthoring(QuizAuthoring):
         # an edit that names a revision the set has left fails there, before anything of
         # the set has been touched, and the batch ends with it.
         statements = [
-            self._db.prepare(_UPDATE_SET).bind(
-                imp.difficulty, imp.style, imp.difficulty, imp.style,
-                imp.difficulty, imp.style, imp.title, imp.description, imp.time_limit_minutes,
-                imp.scoring_policy, int(imp.shuffle_questions), int(imp.shuffle_options),
-                int(imp.reveal_answers), imp.max_attempts, imp.visibility,
-                revision, revision, now_ms, set_id,
-            ),
+            self._set_row(set_id, imp, now_ms, revision),
             # Replace the questions; options cascade. Only future attempts see this.
             self._db.prepare("DELETE FROM questions WHERE set_id = ?").bind(set_id),
             *self._question_statements(set_id, imp.questions),
@@ -275,6 +301,16 @@ class D1QuizAuthoring(QuizAuthoring):
             raise NotFound("quiz set not found")  # deleted in the meantime; nothing was inserted
         return written[0]["revision"]
 
+    def _set_row(self, set_id: int, settings: SetImport, now_ms: int, revision: int | None):
+        """The write of a set's own row, which carries the revision guard and the raise."""
+        return self._db.prepare(_UPDATE_SET).bind(
+            settings.difficulty, settings.style, settings.difficulty, settings.style,
+            settings.difficulty, settings.style, settings.title, settings.description,
+            settings.time_limit_minutes, settings.scoring_policy, int(settings.shuffle_questions),
+            int(settings.shuffle_options), int(settings.reveal_answers), settings.max_attempts,
+            settings.visibility, revision, revision, now_ms, set_id,
+        )
+
     def _question_statements(self, set_id: int, questions) -> list:
         """The inserts for a set's questions and options, for one batch.
 
@@ -282,30 +318,130 @@ class D1QuizAuthoring(QuizAuthoring):
         question takes its ``set_id`` from the set's own row (and so inserts nothing if
         the set was deleted in the meantime), and an option finds its question by
         ``(set_id, position)``, the row an earlier statement of the same batch inserted.
+        A question also takes its version from that row: the revision this write made.
         """
         statements = []
         for position, question in enumerate(questions):
-            statements.append(self._db.prepare(
-                "INSERT INTO questions "
-                "(set_id, position, prompt, explanation, points, kind, model_answer, key_points) "
-                "SELECT id, ?, ?, ?, ?, ?, ?, ? FROM quiz_sets WHERE id = ?"
-            ).bind(
+            statements.extend(self._add_statements(set_id, position, question))
+        return statements
+
+    def _add_statements(self, set_id: int, position: int, question: QuestionImport) -> list:
+        """Insert ``question`` and its options at ``position``, which must be free."""
+        return [
+            self._db.prepare(_ADD_QUESTION).bind(
                 position, question.prompt, question.explanation, question.points,
                 question.kind, question.model_answer, key_points_to_json(question.key_points),
                 set_id,
-            ))
-            for index, (body, correct) in enumerate(question.options):
-                statements.append(self._db.prepare(
-                    "INSERT INTO options (question_id, position, body, is_correct) "
-                    "SELECT q.id, ?, ?, ? FROM questions q WHERE q.set_id = ? AND q.position = ?"
-                ).bind(index, body, int(correct), set_id, position))
-        return statements
+            ),
+            *self._option_statements(set_id, position, question),
+        ]
 
-    async def questions(self, set_id: int) -> list[QuestionImport]:
+    def _option_statements(self, set_id: int, position: int, question: QuestionImport) -> list:
+        return [
+            self._db.prepare(_ADD_OPTION).bind(index, body, int(correct), set_id, position)
+            for index, (body, correct) in enumerate(question.options)
+        ]
+
+    async def save(self, set_id: int, change: SetChange, settings: SetImport | None, now_ms: int) -> int:
+        # One batch (ADR 0015), in this order:
+        #   1. the set row: its settings if any changed, the revision guard if the caller
+        #      named a revision, and the raise;
+        #   2. a guard per replaced question: it must still be at the version the caller read;
+        #   3. the replacements, in place, so every question they do not name keeps its row,
+        #      its id and its version;
+        #   4. the deletes, from the last one back, each closing the gap it leaves;
+        #   5. the adds, in order, at the end.
+        # A guard that fails ends the batch with nothing of it stored. Every question
+        # written, and every one whose position moved, takes the revision this save made
+        # as its version; the rest keep theirs (ADR 0024).
+        db, revision = self._db, change.revision
+        if settings is not None:
+            head = self._set_row(set_id, settings, now_ms, revision)
+        else:
+            head = db.prepare(
+                f"UPDATE quiz_sets SET {_RAISE_REVISION}, updated_at = ? WHERE id = ? RETURNING revision"
+            ).bind(revision, revision, now_ms, set_id)
+        statements = [head]
+        statements.extend(
+            db.prepare(_QUESTION_UNCHANGED).bind(edit.index, edit.version, set_id) for edit in change.edits
+        )
+        for edit in change.edits:
+            question = edit.question
+            statements.append(db.prepare(
+                "UPDATE questions SET prompt = ?, explanation = ?, points = ?, kind = ?, model_answer = ?, "
+                f"key_points = ?, version = {_STAMP} WHERE set_id = ? AND position = ?"
+            ).bind(
+                question.prompt, question.explanation, question.points, question.kind,
+                question.model_answer, key_points_to_json(question.key_points), set_id, edit.index,
+            ))
+            statements.append(db.prepare(
+                "DELETE FROM options WHERE question_id IN "
+                "(SELECT id FROM questions WHERE set_id = ? AND position = ?)"
+            ).bind(set_id, edit.index))
+            statements.extend(self._option_statements(set_id, edit.index, question))
+        for index in sorted(change.deletes, reverse=True):
+            statements.append(db.prepare(
+                "DELETE FROM questions WHERE set_id = ? AND position = ?").bind(set_id, index))
+            statements.extend(self._close_gap_statements(set_id, index))
+        for add in change.adds:
+            statements.extend(self._add_statements(set_id, add.index, add.question))
+        try:
+            results = await db.batch(statements)
+        except Exception as e:
+            # sqlite3.IntegrityError locally; D1 raises its own error with the same message.
+            if _STALE in str(e):
+                raise await self._stale(set_id, change) from None
+            if _SEQ_INDEX not in str(e):
+                raise
+            raise Conflict(
+                "another set already has this set's number in its new difficulty and style "
+                "group; nothing was saved, so save again"
+            ) from None
+        written = results[0].results
+        if not written:
+            raise NotFound("quiz set not found")  # deleted in the meantime; nothing was written
+        return written[0]["revision"]
+
+    def _close_gap_statements(self, set_id: int, index: int) -> list:
+        """Move every question of the set after ``index`` up one place, and stamp it: its
+        position is how a save names it, so a caller that read it at its old place must
+        not land on it at its new one.
+
+        Two statements, through the negative numbers. ``UNIQUE (set_id, position)`` is
+        checked row by row, so moving the rows straight onto each other's places could
+        fail part-way; no question is ever stored at a negative position, so the first
+        statement cannot collide, and by the second the places it moves onto are free."""
+        return [
+            self._db.prepare(
+                "UPDATE questions SET position = -position - 1 WHERE set_id = ? AND position > ?"
+            ).bind(set_id, index),
+            self._db.prepare(
+                f"UPDATE questions SET position = -position - 2, version = {_STAMP} "
+                "WHERE set_id = ? AND position < 0"
+            ).bind(set_id),
+        ]
+
+    async def _stale(self, set_id: int, change: SetChange) -> Exception:
+        """Why a save's guard refused it, read after the refusal: the set is gone, it has
+        left the revision the caller named, or some of the questions named have changed.
+
+        This read only words the answer. The refusal was made by the batch, and a version
+        never goes back, so a question that failed its guard still reads as changed here."""
+        row = await self._db.prepare("SELECT revision FROM quiz_sets WHERE id = ?").bind(set_id).first()
+        if row is None:
+            return NotFound("quiz set not found")
+        if change.revision is not None and row["revision"] != change.revision:
+            return StaleRevision(change.revision)
+        rows = (await self._db.prepare(
+            "SELECT position, version FROM questions WHERE set_id = ?").bind(set_id).all()).results
+        now = {r["position"]: r["version"] for r in rows}
+        return StaleQuestions(edit.position for edit in change.edits if now.get(edit.index) != edit.version)
+
+    async def questions(self, set_id: int) -> list[tuple[QuestionImport, int]]:
         # LEFT JOIN: a subjective question has no options and must still be listed.
         rows = (await self._db.prepare(
             "SELECT q.id AS question_id, q.prompt, q.explanation, q.points, q.kind, q.model_answer, "
-            "q.key_points, o.id AS option_id, o.body, o.is_correct "
+            "q.key_points, q.version, o.id AS option_id, o.body, o.is_correct "
             "FROM questions q LEFT JOIN options o ON o.question_id = q.id "
             "WHERE q.set_id = ? ORDER BY q.position, o.position"
         ).bind(set_id).all()).results
@@ -318,9 +454,10 @@ class D1QuizAuthoring(QuizAuthoring):
             if row["option_id"] is not None:
                 options[qid].append((row["body"], bool(row["is_correct"])))
         return [
-            QuestionImport(prompt=head["prompt"], explanation=head["explanation"],
-                           points=head["points"], options=tuple(options[qid]),
-                           kind=head["kind"], model_answer=head["model_answer"],
-                           key_points=key_points_from_json(head["key_points"]))
+            (QuestionImport(prompt=head["prompt"], explanation=head["explanation"],
+                            points=head["points"], options=tuple(options[qid]),
+                            kind=head["kind"], model_answer=head["model_answer"],
+                            key_points=key_points_from_json(head["key_points"])),
+             head["version"])
             for qid, head in heads.items()
         ]

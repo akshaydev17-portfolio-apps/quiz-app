@@ -107,6 +107,11 @@ export type AdminSetDetail = {
   shuffle_questions: boolean; shuffle_options: boolean; reveal_answers: boolean;
   visibility: Visibility;
   questions: AdminQuestion[];
+  /**
+   * Each question's version, in the questions' order: a save sends a changed question back
+   * with the one read here.
+   */
+  question_versions: number[];
 };
 /** A question in its import shape, so the editor can send it straight back. */
 export type AdminQuestion =
@@ -120,6 +125,8 @@ export type AdminQuestion =
 export type SubmitResult = { attempt_id: string; status: AttemptSession['attempt']['status'] };
 // Each admin write answers with the revision it raised the set to (a new set starts at 1).
 export type ImportResult = { id: number; name: string; revision: number };
+/** A save of only what changed: the questions it wrote or moved, where they now are, at their new version. */
+export type SetChangesResult = ImportResult & { questions: { position: number; version: number }[] };
 export type SetStatusResult = { id: number; status: AdminSets['sets'][number]['status']; revision: number };
 export type SetVisibilityResult = { id: number; visibility: Visibility; revision: number };
 

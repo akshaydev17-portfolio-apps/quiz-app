@@ -1,5 +1,5 @@
 """Migrations over a live database's data: 0003 backfills papers, 0004 adds visibility,
-0005 adds subjective, 0010 adds the set revision.
+0005 adds subjective, 0010 adds the set revision, 0011 adds the question version.
 
 0003 is the one migration that touches data it did not create, so it gets its own
 test: build a pre-0003 database by hand, seed it the way the old schema would have,
@@ -74,6 +74,14 @@ def _migrated_from(seed_before: str, seed: str, stop_before: str | None = None) 
 
 def _pre_migration_db() -> SqliteD1:
     return _migrated_from("0003_attempt_papers.sql", SEED)
+
+
+def _migrated_through(file: str) -> SqliteD1:
+    """The seeded database with every migration up to and including ``file``, and none after:
+    what one migration did is compared with the database just before it, whatever came later."""
+    names = sorted(path.name for path in MIGRATIONS.glob("*.sql"))
+    later = names[names.index(file) + 1:]
+    return _migrated_from("0003_attempt_papers.sql", SEED, stop_before=later[0] if later else None)
 
 
 class MigrationFileTest(unittest.TestCase):
@@ -631,7 +639,7 @@ class SetRevisionMigrationTest(unittest.IsolatedAsyncioTestCase):
     FILE = "0010_set_revision.sql"
 
     async def asyncSetUp(self):
-        self.db = _pre_migration_db()  # seeded before 0003, then every migration
+        self.db = _migrated_through(self.FILE)
 
     async def rows(self, sql, *params):
         return [dict(r) for r in (await self.db.prepare(sql).bind(*params).all()).results]
@@ -691,6 +699,100 @@ class SetRevisionMigrationTest(unittest.IsolatedAsyncioTestCase):
             "private", 2, 3).run()
         self.assertEqual(await self.rows("SELECT status, visibility, revision FROM quiz_sets WHERE id = 3"),
                          [{"status": "archived", "visibility": "private", "revision": 1}])
+
+
+class QuestionVersionMigrationTest(unittest.IsolatedAsyncioTestCase):
+    """0011 adds questions.version. Every question that exists already reads as version 1,
+    and nothing else in the database moves."""
+
+    FILE = "0011_question_version.sql"
+
+    async def asyncSetUp(self):
+        self.db = _migrated_through(self.FILE)
+
+    async def rows(self, sql, *params):
+        return [dict(r) for r in (await self.db.prepare(sql).bind(*params).all()).results]
+
+    def before(self) -> SqliteD1:
+        return _migrated_from("0003_attempt_papers.sql", SEED, stop_before=self.FILE)
+
+    async def test_it_is_one_added_column_and_nothing_else(self):
+        async def schema(db):
+            objects = (await db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master").all()).results
+            columns = (await db.prepare("PRAGMA table_info(questions)").all()).results
+            definitions = {(o["type"], o["name"], o["tbl_name"]): o["sql"] for o in objects}
+            del definitions["table", "questions", "questions"]  # compared column by column instead
+            return definitions, [dict(c) for c in columns]
+
+        definitions_before, columns_before = await schema(self.before())
+        definitions_after, columns_after = await schema(self.db)
+        self.assertEqual(definitions_after, definitions_before)
+        self.assertEqual(columns_after, columns_before + [
+            {"cid": len(columns_before), "name": "version", "type": "INTEGER", "notnull": 1,
+             "dflt_value": "1", "pk": 0},
+        ])
+
+    async def test_existing_questions_start_at_version_1(self):
+        self.assertEqual(await self.rows("SELECT id, version FROM questions ORDER BY id"),
+                         [{"id": 10, "version": 1}, {"id": 11, "version": 1}])
+
+    async def test_new_rows_default_to_version_1(self):
+        await self.db.prepare(
+            "INSERT INTO questions (id, set_id, position, prompt) VALUES (12, 3, 2, 'A third question')"
+        ).run()
+        self.assertEqual(await self.rows("SELECT version FROM questions WHERE id = 12"), [{"version": 1}])
+
+    async def test_a_version_is_never_null(self):
+        with self.assertRaises(sqlite3.IntegrityError) as caught:
+            await self.db.prepare("UPDATE questions SET version = NULL WHERE id = 10").run()
+        self.assertIn("NOT NULL constraint failed: questions.version", str(caught.exception))
+
+    async def test_every_other_column_and_table_is_untouched(self):
+        before = self.before()
+        tables = ("quiz_sets", "questions", "options", "attempts", "attempt_questions", "attempt_options",
+                  "attempt_selections", "attempt_results")
+        for table in tables:
+            was = [dict(r) for r in (await before.prepare(f"SELECT * FROM {table} ORDER BY 1, 2").all()).results]
+            now = await self.rows(f"SELECT * FROM {table} ORDER BY 1, 2")
+            if table == "questions":
+                now = [{k: v for k, v in row.items() if k != "version"} for row in now]
+            self.assertEqual(now, was, table)
+        self.assertEqual(await self.rows("PRAGMA foreign_key_check"), [])
+
+    async def test_a_worker_from_before_the_migration_still_edits_a_set(self):
+        # If the deploy stops between the migration and the Worker, the old Worker runs
+        # against the new column. These are its statements for a whole-set edit, as they
+        # were before this change (the set row, the delete, a question, its options): they
+        # name their columns and never this one, so the question takes the default.
+        await self.db.batch([
+            self.db.prepare(
+                "UPDATE quiz_sets SET title = ?, revision = CASE WHEN ? IS NULL OR revision = ? "
+                "THEN revision + 1 END, updated_at = ? WHERE id = ? RETURNING revision"
+            ).bind("Edited by the old Worker", 1, 1, 2, 3),
+            self.db.prepare("DELETE FROM questions WHERE set_id = ?").bind(3),
+            self.db.prepare(
+                "INSERT INTO questions "
+                "(set_id, position, prompt, explanation, points, kind, model_answer, key_points) "
+                "SELECT id, ?, ?, ?, ?, ?, ?, ? FROM quiz_sets WHERE id = ?"
+            ).bind(0, "Rewritten", None, 1, "choice", None, None, 3),
+            self.db.prepare(
+                "INSERT INTO options (question_id, position, body, is_correct) "
+                "SELECT q.id, ?, ?, ? FROM questions q WHERE q.set_id = ? AND q.position = ?"
+            ).bind(0, "An option", 1, 3, 0),
+        ])
+        self.assertEqual(await self.rows("SELECT position, prompt, version FROM questions WHERE set_id = 3"),
+                         [{"position": 0, "prompt": "Rewritten", "version": 1}])
+        self.assertEqual(await self.rows("SELECT title, revision FROM quiz_sets WHERE id = 3"),
+                         [{"title": "Edited by the old Worker", "revision": 2}])
+
+    async def test_a_worker_from_before_the_migration_reads_every_question(self):
+        # Its read names its columns too.
+        read = await self.rows(
+            "SELECT q.id AS question_id, q.prompt, q.explanation, q.points, q.kind, q.model_answer, "
+            "q.key_points, o.id AS option_id, o.body, o.is_correct "
+            "FROM questions q LEFT JOIN options o ON o.question_id = q.id "
+            "WHERE q.set_id = ? ORDER BY q.position, o.position", 3)
+        self.assertEqual([r["option_id"] for r in read], [100, 101, 102, 103])
 
 
 if __name__ == "__main__":

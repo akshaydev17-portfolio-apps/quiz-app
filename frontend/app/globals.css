@@ -427,6 +427,9 @@ a.import-btn { text-decoration: none; }
 .ed-bar-title { margin-right: auto; font-weight: 600; min-width: 0; overflow-wrap: break-word; }
 .ed-bar-title span { font-weight: 400; color: var(--muted); margin-left: .5rem; }
 .ed-bar-title .ed-pending { font-style: normal; color: var(--danger); }
+/* A question the last save was refused for: someone else changed it meanwhile. */
+.ed-stale { margin: 0; padding: .5rem .75rem; font-size: .75rem; color: var(--danger);
+  border-bottom: 1px solid var(--rule); }
 
 .ed-confirm { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap;
   background: color-mix(in oklab, var(--danger) 6%, var(--card)); border: 1px solid color-mix(in oklab, var(--danger) 35%, var(--card));
