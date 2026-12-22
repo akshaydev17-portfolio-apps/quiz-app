@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "quiz-tools",
   "version": "0.7.0",
-  "description": "Tools for the quiz app: an MCP server (quiz) that reads, validates, uploads, publishes, moves and edits quiz sets as the signed-in admin, and serves the house rules for writing one. Claude Code starts the server from .mcp.json; on DSH this package mounts nothing since 0.7.0, when the two skills it served were removed.",
+  "description": "Tools for the quiz app: an MCP server (quiz) that reads, validates, uploads, publishes, moves and edits quiz sets as the signed-in admin, and serves the house rules for writing one.",
   "author": {
     "name": "Akshay Prabhakant"
   },
