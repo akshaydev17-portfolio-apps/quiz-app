@@ -196,7 +196,7 @@ No tool returns a question's text. Each returns the set's name, status, visibili
   `set_time_limit` and `set_correct_options`, on its own private draft under the test
   topic. They cover both kinds of save. The other seven are refused by the live guard
   and are tested offline.
-- The server's instructions grew by one paragraph and are 3,849 characters, under the
+- The server's instructions grew by one paragraph and are 4,081 characters, under the
   4,096 a harness shows.
 
 ## Alternatives rejected

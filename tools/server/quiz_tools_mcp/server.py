@@ -112,9 +112,9 @@ def instructions(app_url: str) -> str:
     rules that matter most, so a harness that cuts the text short cuts the list and not those."""
     return (
         "Reads and changes the quiz sets of the quiz app (The Quiz Room) as the signed-in admin, and holds the "
-        "house rules for writing a quiz. list_quizzes shows what exists; get_quiz gives one set's settings, its "
-        "revision and an outline of its questions; get_question gives one question in full; export_quiz writes a "
-        "whole set to a file; validate_quiz checks a quiz JSON file with the app's own rules; list_topics shows the "
+        "house rules for writing a quiz. list_quizzes shows what exists; get_quiz gives a set's settings, "
+        "revision and question outline; get_question gives one question in full; export_quiz writes a whole set "
+        "to a file; validate_quiz checks a quiz file with the app's own rules; list_topics shows the "
         "topics and subtopics with their slugs. Questions are numbered from 1 in authored order.\n\n"
         f"{DIRECTIVE}\n\n{first_login(sign_in_url(app_url))}\n\n"
         "Use a tool that changes the app only when the person asked for that change. upload_quiz adds a quiz "
