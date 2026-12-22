@@ -1,24 +1,34 @@
 #!/usr/bin/env python3
 """Validate a quiz-set JSON against the app's schema — no network.
 
-Uses quiz_validation.py, a self-contained copy of the backend validator, so a
-file that passes here cannot fail validation on upload.
+Uses quiz_validation.py, the plugin's self-contained copy of the backend validator
+(in server/quiz_tools_mcp/), so a file that passes here cannot fail validation on upload.
 """
+import importlib.util
 import json
 import sys
 from pathlib import Path
 
-def _plugin_root() -> Path:
-    """The quiz-tools plugin root, found by walking up to quiz_validation.py."""
+VALIDATOR = Path("server") / "quiz_tools_mcp" / "quiz_validation.py"
+
+
+def _validator():
+    """The plugin's copy of the app's validator, which lives in the MCP server package
+    (docs/adr/0023). Found by walking up to the plugin root and loaded from its file, so
+    nothing else of that package, and none of its dependencies, is needed here."""
     for parent in Path(__file__).resolve().parents:
-        if (parent / "quiz_validation.py").exists():
-            return parent
-    raise SystemExit("could not locate the quiz-tools plugin root (quiz_validation.py)")
+        source = parent / VALIDATOR
+        if source.exists():
+            spec = importlib.util.spec_from_file_location("quiz_validation", source)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module  # dataclasses look their module up by name
+            spec.loader.exec_module(module)
+            return module
+    raise SystemExit(f"could not locate the quiz-tools plugin root ({VALIDATOR})")
 
 
-sys.path.insert(0, str(_plugin_root()))
-
-from quiz_validation import Invalid, QuizValidator  # noqa: E402
+quiz_validation = _validator()
+Invalid, QuizValidator = quiz_validation.Invalid, quiz_validation.QuizValidator
 
 
 def main() -> None:

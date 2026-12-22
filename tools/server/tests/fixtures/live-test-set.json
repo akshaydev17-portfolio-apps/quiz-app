@@ -1,0 +1,47 @@
+{
+  "topic": {"slug": "mcp-live-test", "name": "MCP live test"},
+  "subtopic": null,
+  "title": "MCP live test (safe to delete)",
+  "description": "A made-up set the quiz MCP server's live test reads. Keep it a private draft; delete it whenever you like.",
+  "difficulty": "easy",
+  "style": "standard",
+  "time_limit_minutes": 5,
+  "visibility": "private",
+  "questions": [
+    {
+      "prompt": "Which of these are prime numbers?",
+      "explanation": "2, 3 and 5 are prime; 4 is 2 × 2.",
+      "options": [
+        {"body": "2", "correct": true},
+        {"body": "3", "correct": true},
+        {"body": "4", "correct": false},
+        {"body": "5", "correct": true}
+      ]
+    },
+    {
+      "prompt": "Which of these is the largest?",
+      "explanation": "9 is larger than 3 and 6.",
+      "options": [
+        {"body": "3", "correct": false},
+        {"body": "9", "correct": true},
+        {"body": "6", "correct": false}
+      ]
+    },
+    {
+      "type": "subjective",
+      "prompt": "In one sentence, why is 1 not counted as a prime number?",
+      "explanation": "Counting 1 as prime would break unique factorisation.",
+      "model_answer": "A prime has exactly two distinct divisors, 1 and itself, and 1 has only one; counting it as prime would also make factorisations into primes no longer unique.",
+      "key_points": ["a prime has exactly two distinct divisors", "1 has only one divisor"]
+    },
+    {
+      "prompt": "Which of these are even?",
+      "explanation": "8 and 10 are divisible by 2.",
+      "options": [
+        {"body": "7", "correct": false},
+        {"body": "8", "correct": true},
+        {"body": "10", "correct": true}
+      ]
+    }
+  ]
+}

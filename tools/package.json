@@ -13,7 +13,7 @@
     "lib",
     "skills",
     "assets",
-    "quiz_validation.py",
+    "server/quiz_tools_mcp/quiz_validation.py",
     "gcp-oauth.keys.json",
     "plugin.json",
     ".claude-plugin/plugin.json",

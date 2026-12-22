@@ -1,0 +1,23 @@
+[project]
+name = "quiz-tools-mcp"
+version = "0.1.0"
+description = "A local MCP server for the quiz app: read your quiz sets as an admin, export one, and validate a quiz file. Read-only so far."
+requires-python = ">=3.11"
+# An exact pin, as FastMCP's versioning policy asks: a minor release may break.
+dependencies = ["fastmcp==4.2.0"]
+
+[project.scripts]
+quiz-tools-mcp = "quiz_tools_mcp.server:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["quiz_tools_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

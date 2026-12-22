@@ -72,8 +72,14 @@ claude plugin install quiz-tools@quiz-app --scope user
 dsh plugin --profile web add file:"$PWD/tools"
 ```
 
-**Full instructions — first-run Gmail setup, usage, troubleshooting, what it leaves
-on disk — are in [`tools/README.md`](tools/README.md).**
+The plugin also carries a local MCP server, read-only so far: it lists the sets, reads
+one as an outline or a single question, exports one to a file and validates a quiz file,
+signed in through `cloudflared`, and it serves the house rules for writing a quiz as a
+guide. Both skills are to be retired in its favour at a later plugin release
+([ADR 0012](docs/adr/0012-authoring-moves-from-two-skills-to-an-mcp-server.md)).
+
+**Full instructions — first-run Gmail setup, usage, the MCP server, troubleshooting,
+what it leaves on disk — are in [`tools/README.md`](tools/README.md).**
 
 ## Repo layout
 
@@ -81,7 +87,7 @@ on disk — are in [`tools/README.md`](tools/README.md).**
 | --- | --- |
 | [`backend/`](backend) | Python Cloudflare Worker: the API, D1 repositories, migrations, tests. |
 | [`frontend/`](frontend) | Next.js static export: the quiz UI, deployed as static assets under `/quiz`. |
-| [`tools/`](tools/README.md) | **The authoring plugin** — `quiz-create` and `quiz-upload`, packaged for Claude Code and DSH. |
+| [`tools/`](tools/README.md) | **The authoring plugin** — `quiz-create` and `quiz-upload`, packaged for Claude Code and DSH, and the quiz MCP server (Claude Code only). |
 | [`docs/design.md`](docs/design.md) | The design: topology, auth, schema, request flows. |
 | [`docs/deploy.md`](docs/deploy.md) | The deploy runbook: Access, D1, secrets, CI, first-deploy checks. |
 | [`design/`](design) | Clickable frontend sketches — open the HTML in a browser — and the tab icon strip. |

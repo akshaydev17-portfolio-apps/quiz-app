@@ -188,7 +188,7 @@ rules 9–13 (right-size, scoring, justification, order, written mix) apply to b
 
 ## The shape
 
-The validator (`<scripts>/validate.py`, via `quiz_validation.py` at the plugin root) mirrors
+The validator (`<scripts>/validate.py`, via `quiz_validation.py` in the plugin's `server/quiz_tools_mcp/`) mirrors
 `backend/quiz_app/validation.py`, so a file that passes here cannot fail
 validation on upload.
 

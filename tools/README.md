@@ -13,6 +13,7 @@ self-check the set, then upload and publish it without touching a form.
 Part of the [`quiz-app`](../README.md) repository — the app these quizzes are
 published to.
 
+[**The MCP server**](#the-mcp-server-read-only-so-far) |
 [**Install (Claude Code)**](#install-claude-code) |
 [**Install (DSH)**](#install-dsh) |
 [**First run**](#first-run-per-machine) |
@@ -34,6 +35,55 @@ published to.
 Ask in plain language — "make me a quiz on Raft consensus", then "upload it" — or
 run them directly as `/quiz-tools:quiz-create` and `/quiz-tools:quiz-upload`.
 
+## The MCP server (read-only so far)
+
+The plugin also carries a local MCP server, `quiz`, at [`server/`](server): the first step
+of moving authoring from the two skills to tools
+([ADR 0012](../docs/adr/0012-authoring-moves-from-two-skills-to-an-mcp-server.md)). It
+reads the app as its signed-in admin and cannot change it: it sends nothing but `GET`s,
+to three addresses. It also holds the house rules for writing a quiz, which both skills
+hand over to it when they are retired at the plugin release step.
+
+| Tool | What it returns |
+| --- | --- |
+| `quiz_authoring_guide` | how to write a quiz set: the steps, all thirteen craft rules with their checks, the critic pass, the rules for code material, the justification sidecar and the file's shape; sends nothing to the app |
+| `whoami` | who is signed in, and whether they are an admin |
+| `list_quizzes` | every set: id, name, topic, subtopic, status, visibility, question and attempt counts; subtopic is left out only when an older app does not send it |
+| `get_quiz` | one set's settings and an outline of its questions, never their full text |
+| `get_question` | one question in full, by its position |
+| `export_quiz` | writes a whole set to a new JSON file; returns the path and counts |
+| `validate_quiz` | checks a quiz JSON file with the app's own validator: counts, warnings, or every error |
+
+It signs in through `cloudflared`, as the graph-notes server does
+([ADR 0013](../docs/adr/0013-the-mcp-server-signs-in-through-cloudflared.md)). The first
+sign-in for the quiz app needs one browser login:
+
+```sh
+cloudflared access login https://akshayprabhakant.com/quiz/signin
+```
+
+The server's instructions tell the model to call `quiz_authoring_guide` before writing or
+rewriting any quiz or question, and to run `validate_quiz` before any upload.
+
+It needs `uv` and `cloudflared` on the machine. The skills below are unchanged and still
+write and upload the way they did, until the plugin release step retires both; until
+then the house rules are in two places, the `quiz-create` skill and the server's guide,
+and a change to one has to be made to the other. The plugin's version has not changed for this, so a copy already
+installed at this version does not pick the server up by updating; try it from a checkout:
+
+```sh
+claude --plugin-dir ./quiz-app/tools
+```
+
+Its tests run offline against the backend's real API over SQLite:
+
+```sh
+cd server && uv run --frozen pytest -q
+```
+
+The live test only reads, is opt-in, and is for the owner to run, after the browser
+login above: `QUIZ_MCP_LIVE=1 uv run --frozen pytest tests/test_live.py -s`.
+
 ## Install (Claude Code)
 
 ```sh
@@ -41,8 +91,9 @@ claude plugin marketplace add akshaydev17-portfolio-apps/quiz-app
 claude plugin install quiz-tools@quiz-app --scope user
 ```
 
-Brings both skills **and** the Gmail MCP server the upload flow reads its login code
-with. Try it without installing: `claude --plugin-dir ./quiz-app/tools`.
+Brings both skills, [the quiz MCP server](#the-mcp-server-read-only-so-far) **and** the
+Gmail MCP server the upload flow reads its login code with. Try it without installing:
+`claude --plugin-dir ./quiz-app/tools`.
 
 **Getting a new version** (the badge above is the current one): refresh the
 marketplace, then update the plugin, and start a new session so the skills reload:
@@ -59,8 +110,8 @@ dsh plugin --profile web add file:"$PWD/tools"
 ```
 
 Restart `dsh web` to load the skills. On this harness the Gmail MCP is declared in
-the DSH profile rather than by the plugin. The plugin is read from your checkout, so
-a new version arrives with `git pull` in it and a `dsh web` restart.
+the DSH profile rather than by the plugin, and the quiz MCP server is not
+mounted. The plugin is read from your checkout, so a new version arrives with `git pull` in it and a `dsh web` restart.
 
 ## First run
 
@@ -140,7 +191,9 @@ you:  upload it and publish
 | Playwright and its Chromium | yes, on first use |
 | The Gmail OAuth grant | guided — a human still clicks Allow |
 | The app's OAuth client (`gcp-oauth.keys.json`) | yes — ships inside the plugin |
-| `python3`, `node`/`npx` | **no** — the only real prerequisites |
+| Quiz MCP server and its Python environment | yes, on first start (Claude Code only) |
+| `python3`, `node`/`npx` | **no** — prerequisites of the skills |
+| `uv`, `cloudflared` | **no** — prerequisites of the quiz MCP server |
 
 ## Troubleshooting
 
@@ -161,12 +214,14 @@ you:  upload it and publish
 | `~/.quiz/session.json` | cached Cloudflare Access cookie (~24 h) | no |
 | `~/.quiz/access-browser/` | the browser profile the login step drives | no |
 | `~/.gmail-mcp/` | your Gmail token (the MCP's own default location) | no |
+| `~/.cloudflared/` | the quiz MCP server's sign-in, saved by `cloudflared` | no |
 
 ## Why two manifests
 
 `skills/` is the only copy of the skills. DSH reads `plugin.json` plus a skill
 provider (`lib/index.js`, `cordis.patch.yml`); Claude Code reads
-`.claude-plugin/plugin.json` plus `.mcp.json`. Same skills, two thin shells.
+`.claude-plugin/plugin.json` plus `.mcp.json`, which also starts the quiz MCP server.
+Same skills, two thin shells.
 
 ## Licence
 

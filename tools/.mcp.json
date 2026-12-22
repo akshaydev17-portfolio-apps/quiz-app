@@ -9,6 +9,21 @@
       "env": {
         "GMAIL_OAUTH_PATH": "${CLAUDE_PLUGIN_ROOT}/gcp-oauth.keys.json"
       }
+    },
+    "quiz": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--quiet",
+        "--frozen",
+        "--no-dev",
+        "--project",
+        "${CLAUDE_PLUGIN_ROOT}/server",
+        "quiz-tools-mcp"
+      ],
+      "env": {
+        "UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv"
+      }
     }
   }
 }
