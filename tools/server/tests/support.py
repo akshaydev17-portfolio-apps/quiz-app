@@ -293,4 +293,16 @@ def tour(app: App) -> list:
     do("move_quiz", set_id=first, topic=raft, subtopic={"slug": "logs", "name": " "}, revision=1)
     do("move_quiz", set_id=first, topic=raft, revision=1)
     do("move_quiz", set_id=first, topic="raft", subtopic=None, revision=1)
+    # the delete: of one more draft the tour uploads for it, by its exact name, after its export is written
+    doomed = do("upload_quiz", path=app.file("doomed.json", synthetic(title="Uploaded to be deleted")))
+    gone = {"set_id": doomed["id"], "confirm_name": "Uploaded to be deleted", "export_path": app.path("deleted.json"),
+            "revision": doomed["revision"]}
+    # and its failures: a name that is nearly right, a file that is there, a revision ahead, a set that is not there
+    do("delete_quiz", **{**gone, "confirm_name": "uploaded to be deleted"})
+    do("delete_quiz", **{**gone, "export_path": app.path("tour.json")})
+    do("delete_quiz", **{**gone, "revision": doomed["revision"] + 1})
+    do("delete_quiz", **{**gone, "set_id": 999})
+    do("delete_quiz", set_id=first, confirm_name="Uploaded to be deleted", export_path=app.path("first.json"), revision=1)
+    do("delete_quiz", **gone)
+    do("delete_quiz", **{**gone, "export_path": app.path("twice.json")})  # it is gone
     return results

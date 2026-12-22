@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "quiz-tools",
-  "version": "0.7.0",
-  "description": "Tools for the quiz app: an MCP server (quiz) that reads, validates, uploads, publishes, moves and edits quiz sets as the signed-in admin, and serves the house rules for writing one.",
+  "version": "0.8.0",
+  "description": "Tools for the quiz app: an MCP server (quiz) that reads, validates, uploads, publishes, moves, edits and deletes quiz sets as the signed-in admin, and serves the house rules for writing one.",
   "author": {
     "name": "Akshay Prabhakant"
   },

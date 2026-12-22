@@ -1,5 +1,6 @@
 """The tools that read, called through a real MCP client session, against the real API
-behind a stand-in for Cloudflare (support.py). The tools that write are in test_writes.py."""
+behind a stand-in for Cloudflare (support.py). The tools that write are in test_writes.py,
+the edits in place in test_edits.py, the move in test_move.py and the delete in test_delete.py."""
 
 from __future__ import annotations
 
@@ -22,7 +23,8 @@ ADDS_A_SET = {"upload_quiz"}      # adds a new draft to the app, alters no set t
 EDITS_A_SET = {"rename_quiz", "set_time_limit", "add_question", "delete_question", "replace_question",
                "set_correct_options", "add_options", "delete_options", "set_written_answer"}  # test_edits.py
 CHANGES_A_SET = {"set_status", "set_visibility", "move_quiz"} | EDITS_A_SET
-TOOLS = READ_TOOLS | WRITES_A_FILE | ADDS_A_SET | CHANGES_A_SET
+DELETES_A_SET = {"delete_quiz"}   # removes a set for good, after writing its export to a file: test_delete.py
+TOOLS = READ_TOOLS | WRITES_A_FILE | ADDS_A_SET | CHANGES_A_SET | DELETES_A_SET
 SETTINGS = {"id", "name", "topic", "subtopic", "status", "seq", "question_count", "difficulty", "style", "title",
             "description", "time_limit_minutes", "scoring_policy", "max_attempts", "shuffle_questions",
             "shuffle_options", "reveal_answers", "visibility"}
@@ -44,19 +46,19 @@ def listed(app: App) -> list:
     return asyncio.run(tools())
 
 
-def test_the_tools_are_the_guide_the_seven_reads_the_four_first_writes_and_the_nine_edits_and_no_other(app):
+def test_the_tools_are_the_guide_the_seven_reads_the_four_first_writes_the_nine_edits_and_the_delete_and_no_other(app):
     tools = listed(app)
-    assert {t.name for t in tools} == TOOLS and len(TOOLS) == 21 and len(EDITS_A_SET) == 9
+    assert {t.name for t in tools} == TOOLS and len(TOOLS) == 22 and len(EDITS_A_SET) == 9
     assert all(t.description and len(t.description) > 40 for t in tools)
     names = " ".join(t.name for t in tools)
-    for later in ("delete_quiz", "clone", "settings", "marking"):  # later steps, or never
-        assert later not in names
+    for never in ("clone", "settings", "marking", "delete_topic", "delete_quizzes", "delete_all", "undelete", "restore"):
+        assert never not in names  # one set per delete, no topic deleted, no undo: docs/adr/0021
 
 
 def test_every_tool_is_marked_for_what_it_does_read_add_or_change(app):
     """What a harness goes by when it decides whether to ask first: a read is marked read-only; a tool
     that only makes something new (a file here, a draft in the app) is marked as adding; a tool that
-    alters a set that exists is marked destructive."""
+    alters a set that exists, or deletes one, is marked destructive."""
     for tool in listed(app):
         marks = (tool.annotations.read_only_hint, tool.annotations.destructive_hint)
         if tool.name in READ_TOOLS:
@@ -64,7 +66,7 @@ def test_every_tool_is_marked_for_what_it_does_read_add_or_change(app):
         elif tool.name in WRITES_A_FILE | ADDS_A_SET:
             assert marks == (False, False), tool.name
         else:
-            assert tool.name in CHANGES_A_SET and marks == (False, True), tool.name
+            assert tool.name in CHANGES_A_SET | DELETES_A_SET and marks == (False, True), tool.name
 
 
 # ── whoami ─────────────────────────────────────────────────────────────────
@@ -86,11 +88,13 @@ def test_someone_who_is_not_an_admin_is_told_so_by_every_other_tool(app):
                             ("set_status", {"set_id": set_id, "status": "published", "revision": 1}),
                             ("set_visibility", {"set_id": set_id, "visibility": "public", "revision": 1}),
                             ("move_quiz", {"set_id": set_id, "topic": {"slug": "raft", "name": "Raft"},
-                                           "subtopic": None, "revision": 1})):
+                                           "subtopic": None, "revision": 1}),
+                            ("delete_quiz", {"set_id": set_id, "confirm_name": "Embeddings, synthetic",
+                                             "export_path": app.path("gone.json"), "revision": 1})):
         with pytest.raises(ToolError, match="not one of its admins") as refused:
             app.call(tool, **arguments)
         assert "whoami shows which account is signed in" in str(refused.value)
-    assert not Path(app.path("out.json")).exists()
+    assert not Path(app.path("out.json")).exists() and not Path(app.path("gone.json")).exists()
     rows = app.edge.as_user("GET", "/admin/sets")["sets"]
     assert [(r["id"], r["status"], r["visibility"], r["revision"]) for r in rows] == [(set_id, "draft", "private", 1)]
     assert [(r["topic"], r["subtopic"]) for r in rows] == [("RAG", "Embeddings and vector space")]

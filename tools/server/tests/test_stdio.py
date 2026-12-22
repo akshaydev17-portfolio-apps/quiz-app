@@ -176,6 +176,11 @@ def test_the_tools_are_listed_with_their_marks_as_a_harness_reads_them(stdio):
     for name, takes in EDITS.items():  # each alters a set that exists too, and none of its arguments may be left out
         assert tools[name]["annotations"] == {"readOnlyHint": False, "destructiveHint": True}, name
         assert tools[name]["inputSchema"]["required"] == ["set_id", *takes], name
+    delete = tools["delete_quiz"]  # it removes a set that exists: marked as the tools that alter one, and takes one id
+    assert delete["annotations"] == {"readOnlyHint": False, "destructiveHint": True}
+    assert delete["inputSchema"]["required"] == ["set_id", "confirm_name", "export_path", "revision"]
+    assert delete["inputSchema"]["properties"]["set_id"]["type"] == "integer"
+    assert delete["inputSchema"]["properties"]["confirm_name"]["type"] == "string"
     stdio.close()
 
 
@@ -275,20 +280,30 @@ def everything(edge) -> list:
 
 
 def test_the_live_run_touches_its_own_test_set_and_no_other(rehearsal, edge, capfd):
-    """What the owner runs against the live app, run here first: it passes, asks for no set but its own, and
-    writes once, keeping that set private."""
+    """What the owner runs against the live app, run here first: it passes, asks for no set but its own and
+    the one it uploads to delete, keeps its own set private, and deletes only the one it uploaded for that."""
     folder, env = rehearsal
     real = edge.seed(synthetic(), publish=True)                      # someone's real quiz
     real_draft = edge.seed(synthetic(title="A private draft that is not the test's"))
     mine = edge.seed(json.loads(FIXTURE.read_text()))
     before, topics_before = everything(edge), edge.as_user("GET", "/admin/topics")
     assert asyncio.run(live_run(folder, with_a_set=True, env=env)) is None
+    extra = mine + 1  # the set the run uploaded in order to delete it
     asked = sorted({url[len(edge.origin):] for _, url, _ in edge.requests})
     assert asked == ["/quiz/api/admin/sets", f"/quiz/api/admin/sets/{mine}", f"/quiz/api/admin/sets/{mine}/topic",
-                     f"/quiz/api/admin/sets/{mine}/visibility", "/quiz/api/admin/topics", "/quiz/api/me"]
+                     f"/quiz/api/admin/sets/{mine}/visibility", f"/quiz/api/admin/sets/{extra}", "/quiz/api/admin/topics",
+                     "/quiz/api/me"]
     assert real != mine != real_draft
     first = json.loads(FIXTURE.read_text())["questions"][0]
-    assert edge.bodies == [
+    uploaded = edge.bodies[4][2]
+    assert uploaded["title"].startswith("MCP live test: uploaded to be deleted (") and uploaded["visibility"] == "private"
+    assert {**uploaded, "title": None} == {**json.loads(FIXTURE.read_text()), "title": None}
+    assert edge.bodies[4:] == [("POST", "/admin/sets", uploaded), ("DELETE", f"/admin/sets/{extra}", {"revision": 1})]
+    assert [(method, url[len(edge.origin):]) for method, url, _ in edge.requests if method == "DELETE"] == [
+        ("DELETE", f"/quiz/api/admin/sets/{extra}")]  # one delete arrived, and the refused one never left
+    exported = json.loads((folder / "deleted.json").read_text())
+    assert exported["title"] == uploaded["title"] and len(exported["questions"]) == 4
+    assert edge.bodies[:4] == [
         ("PATCH", f"/admin/sets/{mine}", {"revision": 1, "settings": {"time_limit_minutes": 5}}),
         ("PATCH", f"/admin/sets/{mine}", {"questions": [{"position": 1, "version": 1, "question": {
             "type": "choice", "prompt": first["prompt"], "explanation": first["explanation"], "points": 1.0,
@@ -296,7 +311,8 @@ def test_the_live_run_touches_its_own_test_set_and_no_other(rehearsal, edge, cap
         ("POST", f"/admin/sets/{mine}/visibility", {"visibility": "private", "revision": 3}),
         ("POST", f"/admin/sets/{mine}/topic", {"topic": {"slug": "mcp-live-test", "name": TOPIC}, "subtopic": None,
                                                "revision": 4})]
-    # No set reads differently: the four writes kept the test set as it was, but for its revision and one version.
+    # No set reads differently: the four writes kept the test set as it was, but for its revision and one version,
+    # and the set uploaded to be deleted is gone.
     assert [{**held, "question_versions": None} for held in everything(edge)] == \
         [{**held, "question_versions": None} for held in before]
     now = edge.as_user("GET", f"/admin/sets/{mine}")
@@ -305,7 +321,10 @@ def test_the_live_run_touches_its_own_test_set_and_no_other(rehearsal, edge, cap
         [held["question_versions"] for held in before if held["id"] != mine]
     assert edge.as_user("GET", "/admin/topics") == topics_before  # and no topic or subtopic was made
     said = capfd.readouterr().out  # capfd: the stdio client hands the server a real stderr
-    assert said.count("PASS |") == 14 and "nothing else changed: the 3 sets that were there are as they were" in said
+    assert said.count("PASS |") == 15 and "nothing else changed: the 3 sets that were there are as they were" in said
+    assert ("delete_quiz: a second private draft this run uploaded was refused under a name not exactly its own, then "
+            "deleted under its own after its export of 4 questions was written; the app has the 3 sets it had before") in said
+    assert "uploaded to be deleted" not in said
     assert "set_time_limit and set_correct_options: the test set kept its time limit and its answer key" in said
     assert "list_topics: 2 topics and 1 subtopics, holding the 3 sets between them" in said
     assert "move_quiz: the test set moved to where it already is" in said
@@ -324,7 +343,8 @@ def test_the_live_run_uploads_its_own_test_set_when_there_is_none_and_only_then(
     assert (made["topic"], made["status"], made["visibility"], made["question_count"]) == (TOPIC, "draft", "private", 4)
     assert [(method, path) for method, path, _ in edge.bodies] == [
         ("POST", "/admin/sets"), ("PATCH", f"/admin/sets/{mine}"), ("PATCH", f"/admin/sets/{mine}"),
-        ("POST", f"/admin/sets/{mine}/visibility"), ("POST", f"/admin/sets/{mine}/topic")]
+        ("POST", f"/admin/sets/{mine}/visibility"), ("POST", f"/admin/sets/{mine}/topic"),
+        ("POST", "/admin/sets"), ("DELETE", f"/admin/sets/{mine + 1}")]  # the last two: uploaded to be deleted, and deleted
     assert edge.bodies[0][2]["topic"]["name"] == TOPIC and edge.bodies[0][2]["visibility"] == "private"
     assert [held for held in everything(edge) if held["id"] != mine] == before  # the other set is untouched
     said = capfd.readouterr().out
@@ -334,7 +354,12 @@ def test_the_live_run_uploads_its_own_test_set_when_there_is_none_and_only_then(
     again = folder.parent / "files-of-the-second-run"
     again.mkdir()
     assert asyncio.run(live_run(again, with_a_set=True, env=env)) is None
-    assert [path for _, path, _ in edge.bodies].count("/admin/sets") == 1
+    # Each run uploads one set to delete and deletes it; the set the runs keep was uploaded once, by the first.
+    assert [(method, path) for method, path, _ in edge.bodies if path == "/admin/sets" or method == "DELETE"] == [
+        ("POST", "/admin/sets"), ("POST", "/admin/sets"), ("DELETE", f"/admin/sets/{mine + 1}"),
+        ("POST", "/admin/sets"), ("DELETE", f"/admin/sets/{mine + 1}")]
+    assert [body["title"] == "MCP live test (safe to delete)" for _, path, body in edge.bodies if path == "/admin/sets"] == [
+        True, False, False]
     assert len(edge.as_user("GET", "/admin/sets")["sets"]) == 2
 
 

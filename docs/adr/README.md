@@ -1,8 +1,8 @@
 # Architecture Decision Records
 
-Numbered by adoption; 0019 and 0021 are reserved for the decisions of the quiz
-MCP server's later steps. 0017 and 0020 were too, and are not used: 0025 records both
-decisions. Each follows the traditional schema:
+Numbered by adoption; 0019 is reserved for a decision of the quiz MCP server's later
+steps. 0017 and 0020 were too, and are not used: 0025 records both decisions.
+Each follows the traditional schema:
 **Status · Context · Decision · Consequences** (some add *Alternatives rejected*
 or *Open questions*).
 
@@ -25,6 +25,7 @@ or *Open questions*).
 | 0015 | A set edit commits whole or not at all, and a write that read an older revision is refused | 2026-12-22 | Accepted (amended 2026-12-22: the revision guard) |
 | 0016 | A set that changes group takes the next number there; the sets it leaves are not renumbered | 2026-12-22 | Accepted |
 | 0018 | A move takes its topic and subtopic from the caller, creates what is missing, and renumbers only the set it moves | 2026-12-22 | Accepted |
+| 0021 | A set is deleted only by its exact name and at the revision read, after its export is on disk | 2026-12-22 | Accepted |
 | 0022 | The plugin stays in quiz-app's own marketplace and serves Claude Code first | 2026-12-22 | Accepted (amended 2026-12-22: DSH is served the same server) |
 | 0023 | One validator: the backend's, with one copy in the plugin held to it by one test | 2026-12-22 | Accepted (amended 2026-12-22 by 0014: the skills' scripts are gone) |
 | 0024 | A question has a version, and a save carries only what changed: two editors of different questions both save | 2026-12-22 | Accepted |

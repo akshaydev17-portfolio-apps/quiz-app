@@ -112,7 +112,8 @@ model: the tool takes positions of options, or the new text only.
 ### The allowlist grows by one method and one address
 
 `client.METHODS` gains `PATCH`, and `client.ROUTES` gains `PATCH /admin/sets/{id}`.
-Nothing else is added: no `PUT`, no `DELETE`, no other address.
+Nothing else is added: no `PUT`, no `DELETE`, no other address. (The one `DELETE`, of a
+set, came with `delete_quiz`: [ADR 0021](0021-a-set-is-deleted-by-its-exact-name-after-its-export-is-on-disk.md).)
 
 The save route takes any setting of a set, including visibility. The client does not:
 `client.save_settings` sends `title` and `time_limit_minutes` and refuses any other

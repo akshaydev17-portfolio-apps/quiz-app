@@ -55,9 +55,9 @@ count — until the solver submits or the clock runs out.
 
 ## The authoring plugin → [`tools/`](tools/README.md)
 
-Quizzes are written, checked, uploaded and edited through a packaged agent plugin, not
+Quizzes are written, checked, uploaded, edited and deleted through a packaged agent plugin, not
 by hand-editing JSON. It lives in this repo at **[`tools/`](tools/README.md)** and is a
-local MCP server, `quiz`, with twenty-one tools:
+local MCP server, `quiz`, with twenty-two tools:
 
 | Tools | What they do |
 | --- | --- |
@@ -65,6 +65,7 @@ local MCP server, `quiz`, with twenty-one tools:
 | `whoami`, `list_quizzes`, `get_quiz`, `get_question`, `export_quiz`, `list_topics` | Read the app as its signed-in admin: the sets, one set as an outline, one question in full, a whole set written to a file, the topics. |
 | `upload_quiz`, `set_status`, `set_visibility`, `move_quiz` | Add a quiz file as a new draft, publish or archive a set, make it public or private, move it to another topic and subtopic. |
 | `rename_quiz`, `set_time_limit`, `add_question`, `delete_question`, `replace_question`, `set_correct_options`, `add_options`, `delete_options`, `set_written_answer` | [Edit a set in place](tools/README.md#editing-a-set-in-place). |
+| `delete_quiz` | [Deletes one set for good](tools/README.md#deleting-a-set), by its exact name, after writing an export of it to a file. |
 
 ```sh
 # Claude Code
@@ -80,7 +81,7 @@ dsh plugin --profile web add "github:akshaydev17-portfolio-apps/quiz-app#path:/t
 ```
 
 It signs in through `cloudflared`, with a person at the browser, and needs `uv` and
-`cloudflared` on the machine. It cannot yet delete a set.
+`cloudflared` on the machine.
 
 **Full instructions — install, every tool, sign-in, troubleshooting, what it leaves on
 disk — are in

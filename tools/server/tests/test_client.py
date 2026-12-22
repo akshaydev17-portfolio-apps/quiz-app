@@ -1,13 +1,16 @@
-"""What goes on the wire: four reads, five writes that are a ``POST`` and the one ``PATCH``
-that saves what changed in a set, the addresses in ``ROUTES`` and no other, each naming
-its client and carrying the session; and the real sender (urllib) against a real socket,
-which makes a ``GET`` with no body or a ``POST`` or ``PATCH`` with one and nothing else.
-What the ``PATCH`` may carry is in test_edits.py."""
+"""What goes on the wire: four reads, five writes that are a ``POST``, the one ``PATCH``
+that saves what changed in a set and the one ``DELETE`` of a set, the addresses in
+``ROUTES`` and no other, each naming its client and carrying the session; and the real
+sender (urllib) against a real socket, which makes a ``GET`` with no body or a ``POST``,
+``PATCH`` or ``DELETE`` with one and nothing else. What the ``PATCH`` may carry is in
+test_edits.py, and what the ``DELETE`` does in test_delete.py."""
 
 from __future__ import annotations
 
+import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -17,7 +20,7 @@ from support import ADMIN, ORIGIN, SOLVER, App, synthetic, tour
 
 WRITES = ("POST", "PUT", "PATCH", "DELETE")
 #: Every write this server can send, as (method, address with a set's id filled in).
-ALLOWED_WRITES = {("PATCH", "/admin/sets/1"),
+ALLOWED_WRITES = {("PATCH", "/admin/sets/1"), ("DELETE", "/admin/sets/1"),
                   ("POST", "/admin/sets"), ("POST", "/admin/sets/1/publish"), ("POST", "/admin/sets/1/archive"),
                   ("POST", "/admin/sets/1/visibility"), ("POST", "/admin/sets/1/topic")}
 #: Addresses a write could be aimed at: the app's own admin routes, ones a later step will add, and near misses.
@@ -33,7 +36,7 @@ WRITE_TARGETS = ("/me", "/admin/sets", "/admin/sets/1", "/admin/sets/1/publish",
 def toured() -> App:
     app = App()
     results = tour(app)
-    assert sum(1 for r in results if not r.is_error) >= 18 and sum(1 for r in results if r.is_error) >= 23
+    assert sum(1 for r in results if not r.is_error) >= 20 and sum(1 for r in results if r.is_error) >= 29
     return app
 
 
@@ -45,14 +48,14 @@ def test_every_request_names_its_client_and_carries_the_session(toured):
         assert url.startswith(f"{ORIGIN}/quiz/api/")
 
 
-def test_a_whole_tour_of_the_tools_reads_me_the_sets_and_the_topics_and_sends_only_the_five_writes(toured):
+def test_a_whole_tour_of_the_tools_reads_me_the_sets_and_the_topics_and_sends_only_the_five_writes_and_the_delete(toured):
     sent = {(method, url[len(f"{ORIGIN}/quiz/api"):]) for method, url, _ in toured.edge.requests}
     assert {(method, path) for method, path in sent if method == "GET"} == {
-        ("GET", "/me"), ("GET", "/admin/sets"), ("GET", "/admin/sets/1"), ("GET", "/admin/sets/3"), ("GET", "/admin/sets/999"),
-        ("GET", "/admin/topics")}
+        ("GET", "/me"), ("GET", "/admin/sets"), ("GET", "/admin/sets/1"), ("GET", "/admin/sets/3"), ("GET", "/admin/sets/4"),
+        ("GET", "/admin/sets/999"), ("GET", "/admin/topics")}
     assert {(method, path) for method, path in sent if method != "GET"} == {
         ("POST", "/admin/sets"), ("POST", "/admin/sets/3/visibility"), ("POST", "/admin/sets/3/publish"),
-        ("POST", "/admin/sets/3/archive"), ("POST", "/admin/sets/3/topic")}
+        ("POST", "/admin/sets/3/archive"), ("POST", "/admin/sets/3/topic"), ("DELETE", "/admin/sets/4")}
     for method, _, headers in toured.edge.requests:
         named = {"user-agent", "accept", "cf-access-token"}  # no origin, and a content-type only with a body
         assert set(headers) == (named if method == "GET" else named | {"content-type"})
@@ -61,7 +64,8 @@ def test_a_whole_tour_of_the_tools_reads_me_the_sets_and_the_topics_and_sends_on
 
 def test_each_write_of_the_tour_was_sent_once_with_the_revision_it_read(toured):
     """Every refused call of the tour (the guide not read, a bad file, a revision behind, a missing set,
-    a status or visibility there is not, a place that is not one) sent no write at all."""
+    a status or visibility there is not, a place that is not one, a name that is not the set's) sent no
+    write at all, and the one delete went to the set the tour uploaded for it."""
     assert toured.edge.bodies == [
         ("POST", "/admin/sets", synthetic(title="Uploaded by the tour")),
         ("POST", "/admin/sets/3/visibility", {"visibility": "public", "revision": 1}),
@@ -70,11 +74,19 @@ def test_each_write_of_the_tour_was_sent_once_with_the_revision_it_read(toured):
         ("POST", "/admin/sets/3/topic", {"topic": {"slug": "raft", "name": "Raft"},
                                          "subtopic": {"slug": "logs", "name": "Log replication"}, "revision": 4}),
         ("POST", "/admin/sets/3/topic", {"topic": {"slug": "raft", "name": "Raft"}, "subtopic": None, "revision": 5}),
+        ("POST", "/admin/sets", synthetic(title="Uploaded to be deleted")),
+        ("DELETE", "/admin/sets/4", {"revision": 1}),
     ]
 
 
-def test_the_tour_changed_the_set_it_made_and_no_other(toured):
-    """The two seeded sets are as they were; the uploaded one is where the tour's writes left it."""
+def test_the_tour_changed_the_set_it_made_and_deleted_the_one_it_uploaded_for_that_and_no_other(toured):
+    """The two seeded sets are as they were; the uploaded one is where the tour's writes left it; the one
+    uploaded to be deleted is gone, and what it held is in the export."""
+    exported = json.loads(Path(toured.path("deleted.json")).read_text(encoding="utf-8"))
+    assert exported["title"] == "Uploaded to be deleted"
+    assert [q["prompt"] for q in exported["questions"]] == [q["prompt"] for q in synthetic()["questions"]]
+    written = {path.name for path in Path(toured.files.name).iterdir()}
+    assert "deleted.json" in written and not written & {"first.json", "twice.json"}  # no refused delete left a file
     rows = toured.edge.as_user("GET", "/admin/sets")["sets"]
     assert sorted((r["id"], r["status"], r["visibility"], r["question_count"], r["revision"]) for r in rows) == \
         [(1, "draft", "private", 5, 1), (2, "published", "public", 3, 2), (3, "archived", "public", 5, 6)]
@@ -89,14 +101,14 @@ def test_the_edge_refuses_pythons_own_user_agent_so_the_named_one_means_somethin
     assert toured.edge.send("GET", f"{ORIGIN}/quiz/api/me", headers) == client.Response(403, b"error code: 1010")
 
 
-def test_the_route_list_is_four_reads_five_posts_and_the_one_patch_and_no_other_method():
+def test_the_route_list_is_four_reads_five_posts_the_one_patch_and_the_one_delete_and_no_other_method():
     """The whole allowlist, spelled out: a route added to the client fails this until it is named here."""
-    assert METHODS == frozenset({"GET", "POST", "PATCH"})
+    assert METHODS == frozenset({"GET", "POST", "PATCH", "DELETE"})
     assert [(method, pattern.pattern) for method, pattern in ROUTES] == [
         ("GET", "/me"), ("GET", "/admin/sets"), ("GET", "/admin/sets/[0-9]{1,15}"),
         ("POST", "/admin/sets"), ("PATCH", "/admin/sets/[0-9]{1,15}"), ("POST", "/admin/sets/[0-9]{1,15}/publish"),
         ("POST", "/admin/sets/[0-9]{1,15}/archive"), ("POST", "/admin/sets/[0-9]{1,15}/visibility"),
-        ("GET", "/admin/topics"), ("POST", "/admin/sets/[0-9]{1,15}/topic"),
+        ("GET", "/admin/topics"), ("POST", "/admin/sets/[0-9]{1,15}/topic"), ("DELETE", "/admin/sets/[0-9]{1,15}"),
     ]
     assert client.STATUS_ROUTES == {"published": "publish", "archived": "archive"}
 
@@ -106,9 +118,11 @@ def test_a_read_never_carries_a_body_and_a_write_always_does(server):
     for refused in (lambda: urllib_send("GET", f"{server}/quiz/api/me", client.headers_for("t.t.t"), b'{"title": "x"}'),
                     lambda: urllib_send("POST", f"{server}/quiz/api/admin/sets", client.headers_for("t.t.t")),
                     lambda: urllib_send("PATCH", f"{server}/quiz/api/admin/sets/1", client.headers_for("t.t.t")),
+                    lambda: urllib_send("DELETE", f"{server}/quiz/api/admin/sets/1", client.headers_for("t.t.t")),
                     lambda: client.send(app.api, "GET", "/admin/sets/1", {"title": "x"}),
                     lambda: client.send(app.api, "POST", "/admin/sets/1/publish"),
-                    lambda: client.send(app.api, "PATCH", "/admin/sets/1")):
+                    lambda: client.send(app.api, "PATCH", "/admin/sets/1"),
+                    lambda: client.send(app.api, "DELETE", "/admin/sets/1")):  # a delete always says its revision
         with pytest.raises(ApiError, match="a GET carries no body and a write always carries one"):
             refused()
     with pytest.raises(TypeError):
@@ -118,16 +132,16 @@ def test_a_read_never_carries_a_body_and_a_write_always_does(server):
 
 @pytest.mark.parametrize("method,path", [(method, path) for method in WRITES for path in WRITE_TARGETS
                                          if (method, path) not in ALLOWED_WRITES])
-def test_no_write_but_the_six_reaches_the_app_whatever_the_address(method, path):
-    """No whole-set edit (PUT), no delete, no clone, no PATCH of anything but a set, and no write at all
-    to an address that is not one of the six."""
+def test_no_write_but_the_seven_reaches_the_app_whatever_the_address(method, path):
+    """No whole-set edit (PUT), no clone, no PATCH and no DELETE of anything but a set, and no write at
+    all to an address that is not one of the seven."""
     app = App()
     with pytest.raises(ApiError, match="is not something this server does"):
         client.send(app.api, method, path, {"revision": 1})
     assert app.edge.requests == [] and app.cloudflared.calls == []  # refused before a session is even fetched
 
 
-def test_the_five_writes_are_exactly_what_the_list_above_lets_through():
+def test_the_seven_writes_are_exactly_what_the_list_above_lets_through():
     tried = {(method, path) for method in WRITES for path in WRITE_TARGETS}
     let_through = {(m, p) for m, p in tried if any(m == method and pattern.fullmatch(p) for method, pattern in ROUTES)}
     assert let_through == ALLOWED_WRITES
@@ -378,10 +392,20 @@ def test_urllib_sends_a_patch_with_its_body_as_json_and_nothing_else_added(serve
     assert sent["user-agent"] == USER_AGENT and sent["cf-access-token"] == "a.session.value" and "origin" not in sent
 
 
-@pytest.mark.parametrize("method", ["PUT", "DELETE", "get", "post", "patch", "HEAD", "OPTIONS", ""])
+def test_urllib_sends_a_delete_with_its_body_as_json_and_nothing_else_added(server):
+    body = b'{"revision": 3}'
+    reply = urllib_send("DELETE", f"{server}/quiz/api/admin/sets/1", client.headers_for("a.session.value", body), body)
+    assert reply == client.Response(200, b'{"ok": true}')
+    method, path, sent, received = Recorder.seen[0]
+    assert (method, path, received) == ("DELETE", "/quiz/api/admin/sets/1", body)
+    assert sent["content-type"] == "application/json" and sent["content-length"] == str(len(body))
+    assert sent["user-agent"] == USER_AGENT and sent["cf-access-token"] == "a.session.value" and "origin" not in sent
+
+
+@pytest.mark.parametrize("method", ["PUT", "get", "post", "patch", "delete", "HEAD", "OPTIONS", ""])
 @pytest.mark.parametrize("body", [None, b'{"revision": 1}'])
-def test_urllib_refuses_anything_but_a_get_a_post_or_a_patch_before_it_opens_a_connection(server, method, body):
-    with pytest.raises(ApiError, match="only GET, POST and PATCH"):
+def test_urllib_refuses_anything_but_a_get_a_post_a_patch_or_a_delete_before_it_opens_a_connection(server, method, body):
+    with pytest.raises(ApiError, match="only GET, POST, PATCH and DELETE"):
         urllib_send(method, f"{server}/quiz/api/admin/sets/1", client.headers_for("t.t.t", body), body)
     assert Recorder.seen == []
 

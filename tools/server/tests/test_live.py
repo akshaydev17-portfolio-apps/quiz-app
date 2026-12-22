@@ -8,10 +8,11 @@ The first test only reads. The second also writes, and only inside one envelope:
 the topic "MCP live test", any file outside the run's temporary folder, any upload that
 is not itself a private set under that topic, any change of visibility to anything but
 private, any move to anywhere but the test topic itself with no subtopic, every edit in
-place but the two below, and every publish or archive. So whatever the run touches is a
-private draft under the test topic before and after. It prints counts, never a quiz's name or a
-question. It needs a saved sign-in and will not start one: run ``cloudflared access login
-<app>/signin`` first.
+place but the two below, every publish or archive, and every delete but that of a set
+this run itself uploaded in order to delete it. So whatever the run touches is a private
+draft under the test topic before and after, and the one set it deletes is one it made.
+It prints counts, never a quiz's name or a question. It needs a saved sign-in and will
+not start one: run ``cloudflared access login <app>/signin`` first.
 
 What the second test writes to the live app:
 
@@ -33,12 +34,20 @@ What the second test writes to the live app:
   two higher and that question has a new version. It then sends that question's older
   version once more and requires the refusal. These are the two kinds of save an edit in
   place makes (one checked by the set's revision, one by a question's version); the other
-  seven edit tools send the same request and are tested offline only.
+  seven edit tools send the same request and are tested offline only;
+- it uploads a second private draft under the test topic, a copy of the fixture under a
+  title made for this run alone, and deletes it with ``delete_quiz``: first under a name
+  that is not exactly its own, which has to be refused with the set still there and no
+  file written, then under its own, after which the export is in the run's folder and
+  the app has the sets it had before. This is the only delete the run sends, and the
+  only thing the guard lets it delete is a set this run uploaded for that. If the run
+  stops between that upload and the delete, that draft stays: delete it on the admin
+  page, or with ``delete_quiz``.
 
 It never publishes or archives: ``set_status`` is tested offline only. Nothing here
-deletes the test set (the server cannot delete); delete it on the admin page whenever
-you like. The app has no way to remove a topic, so the topic "MCP live test" stays
-(unseen: the quiz list is built from published sets) after the set is deleted.
+deletes the test set the run keeps from one run to the next; delete it whenever you
+like. The app has no way to remove a topic, so the topic "MCP live test" stays (unseen:
+the quiz list is built from published sets) after the set is deleted.
 """
 
 from __future__ import annotations
@@ -46,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -90,15 +100,16 @@ async def live_run(folder: Path, with_a_set: bool, env: dict[str, str] | None = 
     transport = StdioTransport(command=sys.executable, args=["-m", "quiz_tools_mcp"], cwd=str(PROJECT),
                                env=env or {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]})
     allowed: set[int] = set()
+    disposable: set[int] = set()  # what this run uploaded in order to delete it: the only sets it may delete
 
     async with Client(transport) as mcp:
         async def ok(tool: str, **arguments):
-            result = await mcp.call_tool(tool, guarded(tool, arguments, allowed, folder), raise_on_error=False)
+            result = await mcp.call_tool(tool, guarded(tool, arguments, allowed, folder, disposable), raise_on_error=False)
             assert not result.is_error, f"{tool}: {result.content[0].text}"
             return result.data
 
         async def refused(tool: str, **arguments) -> str:
-            result = await mcp.call_tool(tool, guarded(tool, arguments, allowed, folder), raise_on_error=False)
+            result = await mcp.call_tool(tool, guarded(tool, arguments, allowed, folder, disposable), raise_on_error=False)
             assert result.is_error, f"{tool} was not refused"
             return result.content[0].text
 
@@ -225,6 +236,39 @@ async def live_run(folder: Path, with_a_set: bool, env: dict[str, str] | None = 
                    "at a new revision; the older revision was refused")
         else:
             report("move_quiz: not called, the test set is not directly under the test topic's own slug")
+
+        # The one delete: of a second private draft this run uploads for it, under a title no other set has,
+        # so that the name this run confirms with fits nothing else the app holds.
+        title = f"MCP live test: uploaded to be deleted ({secrets.token_hex(4)})"
+        spare = folder / "to-delete.json"
+        spare.write_text(json.dumps({**json.loads(FIXTURE.read_text(encoding="utf-8")), "title": title}), encoding="utf-8")
+        then = await ok("list_quizzes")
+        extra = await ok("upload_quiz", path=str(spare))
+        assert (extra["topic"], extra["status"], extra["visibility"], extra["name"]) == (TOPIC, "draft", "private", title)
+        with_extra = await ok("list_quizzes")
+        assert with_extra["total"] == then["total"] + 1 and extra["id"] in own_sets(with_extra) - allowed
+        assert extra["id"] not in {q["id"] for q in then["quizzes"]}  # it was not on the app before this run made it
+        allowed.add(extra["id"])
+        disposable.add(extra["id"])
+        doomed = await ok("get_quiz", set_id=extra["id"])
+        assert (doomed["name"], doomed["attempt_count"], doomed["status"]) == (title, 0, "draft")
+        export = folder / "deleted.json"
+        wrong = await refused("delete_quiz", set_id=extra["id"], confirm_name=title.upper(), export_path=str(export),
+                              revision=doomed["revision"])
+        assert "is not the exact current name" in wrong and "nothing was deleted" in wrong and title not in wrong
+        assert not export.exists() and (await ok("get_quiz", set_id=extra["id"]))["revision"] == doomed["revision"]
+        gone = await ok("delete_quiz", set_id=extra["id"], confirm_name=title, export_path=str(export),
+                        revision=doomed["revision"])
+        assert (gone["deleted"], gone["id"], gone["name"], gone["attempts_unlinked"]) == (True, extra["id"], title, 0)
+        allowed.discard(extra["id"])     # the app may give this id to another set now: the run forgets it
+        disposable.discard(extra["id"])
+        file = json.loads(export.read_text(encoding="utf-8"))
+        assert file["title"] == title and len(file["questions"]) == gone["questions"] == extra["question_count"]
+        assert file["topic"]["name"] == TOPIC and export.stat().st_mode & 0o077 == 0
+        assert unchanged(await ok("list_quizzes")) == unchanged(then), "the delete left the app with other sets than before it"
+        report(f"delete_quiz: a second private draft this run uploaded was refused under a name not exactly its own, "
+               f"then deleted under its own after its export of {gone['questions']} questions was written; the app has "
+               f"the {then['total']} sets it had before")
 
         after = await ok("list_quizzes")
         assert unchanged(after) == sorted(unchanged(before) + unchanged({"quizzes": made})), "a set changed while the live test ran"

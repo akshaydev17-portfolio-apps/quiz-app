@@ -228,7 +228,9 @@ makes a `GET` with no body or a `POST` with one, and refuses anything else befor
 connects. No `PUT` and no `DELETE` can leave the server, so it cannot edit a set's
 questions or delete a set, and the clone route is not in the list. A test spells the
 whole list out, so a route added to the client fails until it is named there. The
-evaluator routes are still never reachable, by any method.
+evaluator routes are still never reachable, by any method. (Since quiz-tools 0.8.0 one
+`DELETE` can leave the server: that of one set, sent by `delete_quiz` alone, with the
+set's revision, [ADR 0021](0021-a-set-is-deleted-by-its-exact-name-after-its-export-is-on-disk.md).)
 
 **`upload_quiz` takes a file's path and always makes a draft.** The file is parsed by the
 plugin's copy of the app's validator (ADR 0023) first; a file it refuses is reported with
@@ -324,7 +326,9 @@ run against the stand-in app.
 
 - The server can now change the live app: it can add drafts, publish and archive sets,
   and change who can see one, including putting an answer key in front of the public. It
-  still cannot edit a question or delete a set.
+  still cannot edit a question or delete a set. (It edits one since
+  [ADR 0025](0025-the-edit-tools-send-one-save-route-in-four-shapes.md) and deletes one
+  since [ADR 0021](0021-a-set-is-deleted-by-its-exact-name-after-its-export-is-on-disk.md).)
 - Uploading and publishing are two calls.
 - A session that uploads calls the guide first, about 5,000 tokens, also when the file
   was written earlier, by someone else, or exported from the app.
