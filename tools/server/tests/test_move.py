@@ -141,19 +141,16 @@ def test_an_existing_topic_and_subtopic_are_reused_and_keep_the_apps_names_and_t
     moved = app.call("move_quiz", set_id=set_id, topic={"slug": "raft", "name": "Raft, respelled"},
                      subtopic={"slug": "logs", "name": "Logs, respelled"}, revision=1)
     assert (moved["topic"], moved["subtopic"], moved["topic_created"], moved["subtopic_created"]) == ("Raft", "Log replication", False, False)
-    assert moved["names_kept"] == [
-        "the topic 'raft' already existed and keeps its name 'Raft'; the name given ('Raft, respelled') was not used",
-        "the subtopic 'logs' already existed and keeps its name 'Log replication'; the name given ('Logs, respelled') was not used"]
     assert slugs(app) == before and [t["name"] for t in topics(app)] == ["Raft", "RAG"]  # in the order they were made
     assert (held(app, set_id)["topic"], held(app, set_id)["subtopic"]) == ("Raft", "Log replication")
 
 
-def test_names_kept_is_left_out_when_the_names_given_are_the_apps_or_were_used(app):
+def test_a_move_to_an_existing_place_and_then_to_a_new_topic_with_no_subtopic_returns_the_names_in_use(app):
     app.edge.seed(plain(topic=RAFT, subtopic=LOGS))
     set_id = app.edge.seed()
     same = app.call("move_quiz", set_id=set_id, topic=RAFT, subtopic=LOGS, revision=1)
     new = app.call("move_quiz", set_id=set_id, topic={"slug": "paxos", "name": " Paxos "}, subtopic=None, revision=2)
-    assert "names_kept" not in same and "names_kept" not in new
+    assert (same["topic"], same["topic_created"], same["subtopic"], same["subtopic_created"]) == ("Raft", False, "Log replication", False)
     assert (new["topic"], new["topic_created"], new["subtopic"], new["subtopic_slug"]) == ("Paxos", True, None, None)
 
 
@@ -181,7 +178,7 @@ def test_subtopic_null_makes_it_a_whole_topic_set_and_a_whole_topic_set_can_be_g
 def test_the_same_subtopic_slug_under_another_topic_is_another_subtopic(app):
     set_id = app.edge.seed()
     moved = app.call("move_quiz", set_id=set_id, topic=RAFT, subtopic={"slug": "embeddings", "name": "Embeddings, in Raft"}, revision=1)
-    assert (moved["subtopic"], moved["subtopic_created"]) == ("Embeddings, in Raft", True) and "names_kept" not in moved
+    assert (moved["subtopic"], moved["subtopic_created"]) == ("Embeddings, in Raft", True)
     assert slugs(app) == {"rag": ["embeddings"], "raft": ["embeddings"]}
 
 
@@ -240,8 +237,6 @@ def test_a_move_to_where_the_set_already_is_changes_nothing_but_its_revision_and
     assert (stayed["seq"], stayed["seq_was"], stayed["name"], stayed["name_was"]) == (
         2, 2, "Embeddings and vector space · Set 2", "Embeddings and vector space · Set 2")
     assert (stayed["topic"], stayed["topic_was"], stayed["revision"]) == ("RAG", "RAG", 2)
-    assert stayed["names_kept"] == ["the topic 'rag' already existed and keeps its name 'RAG'; the name given "
-                                    "('another spelling') was not used"]
     assert held(app, second) == {**before, "revision": 2} and held(app, first)["revision"] == 1
     assert len(app.edge.bodies) == 1  # it is sent, and the app decides
 
@@ -364,7 +359,7 @@ def test_a_name_is_sent_trimmed_as_the_app_would_store_it(app):
     set_id = app.edge.seed()
     moved = app.call("move_quiz", set_id=set_id, topic={"slug": "raft", "name": "  Raft "}, subtopic={"slug": "logs", "name": "\tLogs\n"}, revision=1)
     assert app.edge.bodies[0][2] == {"topic": RAFT, "subtopic": {"slug": "logs", "name": "Logs"}, "revision": 1}
-    assert (moved["topic"], moved["subtopic"]) == ("Raft", "Logs") and "names_kept" not in moved
+    assert (moved["topic"], moved["subtopic"]) == ("Raft", "Logs")
 
 
 # ── move_quiz: attempts, solvers and visitors ──────────────────────────────
@@ -498,24 +493,15 @@ def test_the_client_sends_a_move_as_the_app_takes_it_and_answers_with_what_the_a
 
 
 @pytest.mark.parametrize("move", [
-    lambda api: client.move_set(api, 1, "raft", None, 1), lambda api: client.move_set(api, 1, None, None, 1),
-    lambda api: client.move_set(api, 1, {"slug": "raft"}, None, 1), lambda api: client.move_set(api, 1, {"slug": 1, "name": "Raft"}, None, 1),
-    lambda api: client.move_set(api, 1, RAFT, "logs", 1), lambda api: client.move_set(api, 1, RAFT, {"name": "Logs"}, 1),
     lambda api: client.move_set(api, 1, RAFT, None, 0), lambda api: client.move_set(api, 1, RAFT, None, None),
     lambda api: client.move_set(api, 1, RAFT, None, True), lambda api: client.move_set(api, "1/../2", RAFT, None, 1),
     lambda api: client.move_set(api, 0, RAFT, None, 1),
 ])
-def test_a_place_revision_or_id_that_is_not_one_never_becomes_a_request(app, move):
+def test_a_revision_or_id_that_is_not_one_never_becomes_a_request(app, move):
     app.edge.seed()
     with pytest.raises(ApiError) as refused:
         move(app.api)
     assert refused.value.status == 0 and app.edge.requests == [] and app.cloudflared.calls == []
-
-
-def test_the_client_sends_only_a_slug_and_a_name_of_a_place(app):
-    set_id = app.edge.seed()
-    client.move_set(app.api, set_id, {**RAFT, "position": 3, "id": 1}, {**LOGS, "topic_id": 9}, 1)
-    assert app.edge.bodies[0][2] == {"topic": RAFT, "subtopic": LOGS, "revision": 1}
 
 
 def test_the_topic_of_a_set_cannot_be_read_from_the_address_a_move_is_sent_to(app):

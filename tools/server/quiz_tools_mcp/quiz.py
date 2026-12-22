@@ -85,18 +85,6 @@ def placement(topic: dict, subtopic: dict | None) -> tuple[dict, dict | None]:
     return {"slug": topic_slug, "name": topic_name}, None if sub is None else {"slug": sub[0], "name": sub[1]}
 
 
-def names_kept(topic: dict, subtopic: dict | None, now: dict) -> list[str]:
-    """What to say when a move named a slug the app already had with another name: the app
-    kept its own, and a model told nothing would report a rename that did not happen."""
-    said = []
-    for what, asked in (("topic", topic), ("subtopic", subtopic)):
-        has = now.get(what)
-        if asked is not None and now.get(f"{what}_created") is False and isinstance(has, str) and has != asked["name"]:
-            said.append(f"the {what} '{asked['slug']}' already existed and keeps its name '{has}'; the name given "
-                        f"('{asked['name']}') was not used")
-    return said
-
-
 def kind_of(question: dict) -> str:
     return question.get("type") or "choice"
 

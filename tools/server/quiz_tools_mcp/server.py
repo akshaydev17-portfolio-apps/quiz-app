@@ -382,18 +382,15 @@ def build_server(api: Api) -> FastMCP:
         if the set has changed since, nothing is changed and the answer says to read it again. Returns the
         set's id, name, topic, topic_slug, subtopic, subtopic_slug and seq (its number) as they are now, name_was,
         topic_was, subtopic_was and seq_was, moved, topic_created and subtopic_created (whether this call made a
-        new topic or subtopic), names_kept (only when a name given was not used, because the slug existed),
-        status, visibility, reveal_answers, question_count, signed_out_visitors_see and its new revision. Admins
-        only."""
+        new topic or subtopic), status, visibility, reveal_answers, question_count, signed_out_visitors_see and
+        its new revision. Admins only."""
         to_topic, to_subtopic = quiz.placement(topic.model_dump(), None if subtopic is None else subtopic.model_dump())
         detail = at_revision(set_id, revision)  # a place that is not one is refused above, before the app is asked
         answered = client.move_set(api, set_id, to_topic, to_subtopic, revision)
         now = quiz.optional(answered, quiz.AFTER_A_MOVE)
-        kept = quiz.names_kept(to_topic, to_subtopic, now)
         return {**quiz.after_a_write(detail, **{name: now[name] for name in ("name", "topic", "subtopic") if name in now}),
                 **now, "name_was": detail.get("name"), "topic_was": detail.get("topic"),
-                "subtopic_was": detail.get("subtopic"), "seq_was": detail.get("seq"),
-                **({"names_kept": kept} if kept else {})}
+                "subtopic_was": detail.get("subtopic"), "seq_was": detail.get("seq")}
 
     return mcp
 

@@ -237,22 +237,13 @@ def list_topics(api: Api) -> list[dict]:
     return call(api, "/admin/topics")["topics"]
 
 
-def checked_named(value: object, what: str) -> dict:
-    """A topic or subtopic as a move sends it: its slug and its name, and nothing else."""
-    if not isinstance(value, dict) or not all(isinstance(value.get(part), str) for part in ("slug", "name")):
-        raise ApiError(0, f"{value!r} is not a {what}: an object with a slug and a name, each a text")
-    return {"slug": value["slug"], "name": value["name"]}
-
-
 def move_set(api: Api, set_id: int, topic: dict, subtopic: dict | None, revision: int) -> dict:
     """Moves a set that is still at ``revision`` under ``topic`` and ``subtopic`` (each
     ``{slug, name}``; ``None`` for no subtopic), each found by its slug or created:
     ``{id, name, revision, topic, topic_slug, subtopic, subtopic_slug, seq, moved,
-    topic_created, subtopic_created}``. Admins only. The app validates both again."""
+    topic_created, subtopic_created}``. Admins only. The app validates both."""
     return write(api, f"/admin/sets/{checked_id(set_id)}/topic", {
-        "topic": checked_named(topic, "topic"),
-        "subtopic": None if subtopic is None else checked_named(subtopic, "subtopic"),
-        "revision": checked_revision(revision)})
+        "topic": topic, "subtopic": subtopic, "revision": checked_revision(revision)})
 
 
 def set_visibility(api: Api, set_id: int, visibility: str, revision: int) -> dict:

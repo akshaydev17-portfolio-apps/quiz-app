@@ -87,10 +87,9 @@ Four things to know before using them:
 - **`move_quiz` can create a topic or a subtopic for good.** Call `list_topics` first and
   reuse a slug it shows; a slug it does not show makes a new one, and the app has no way
   to delete or rename it. The answer says so each time (`topic_created`,
-  `subtopic_created`), and says when a name given was not used because the slug existed
-  (`names_kept`). The sets left behind are not renumbered, a topic left empty stays, and
-  attempts already started keep the topic, subtopic and name they were started under. A
-  published public set shows under its new topic to visitors within a minute
+  `subtopic_created`). The sets left behind are not renumbered, a topic left empty stays,
+  and attempts already started keep the topic, subtopic and name they were started under.
+  A published public set shows under its new topic to visitors within a minute
   ([ADR 0018](../docs/adr/0018-a-move-takes-its-topic-and-subtopic-from-the-caller.md)).
 
 It signs in through `cloudflared`, as the graph-notes server does

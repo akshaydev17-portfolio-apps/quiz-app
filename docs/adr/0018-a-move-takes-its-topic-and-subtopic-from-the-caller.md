@@ -158,9 +158,7 @@ exactly these two addresses:
   revision) from the app's own answer, with what it was before (`name_was`,
   `topic_was`, `subtopic_was`, `seq_was`), `moved`, `topic_created`,
   `subtopic_created`, and the status, visibility and `signed_out_visitors_see` the
-  other writing tools return. When a slug existed and the name sent differs from the
-  app's, `names_kept` says the app's name was kept, so a model does not report a
-  rename that did not happen.
+  other writing tools return.
 - **Its description tells the model to call `list_topics` first and reuse a slug it
   shows**, never to make a near-duplicate of an existing one, to create one only when
   the person asked for a new one, and that a new slug makes a topic or subtopic that
@@ -212,7 +210,7 @@ visibility; it writes no other set; it writes no attempt.
 | Where | What was run | Result |
 |---|---|---|
 | SQLite stand-in (`backend/test/test_move.py`, in CI) | A move to a new and to an existing topic; a new and an existing subtopic; no subtopic, both ways; the same subtopic slug under another topic; numbering with gaps and per difficulty and style; the sets left behind; an emptied topic; the same place; a stale and an ahead revision; two moves with one revision; no revision; every malformed body; a solver and no identity; a missing set and a set deleted first; a failure at each statement of the batch; the number clash, forced by a trigger; attempts open and finished; the solver and public catalogues; the topics read; the questions' versions across a move, and a move against a save of one question in both orders | 57 tests pass. Every refused or failed move leaves every row of every table as it was, new topic included |
-| The MCP tools over the real API on the same stand-in (`tools/server/tests`, in CI) | `list_topics` and `move_quiz` through a real MCP client session and over stdio: the same cases as seen by a model, what is sent, what is refused before any request, a write landing between the tool's read and its move, an older app, the allowlist, the live test's guard and a rehearsal of the live run | 519 pass; the 2 skipped are the live tests |
+| The MCP tools over the real API on the same stand-in (`tools/server/tests`, in CI) | `list_topics` and `move_quiz` through a real MCP client session and over stdio: the same cases as seen by a model, what is sent, what is refused before any request, a write landing between the tool's read and its move, an older app, the allowlist, the live test's guard and a rehearsal of the live run | 512 pass; the 2 skipped are the live tests |
 | Local D1 in `workerd`, through the real Python Worker (`pywrangler dev`, wrangler 4.176.2, by hand, not in CI) | Migrations 0001 to 0011 on a new database; the topics read; a move to a new topic and subtopic, to existing ones, to no subtopic, to the same place and into a group with a gap; a stale move naming a new topic; 8 moves of one set sent at once with one revision, each naming a different new topic; an attempt open across a move; the missing revision, missing subtopic and missing set; the questions' versions across a move, a save of one question read before a move, and a move read before that save; and, before migration 0011 was merged in, the number clash forced by a trigger | All 22 checks pass. Exactly one of the 8 moved and 7 got `409`, and only the winner's topic exists; the stale move and the clash created no topic; the clash is `409` with the set unchanged; one move is about 7 ms |
 | Production D1 | Nothing | Not run. Nothing was written to the live app. That it behaves the same rests on local D1 being the same SQLite engine behind the same binding, and on the batch semantics ADR 0015 already relies on |
 
