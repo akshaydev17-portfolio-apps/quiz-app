@@ -115,7 +115,7 @@ mounts its MCP server through DSH's MCP client, `@deepseek-ai/dsh-mcp-client`.
 
 ### Consequences
 
-- A DSH session has the twenty-one tools, under DSH's names for them:
+- A DSH session has every tool the server has, under DSH's names for them:
   `mcp__quiz__<tool>`.
 - On DSH the server's Python environment is built by `uv` inside the package's `server`
   folder. The entry module passes no `UV_PROJECT_ENVIRONMENT`, as graph-notes passes
