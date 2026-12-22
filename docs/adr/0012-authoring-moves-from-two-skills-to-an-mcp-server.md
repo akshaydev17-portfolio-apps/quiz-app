@@ -1,6 +1,6 @@
 # 12. Admin authoring moves from two skills to an MCP server in the plugin; both skills retire and the server serves the writing craft
 
-Status: Accepted, amended 2026-12-22 with [the first writes](#amendment-the-first-writes-the-guide-gate-and-the-write-allowlist); the tools that edit a set in place, and what they add to the allowlist and the guide gate, are [ADR 0025](0025-the-edit-tools-send-one-save-route-in-four-shapes.md)
+Status: Accepted, amended 2026-12-22 with [the first writes](#amendment-the-first-writes-the-guide-gate-and-the-write-allowlist); the tools that edit a set in place, and what they add to the allowlist and the guide gate, and which revision a change may send, are [ADR 0025](0025-the-edit-tools-send-one-save-route-in-four-shapes.md)
 Date: 2026-12-22
 
 ## Context

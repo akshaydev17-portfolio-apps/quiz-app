@@ -1,7 +1,8 @@
 # Architecture Decision Records
 
-Numbered by adoption; 0014, 0017 and 0019 to 0021 are reserved for the decisions of the quiz MCP
-server's later steps. Each follows the traditional schema:
+Numbered by adoption; 0014, 0019 and 0021 are reserved for the decisions of the quiz
+MCP server's later steps. 0017 and 0020 were too, and are not used: 0025 records both
+decisions. Each follows the traditional schema:
 **Status · Context · Decision · Consequences** (some add *Alternatives rejected*
 or *Open questions*).
 
