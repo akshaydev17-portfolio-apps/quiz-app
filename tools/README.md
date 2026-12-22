@@ -7,8 +7,9 @@
 ![version](https://img.shields.io/github/package-json/v/akshaydev17-portfolio-apps/quiz-app?filename=tools%2Fpackage.json&label=version&color=3a4bd8)
 ![license](https://img.shields.io/badge/license-MIT-0f1220)
 
-Two skills that author quiz sets for `/quiz` and ship them hands-off — write and
-self-check the set, then upload and publish it without touching a form.
+An [MCP server](#the-mcp-server) that reads, uploads and edits the quiz sets of `/quiz`,
+and two skills that author quiz sets and ship them hands-off — write and self-check the
+set, then upload and publish it without touching a form.
 
 Part of the [`quiz-app`](../README.md) repository — the app these quizzes are
 published to.
@@ -42,10 +43,11 @@ moving from the two skills to tools, a step at a time
 ([ADR 0012](../docs/adr/0012-authoring-moves-from-two-skills-to-an-mcp-server.md)). It
 reads the app as its signed-in admin, and so far changes it in four ways: it uploads a
 quiz file as a new draft, publishes or archives a set, makes a set public or private, and
-moves a set to another topic and subtopic. It cannot edit a question or delete a set: it
-sends four reads and five writes and no other request. It also holds the house rules for
-writing a quiz, which both skills hand over to it when they are retired at the plugin
-release step.
+moves a set to another topic and subtopic. It also
+[edits a set in place](#editing-a-set-in-place). It cannot delete a set: it sends four
+reads, five writes and one save of what changed in a set, and no other request. It also
+holds the house rules for writing a quiz, which both skills hand over to it when a later
+release retires them.
 
 These read:
 
@@ -55,7 +57,7 @@ These read:
 | `whoami` | who is signed in, and whether they are an admin |
 | `list_quizzes` | every set: id, name, topic, subtopic, status, visibility, question and attempt counts; subtopic is left out only when an older app does not send it |
 | `get_quiz` | one set's settings, its revision and an outline of its questions, never their full text |
-| `get_question` | one question in full, by its position |
+| `get_question` | one question in full, by its position, and the version an edit to it must send |
 | `export_quiz` | writes a whole set to a new JSON file; returns the path and counts |
 | `validate_quiz` | checks a quiz JSON file with the app's own validator: counts, warnings, or every error |
 | `list_topics` | every topic and its subtopics, each with its slug, name and how many sets it holds, including one that no set is under |
@@ -92,6 +94,56 @@ Four things to know before using them:
   A published public set shows under its new topic to visitors within a minute
   ([ADR 0018](../docs/adr/0018-a-move-takes-its-topic-and-subtopic-from-the-caller.md)).
 
+<a id="editing-a-set-in-place"></a>
+These edit a set that is already there, in place
+([ADR 0025](../docs/adr/0025-the-edit-tools-send-one-save-route-in-four-shapes.md)):
+
+| Tool | What it does |
+| --- | --- |
+| `rename_quiz` | sets the set's title, or clears it with `null`, which brings back the name the app makes from the subtopic, difficulty, style and set number. It renames no topic or subtopic. |
+| `set_time_limit` | sets the time limit in whole minutes, or `null` for untimed. An attempt already started keeps the deadline it was given, and the answer says how many are open. |
+| `add_question` | adds one question, choice or written, at the end of the set. There is no adding in the middle. |
+| `delete_question` | deletes one question, for good. The questions after it move up one place. A set's only question cannot be deleted. |
+| `replace_question` | puts a new question in place of one: a written one for a choice one, a choice one for a written one, or a rewrite of the same kind. It is also how a written question's key points are changed. |
+| `set_correct_options` | names the options of a choice question that are correct; every other option becomes wrong. |
+| `add_options` | adds options to a choice question: after the ones it has, or from the place `at` names. |
+| `delete_options` | deletes options of a choice question, for good. |
+| `set_written_answer` | changes a written question's model answer. Its key points stay as they are. |
+
+What to know before using them:
+
+- **Two numbers guard these edits.** `rename_quiz`, `set_time_limit`, `add_question` and
+  `delete_question` change the quiz as a whole and need the set's `revision`, as
+  `get_quiz` shows it. The other five change one question and need that question's
+  `version`, as `get_question` shows it. So two edits to different questions both save,
+  whether they come from two sessions or from a tool and the admin page. A second edit
+  to the same question from the same read is refused and nothing is written
+  ([ADR 0024](../docs/adr/0024-a-question-has-a-version-and-a-save-carries-only-what-changed.md)).
+  Deleting a question gives every question after it a new version, because each moved.
+- **Read `get_quiz` again before `delete_question`** when the last revision came from
+  `get_question` or from an edit to one question. That revision is the set's current one,
+  but it does not vouch for an outline read earlier: a question may have been deleted
+  elsewhere in between, and an old position would then name a different one. The revision
+  to send is `get_quiz`'s, or one returned by a change that itself took a revision.
+- **`replace_question` and `add_question` are refused until `quiz_authoring_guide` has
+  been called in the same session**, as `upload_quiz` is. The question is checked with
+  the app's own validator first, and an invalid one is refused with every error before
+  anything is sent.
+- **`set_correct_options` does not re-mark attempts already taken.** A finished attempt
+  keeps the score it got under the old key, and an attempt in progress is still marked
+  against the key it started with. Only attempts started afterwards use the corrected
+  key ([ADR 0005](../docs/adr/0005-attempt-owns-an-immutable-paper.md)).
+- **An edit to a published set is live at once.** A signed-in solver meets it in the
+  next attempt they start. A visitor who is not signed in may see the old copy of a
+  public set for up to a minute. Attempts already started keep their questions, answer
+  key, name and deadline.
+- **No edit returns a question's text.** Each returns the set's new revision, the
+  question's outline before and after, the spread of correct counts before and after,
+  and `attempts`, which says how many attempts the set has and how many are still open:
+  in progress and not past their deadline. An untimed attempt in progress counts as open,
+  and so does a paused one. An older app does not send that number, and the answer says so.
+- **There is no marking scheme to change.** Every written question is marked out of 4.
+
 It signs in through `cloudflared`, as the graph-notes server does
 ([ADR 0013](../docs/adr/0013-the-mcp-server-signs-in-through-cloudflared.md)). The first
 sign-in for the quiz app needs one browser login:
@@ -106,10 +158,15 @@ app only when asked, to call `list_topics` before `move_quiz` and reuse a slug i
 and to say so before a set's answer key becomes public.
 
 It needs `uv` and `cloudflared` on the machine. The skills below are unchanged and still
-write and upload the way they did, until the plugin release step retires both; until
-then the house rules are in two places, the `quiz-create` skill and the server's guide,
-and a change to one has to be made to the other. The plugin's version has not changed for this, so a copy already
-installed at this version does not pick the server up by updating; try it from a checkout:
+write and upload the way they did, until a later release retires both; until then the
+house rules are in two places, the `quiz-create` skill and the server's guide, and a
+change to one has to be made to the other.
+
+Version 0.6.0 is the first release that carries the server, with the twenty-one tools
+above. A copy installed at an older version gets it by [updating](#install-claude-code),
+and the version is raised with every batch of tools that follows
+([ADR 0026](../docs/adr/0026-the-plugin-is-released-with-every-batch-of-tools.md)). To
+try a checkout without installing it:
 
 ```sh
 claude --plugin-dir ./quiz-app/tools
@@ -131,6 +188,12 @@ is where it already is, so no topic or subtopic is made. Each of those two write
 the draft's revision by one. It never publishes or archives, it moves a set nowhere else,
 and it deletes nothing, so the draft stays until you delete it on the admin page.
 
+That second test also makes two edits in place to that draft, each to the value it already
+has: `set_time_limit` with the limit it has, and `set_correct_options` with the options
+that are already correct on its first choice question. Each raises the draft's revision
+by one and leaves it reading the same. The other seven edit tools are tested offline
+only.
+
 ## Install (Claude Code)
 
 ```sh
@@ -143,12 +206,28 @@ Gmail MCP server the upload flow reads its login code with. Try it without insta
 `claude --plugin-dir ./quiz-app/tools`.
 
 **Getting a new version** (the badge above is the current one): refresh the
-marketplace, then update the plugin, and start a new session so the skills reload:
+marketplace, then update the plugin, and start a new session so the skills and the MCP
+server reload (in a session that is already running, `/reload-plugins` does the same):
 
 ```sh
 claude plugin marketplace update quiz-app
 claude plugin update quiz-tools@quiz-app
 ```
+
+Both are needed, in that order: the first refreshes the marketplace's list and leaves
+the installed copy as it is, and the second installs the new version. To check what you
+have:
+
+```sh
+claude plugin list                            # quiz-tools@quiz-app and its version
+claude plugin details quiz-tools@quiz-app     # what it loaded: the skills and the MCP servers
+```
+
+In a session, `/mcp` shows the `quiz` server and how many tools it serves. Its first
+start builds its Python environment with `uv`, which takes a few seconds; if `/mcp`
+shows it failed on that first start, reconnect it once. The first tool that reaches the
+app opens the Cloudflare Access sign-in in your browser through `cloudflared` and waits
+up to five minutes for it; `quiz_authoring_guide` and `validate_quiz` need no sign-in.
 
 ## Install (DSH)
 

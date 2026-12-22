@@ -17,6 +17,11 @@ under the test topic:
 - ``move_quiz``, on one of the test's own sets and only to the test topic itself with no
   subtopic (``HOME``), which is where the test's set already is: such a move makes no
   topic and no subtopic, and the set stays under the test topic;
+- ``set_time_limit`` and ``set_correct_options``, on one of the test's own sets: an edit
+  in place changes what a set holds and neither its topic, its status nor its
+  visibility. The live run sends each the value the set already has;
+- the other tools that edit a set in place (``OFFLINE_ONLY``) never: the live run has no
+  call for them, and they are tested offline;
 - ``set_status`` never: it publishes or archives, and either way the set stops being a
   draft, for good.
 
@@ -38,6 +43,12 @@ FILE_ONLY = {"validate_quiz": {"path"}}
 UPLOADS = {"upload_quiz": {"path"}}
 KEEPS_PRIVATE = {"set_visibility": {"set_id", "visibility", "revision"}}
 STAYS_PUT = {"move_quiz": {"set_id", "topic", "subtopic", "revision"}}
+#: Edits in place the live run makes to its own set: one checked by the set's revision, one by a question's version.
+EDITS_OWN = {"set_time_limit": {"set_id", "minutes", "revision"},
+             "set_correct_options": {"set_id", "position", "version", "correct"}}
+#: The other edits in place: tested offline only.
+OFFLINE_ONLY = {"rename_quiz", "add_question", "delete_question", "replace_question", "add_options", "delete_options",
+                "set_written_answer"}
 NEVER = {"set_status"}
 
 
@@ -57,7 +68,10 @@ def guarded(tool: str, arguments: dict, allowed: set[int], folder: Path) -> dict
     file inside ``folder``."""
     if tool in NEVER:
         raise NotATestSet(f"the live test never publishes or archives a set: {tool} refused")
-    known = {**NO_SET_NAMED, **SET_NAMED, **FILE_ONLY, **UPLOADS, **KEEPS_PRIVATE, **STAYS_PUT}
+    if tool in OFFLINE_ONLY:
+        raise NotATestSet(f"the live test does not call {tool}, which is tested offline only: refused")
+    known = {**NO_SET_NAMED, **SET_NAMED, **FILE_ONLY, **UPLOADS, **KEEPS_PRIVATE, **STAYS_PUT,
+             **EDITS_OWN}
     if tool not in known:
         raise NotATestSet(f"the live test does not know the tool {tool!r}: refused")
     if not set(arguments) <= known[tool]:

@@ -1,6 +1,6 @@
 # 12. Admin authoring moves from two skills to an MCP server in the plugin; both skills retire and the server serves the writing craft
 
-Status: Accepted, amended 2026-12-22 with [the first writes](#amendment-the-first-writes-the-guide-gate-and-the-write-allowlist)
+Status: Accepted, amended 2026-12-22 with [the first writes](#amendment-the-first-writes-the-guide-gate-and-the-write-allowlist); the tools that edit a set in place, and what they add to the allowlist and the guide gate, and which revision a change may send, are [ADR 0025](0025-the-edit-tools-send-one-save-route-in-four-shapes.md); the plugin's release with each batch of tools (not held until the last step, as below) is [ADR 0026](0026-the-plugin-is-released-with-every-batch-of-tools.md)
 Date: 2026-12-22
 
 ## Context
@@ -78,6 +78,9 @@ read returns the whole set, and the edit route replaces it.
 - **Nothing is removed in this step.** Both skills, the Gmail MCP entry, the shipped
   OAuth client and the upload scripts stay and keep working, and the plugin's version
   does not change, until the plugin release step.
+  [ADR 0026](0026-the-plugin-is-released-with-every-batch-of-tools.md) has since
+  changed the last part: the version rises with every batch of tools, starting at
+  0.6.0, and the release that retires the skills is a later one of those.
 
 ### No skill remains: the server serves the craft
 

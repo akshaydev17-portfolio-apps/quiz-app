@@ -1,7 +1,8 @@
-"""What goes on the wire: four reads and five writes, the addresses in ``ROUTES`` and no
-other, each naming its client and carrying the session; and the real sender (urllib)
-against a real socket, which makes a ``GET`` with no body or a ``POST`` with one and
-nothing else."""
+"""What goes on the wire: four reads, five writes that are a ``POST`` and the one ``PATCH``
+that saves what changed in a set, the addresses in ``ROUTES`` and no other, each naming
+its client and carrying the session; and the real sender (urllib) against a real socket,
+which makes a ``GET`` with no body or a ``POST`` or ``PATCH`` with one and nothing else.
+What the ``PATCH`` may carry is in test_edits.py."""
 
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ from support import ADMIN, ORIGIN, SOLVER, App, synthetic, tour
 
 WRITES = ("POST", "PUT", "PATCH", "DELETE")
 #: Every write this server can send, as (method, address with a set's id filled in).
-ALLOWED_WRITES = {("POST", "/admin/sets"), ("POST", "/admin/sets/1/publish"), ("POST", "/admin/sets/1/archive"),
+ALLOWED_WRITES = {("PATCH", "/admin/sets/1"),
+                  ("POST", "/admin/sets"), ("POST", "/admin/sets/1/publish"), ("POST", "/admin/sets/1/archive"),
                   ("POST", "/admin/sets/1/visibility"), ("POST", "/admin/sets/1/topic")}
 #: Addresses a write could be aimed at: the app's own admin routes, ones a later step will add, and near misses.
 WRITE_TARGETS = ("/me", "/admin/sets", "/admin/sets/1", "/admin/sets/1/publish", "/admin/sets/1/archive",
@@ -87,12 +89,12 @@ def test_the_edge_refuses_pythons_own_user_agent_so_the_named_one_means_somethin
     assert toured.edge.send("GET", f"{ORIGIN}/quiz/api/me", headers) == client.Response(403, b"error code: 1010")
 
 
-def test_the_route_list_is_four_reads_and_five_writes_and_the_methods_are_get_and_post():
+def test_the_route_list_is_four_reads_five_posts_and_the_one_patch_and_no_other_method():
     """The whole allowlist, spelled out: a route added to the client fails this until it is named here."""
-    assert METHODS == frozenset({"GET", "POST"})
+    assert METHODS == frozenset({"GET", "POST", "PATCH"})
     assert [(method, pattern.pattern) for method, pattern in ROUTES] == [
         ("GET", "/me"), ("GET", "/admin/sets"), ("GET", "/admin/sets/[0-9]{1,15}"),
-        ("POST", "/admin/sets"), ("POST", "/admin/sets/[0-9]{1,15}/publish"),
+        ("POST", "/admin/sets"), ("PATCH", "/admin/sets/[0-9]{1,15}"), ("POST", "/admin/sets/[0-9]{1,15}/publish"),
         ("POST", "/admin/sets/[0-9]{1,15}/archive"), ("POST", "/admin/sets/[0-9]{1,15}/visibility"),
         ("GET", "/admin/topics"), ("POST", "/admin/sets/[0-9]{1,15}/topic"),
     ]
@@ -103,9 +105,11 @@ def test_a_read_never_carries_a_body_and_a_write_always_does(server):
     app = App()
     for refused in (lambda: urllib_send("GET", f"{server}/quiz/api/me", client.headers_for("t.t.t"), b'{"title": "x"}'),
                     lambda: urllib_send("POST", f"{server}/quiz/api/admin/sets", client.headers_for("t.t.t")),
+                    lambda: urllib_send("PATCH", f"{server}/quiz/api/admin/sets/1", client.headers_for("t.t.t")),
                     lambda: client.send(app.api, "GET", "/admin/sets/1", {"title": "x"}),
-                    lambda: client.send(app.api, "POST", "/admin/sets/1/publish")):
-        with pytest.raises(ApiError, match="a GET carries no body and a POST always carries one"):
+                    lambda: client.send(app.api, "POST", "/admin/sets/1/publish"),
+                    lambda: client.send(app.api, "PATCH", "/admin/sets/1")):
+        with pytest.raises(ApiError, match="a GET carries no body and a write always carries one"):
             refused()
     with pytest.raises(TypeError):
         client.call(app.api, "/admin/sets/1", {"title": "x"})  # the read helper takes no body at all
@@ -114,8 +118,9 @@ def test_a_read_never_carries_a_body_and_a_write_always_does(server):
 
 @pytest.mark.parametrize("method,path", [(method, path) for method in WRITES for path in WRITE_TARGETS
                                          if (method, path) not in ALLOWED_WRITES])
-def test_no_write_but_the_five_reaches_the_app_whatever_the_address(method, path):
-    """No edit (PUT), no delete, no clone, and no write at all to an address that is not one of the five."""
+def test_no_write_but_the_six_reaches_the_app_whatever_the_address(method, path):
+    """No whole-set edit (PUT), no delete, no clone, no PATCH of anything but a set, and no write at all
+    to an address that is not one of the six."""
     app = App()
     with pytest.raises(ApiError, match="is not something this server does"):
         client.send(app.api, method, path, {"revision": 1})
@@ -363,10 +368,20 @@ def test_urllib_sends_a_post_with_its_body_as_json_and_nothing_else_added(server
     assert sent["user-agent"] == USER_AGENT and sent["cf-access-token"] == "a.session.value" and "origin" not in sent
 
 
-@pytest.mark.parametrize("method", ["PUT", "PATCH", "DELETE", "get", "post", "HEAD", "OPTIONS", ""])
+def test_urllib_sends_a_patch_with_its_body_as_json_and_nothing_else_added(server):
+    body = '{"revision": 3, "settings": {"title": "ü"}}'.encode("utf-8")
+    reply = urllib_send("PATCH", f"{server}/quiz/api/admin/sets/1", client.headers_for("a.session.value", body), body)
+    assert reply == client.Response(200, b'{"ok": true}')
+    method, path, sent, received = Recorder.seen[0]
+    assert (method, path, received) == ("PATCH", "/quiz/api/admin/sets/1", body)
+    assert sent["content-type"] == "application/json" and sent["content-length"] == str(len(body))
+    assert sent["user-agent"] == USER_AGENT and sent["cf-access-token"] == "a.session.value" and "origin" not in sent
+
+
+@pytest.mark.parametrize("method", ["PUT", "DELETE", "get", "post", "patch", "HEAD", "OPTIONS", ""])
 @pytest.mark.parametrize("body", [None, b'{"revision": 1}'])
-def test_urllib_refuses_anything_but_a_get_or_a_post_before_it_opens_a_connection(server, method, body):
-    with pytest.raises(ApiError, match="only GET and POST"):
+def test_urllib_refuses_anything_but_a_get_a_post_or_a_patch_before_it_opens_a_connection(server, method, body):
+    with pytest.raises(ApiError, match="only GET, POST and PATCH"):
         urllib_send(method, f"{server}/quiz/api/admin/sets/1", client.headers_for("t.t.t", body), body)
     assert Recorder.seen == []
 

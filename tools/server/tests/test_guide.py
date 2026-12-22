@@ -165,7 +165,7 @@ def test_the_instructions_say_to_read_the_guide_before_writing_and_to_validate_b
 
 def test_the_instructions_say_what_the_four_writing_tools_need_and_what_publishing_shows(app):
     for shown in (handshake(app), instructions(APP_URL)):
-        for said in ("Four tools change the app; use one only when the person asked for that change",
+        for said in ("Use a tool that changes the app only when the person asked for that change",
                      "move_quiz moves it to another topic and subtopic",
                      "Before move_quiz, call list_topics and reuse a slug it shows: a slug it does not show makes a "
                      "new topic or subtopic, which nothing can delete",

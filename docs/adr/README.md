@@ -1,7 +1,8 @@
 # Architecture Decision Records
 
-Numbered by adoption; 0014, 0017 and 0019 to 0021 are reserved for the decisions of the quiz MCP
-server's later steps. Each follows the traditional schema:
+Numbered by adoption; 0014, 0019 and 0021 are reserved for the decisions of the quiz
+MCP server's later steps. 0017 and 0020 were too, and are not used: 0025 records both
+decisions. Each follows the traditional schema:
 **Status · Context · Decision · Consequences** (some add *Alternatives rejected*
 or *Open questions*).
 
@@ -26,3 +27,5 @@ or *Open questions*).
 | 0022 | The plugin stays in quiz-app's own marketplace and serves Claude Code first | 2026-12-22 | Accepted |
 | 0023 | One validator: the backend's, with one copy in the plugin held to it by one test | 2026-12-22 | Accepted |
 | 0024 | A question has a version, and a save carries only what changed: two editors of different questions both save | 2026-12-22 | Accepted |
+| 0025 | The edit tools send the one save route in four shapes; a question edit is checked by its version, and a new question waits for the guide | 2026-12-22 | Accepted |
+| 0026 | The plugin is released with every batch of tools: its version rises in the change that adds them | 2026-12-22 | Accepted |

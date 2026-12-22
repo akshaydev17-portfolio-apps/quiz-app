@@ -25,6 +25,16 @@ import pytest
 from live_guard import TOPIC
 from support import FakeEdge, fake_session, synthetic
 from test_live import FIXTURE, live_run
+from test_tools import EDITS_A_SET, TOOLS
+
+#: The tools that edit a set in place, and what each takes after the set's id: a change to the set
+#: or to its list of questions takes the set's revision, a change to one question that question's version.
+EDITS = {"rename_quiz": ["title", "revision"], "set_time_limit": ["minutes", "revision"],
+         "add_question": ["question", "revision"], "delete_question": ["position", "revision"],
+         "replace_question": ["position", "version", "question"], "set_correct_options": ["position", "version", "correct"],
+         "add_options": ["position", "version", "options"], "delete_options": ["position", "version", "option_positions"],
+         "set_written_answer": ["position", "version", "model_answer"]}
+assert set(EDITS) == EDITS_A_SET
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -151,8 +161,7 @@ def stdio(edge, tmp_path):
 
 def test_the_tools_are_listed_with_their_marks_as_a_harness_reads_them(stdio):
     tools = {tool["name"]: tool for tool in stdio.request("tools/list", {})["result"]["tools"]}
-    assert set(tools) == {"quiz_authoring_guide", "whoami", "list_quizzes", "get_quiz", "get_question", "export_quiz",
-                          "validate_quiz", "upload_quiz", "set_status", "set_visibility", "list_topics", "move_quiz"}
+    assert set(tools) == TOOLS
     for name in ("quiz_authoring_guide", "whoami", "list_quizzes", "get_quiz", "get_question", "validate_quiz", "list_topics"):
         assert tools[name]["annotations"]["readOnlyHint"] is True, name
     for name in ("export_quiz", "upload_quiz"):  # each makes something new and alters nothing there is
@@ -164,6 +173,9 @@ def test_the_tools_are_listed_with_their_marks_as_a_harness_reads_them(stdio):
     assert move["annotations"] == {"readOnlyHint": False, "destructiveHint": True}
     assert move["inputSchema"]["required"] == ["set_id", "topic", "subtopic", "revision"]
     assert tools["list_topics"]["inputSchema"].get("required", []) == []
+    for name, takes in EDITS.items():  # each alters a set that exists too, and none of its arguments may be left out
+        assert tools[name]["annotations"] == {"readOnlyHint": False, "destructiveHint": True}, name
+        assert tools[name]["inputSchema"]["required"] == ["set_id", *takes], name
     stdio.close()
 
 
@@ -275,14 +287,26 @@ def test_the_live_run_touches_its_own_test_set_and_no_other(rehearsal, edge, cap
     assert asked == ["/quiz/api/admin/sets", f"/quiz/api/admin/sets/{mine}", f"/quiz/api/admin/sets/{mine}/topic",
                      f"/quiz/api/admin/sets/{mine}/visibility", "/quiz/api/admin/topics", "/quiz/api/me"]
     assert real != mine != real_draft
-    assert edge.bodies == [("POST", f"/admin/sets/{mine}/visibility", {"visibility": "private", "revision": 1}),
-                           ("POST", f"/admin/sets/{mine}/topic", {"topic": {"slug": "mcp-live-test", "name": TOPIC},
-                                                                  "subtopic": None, "revision": 2})]
-    assert everything(edge) == before  # no set reads differently: the two writes kept the test set as it was
-    assert edge.as_user("GET", f"/admin/sets/{mine}")["revision"] == 3
+    first = json.loads(FIXTURE.read_text())["questions"][0]
+    assert edge.bodies == [
+        ("PATCH", f"/admin/sets/{mine}", {"revision": 1, "settings": {"time_limit_minutes": 5}}),
+        ("PATCH", f"/admin/sets/{mine}", {"questions": [{"position": 1, "version": 1, "question": {
+            "type": "choice", "prompt": first["prompt"], "explanation": first["explanation"], "points": 1.0,
+            "options": first["options"]}}]}),
+        ("POST", f"/admin/sets/{mine}/visibility", {"visibility": "private", "revision": 3}),
+        ("POST", f"/admin/sets/{mine}/topic", {"topic": {"slug": "mcp-live-test", "name": TOPIC}, "subtopic": None,
+                                               "revision": 4})]
+    # No set reads differently: the four writes kept the test set as it was, but for its revision and one version.
+    assert [{**held, "question_versions": None} for held in everything(edge)] == \
+        [{**held, "question_versions": None} for held in before]
+    now = edge.as_user("GET", f"/admin/sets/{mine}")
+    assert (now["revision"], now["question_versions"]) == (5, [3, 1, 1, 1])
+    assert [held["question_versions"] for held in everything(edge) if held["id"] != mine] == \
+        [held["question_versions"] for held in before if held["id"] != mine]
     assert edge.as_user("GET", "/admin/topics") == topics_before  # and no topic or subtopic was made
     said = capfd.readouterr().out  # capfd: the stdio client hands the server a real stderr
-    assert said.count("PASS |") == 13 and "nothing else changed: the 3 sets that were there are as they were" in said
+    assert said.count("PASS |") == 14 and "nothing else changed: the 3 sets that were there are as they were" in said
+    assert "set_time_limit and set_correct_options: the test set kept its time limit and its answer key" in said
     assert "list_topics: 2 topics and 1 subtopics, holding the 3 sets between them" in said
     assert "move_quiz: the test set moved to where it already is" in said
     assert "upload_quiz: not called, the app already has 1 test set(s)" in said
@@ -299,7 +323,8 @@ def test_the_live_run_uploads_its_own_test_set_when_there_is_none_and_only_then(
     made = edge.as_user("GET", f"/admin/sets/{mine}")
     assert (made["topic"], made["status"], made["visibility"], made["question_count"]) == (TOPIC, "draft", "private", 4)
     assert [(method, path) for method, path, _ in edge.bodies] == [
-        ("POST", "/admin/sets"), ("POST", f"/admin/sets/{mine}/visibility"), ("POST", f"/admin/sets/{mine}/topic")]
+        ("POST", "/admin/sets"), ("PATCH", f"/admin/sets/{mine}"), ("PATCH", f"/admin/sets/{mine}"),
+        ("POST", f"/admin/sets/{mine}/visibility"), ("POST", f"/admin/sets/{mine}/topic")]
     assert edge.bodies[0][2]["topic"]["name"] == TOPIC and edge.bodies[0][2]["visibility"] == "private"
     assert [held for held in everything(edge) if held["id"] != mine] == before  # the other set is untouched
     said = capfd.readouterr().out

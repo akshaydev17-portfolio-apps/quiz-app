@@ -399,7 +399,7 @@ class RevisionInterplayTest(SaveCase):
         sid = await self.made()
         repo.rival = parse_change({"questions": [{"position": 3, "version": 1, "question": choice("Landed mid-read")}]})
 
-        info, questions, versions, _ = await service.detail(ADMIN_USER, sid)
+        info, questions, versions, _, _ = await service.detail(ADMIN_USER, sid)
 
         self.assertEqual((info.revision, questions[2].prompt, versions), (1, "Landed mid-read", [1, 1, 2] + [1] * 7))
         with self.assertRaises(StaleRevision):  # a whole-quiz write from this read is refused

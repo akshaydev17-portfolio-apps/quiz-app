@@ -1,7 +1,7 @@
 {
   "name": "quiz-tools",
-  "version": "0.4.0",
-  "description": "Skills for the quiz app: author a quiz-set JSON (quiz-create) and upload it (quiz-upload).",
+  "version": "0.6.0",
+  "description": "Tools and skills for the quiz app: an MCP server (quiz) that reads, uploads and edits quiz sets as a signed-in admin, and two skills that author a quiz-set JSON (quiz-create) and upload it (quiz-upload).",
   "author": {
     "name": "Akshay Prabhakant"
   },

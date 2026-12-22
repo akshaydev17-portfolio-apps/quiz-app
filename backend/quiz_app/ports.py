@@ -93,8 +93,14 @@ class QuizAuthoring(ABC):
         """Every set in any status, with its attempt count."""
 
     @abstractmethod
-    async def attempt_count(self, set_id: int) -> int:
-        """How many attempts have been started on the set, open or finished."""
+    async def attempt_counts(self, set_id: int, now_ms: int) -> tuple[int, int]:
+        """How many attempts have been started on the set, open or finished, and how many
+        of those are open at ``now_ms``.
+
+        Open is in progress and not past its deadline. An untimed attempt has no deadline,
+        so it is open until it is submitted. A paused one is open however long ago its
+        deadline was, because its clock is frozen. One that is past its deadline is not
+        open, even while its row still says in progress: the next read of it expires it."""
 
     @abstractmethod
     async def get(self, set_id: int) -> QuizSetInfo | None:

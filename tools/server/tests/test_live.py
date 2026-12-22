@@ -7,9 +7,9 @@ The first test only reads. The second also writes, and only inside one envelope:
 ``live_guard`` refuses, before a call is made, any set that is not a private draft under
 the topic "MCP live test", any file outside the run's temporary folder, any upload that
 is not itself a private set under that topic, any change of visibility to anything but
-private, any move to anywhere but the test topic itself with no subtopic, and every
-publish or archive. So whatever the run touches is a private draft under the test topic
-before and after. It prints counts, never a quiz's name or a
+private, any move to anywhere but the test topic itself with no subtopic, every edit in
+place but the two below, and every publish or archive. So whatever the run touches is a
+private draft under the test topic before and after. It prints counts, never a quiz's name or a
 question. It needs a saved sign-in and will not start one: run ``cloudflared access login
 <app>/signin`` first.
 
@@ -26,7 +26,14 @@ What the second test writes to the live app:
   revision is one higher again. It then sends the older revision once more and requires
   the refusal. It does this only after ``list_topics`` and ``get_quiz`` have shown that
   the set is there; otherwise it says so and moves nothing. A move to anywhere else is
-  tested offline only, because it would leave a topic or subtopic the app cannot remove.
+  tested offline only, because it would leave a topic or subtopic the app cannot remove;
+- it sets that draft's time limit, with ``set_time_limit``, to the limit it already has,
+  and the correct options of its first choice question, with ``set_correct_options``, to
+  the ones that are already correct: the set reads the same afterwards, its revision is
+  two higher and that question has a new version. It then sends that question's older
+  version once more and requires the refusal. These are the two kinds of save an edit in
+  place makes (one checked by the set's revision, one by a question's version); the other
+  seven edit tools send the same request and are tested offline only.
 
 It never publishes or archives: ``set_status`` is tested offline only. Nothing here
 deletes the test set (the server cannot delete); delete it on the admin page whenever
@@ -167,6 +174,29 @@ async def live_run(folder: Path, with_a_set: bool, env: dict[str, str] | None = 
         assert (await ok("validate_quiz", path=str(copy)))["valid"] is True
         verdict = "is a file the app would accept" if sends_slugs else "needs only its slugs, which this older app does not send"
         report(f"validate_quiz: the export {verdict}; the fixture file is valid")
+
+        # The two edits in place the guard lets through, each to what the set already holds: a save checked
+        # by the set's revision, and a save of one question checked by that question's version.
+        held = await ok("get_quiz", set_id=set_id)
+        timed = await ok("set_time_limit", set_id=set_id, minutes=held["time_limit_minutes"], revision=held["revision"])
+        assert timed["time_limit_minutes"] == timed["time_limit_minutes_was"] == held["time_limit_minutes"]
+        assert timed["revision"] == held["revision"] + 1 and (timed["status"], timed["visibility"]) == ("draft", "private")
+        choice = next((row["position"] for row in held["outline"] if row["kind"] == "choice"), None)
+        if choice is None:
+            report("set_time_limit: the test set kept its time limit at a new revision; set_correct_options: not "
+                   "called, the test set has no choice question")
+        else:
+            got = await ok("get_question", set_id=set_id, position=choice)
+            correct = [n for n, option in enumerate(got["question"]["options"], start=1) if option["correct"]]
+            keyed = await ok("set_correct_options", set_id=set_id, position=choice, version=got["version"], correct=correct)
+            assert keyed["question"] == keyed["question_was"] and keyed["correct_count_spread"] == keyed["correct_count_spread_was"]
+            assert keyed["version"] == keyed["revision"] == timed["revision"] + 1 and keyed["version_was"] == got["version"]
+            again = await refused("set_correct_options", set_id=set_id, position=choice, version=got["version"], correct=correct)
+            assert f"has changed since version {got['version']} of it was read" in again and "nothing was changed" in again
+            same = await ok("get_question", set_id=set_id, position=choice)
+            assert same["question"] == got["question"] and same["version"] == keyed["version"]
+            report("set_time_limit and set_correct_options: the test set kept its time limit and its answer key, at a "
+                   "new revision and a new version of that question, and the older version was refused")
 
         # The one change the guard lets through: private, which the set already is. Its revision goes up.
         read = (await ok("get_quiz", set_id=set_id))["revision"]

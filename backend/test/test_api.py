@@ -248,6 +248,58 @@ class RevisionTest(ApiCase):
             set(detail),
         )
 
+    async def counts(self, sid: int) -> tuple[int, int]:
+        detail = await self.detail(sid)
+        return detail["attempt_count"], detail["open_attempt_count"]
+
+    async def test_a_set_nobody_has_started_has_no_open_attempt(self):
+        self.assertEqual(await self.counts(await self.publish()), (0, 0))
+
+    async def test_an_attempt_in_progress_is_open_until_it_is_submitted(self):
+        sid, other = await self.publish(), await self.publish()
+        mine = await self.start(sid)
+        await self.start(sid, BOB)
+        self.assertEqual(await self.counts(sid), (2, 2))
+        self.assertEqual(await self.counts(other), (0, 0))
+
+        await self.ok("POST", f"/attempts/{mine['attempt']['id']}/submit")
+
+        self.assertEqual(await self.counts(sid), (2, 1))
+
+    async def test_an_attempt_is_not_open_from_its_deadline_on_whether_or_not_it_has_been_closed(self):
+        sid = await self.publish()
+        await self.start(sid)
+        self.clock.advance(LIMIT_MS - 1)
+        self.assertEqual(await self.counts(sid), (1, 1))
+        self.clock.advance(1)
+        self.assertEqual(await self.counts(sid), (1, 0))
+        [row] = (await self.db.prepare("SELECT status FROM attempts").all()).results
+        self.assertEqual(row["status"], "in_progress")  # counting it closed nothing
+
+        await self.ok("GET", "/attempts")  # the solver's own read expires it
+
+        self.assertEqual(await self.counts(sid), (1, 0))
+
+    async def test_an_untimed_attempt_stays_open_however_long_it_runs(self):
+        sid = await self.publish(time_limit_minutes=None)
+        mine = await self.start(sid)
+        self.clock.advance(1000 * LIMIT_MS)
+        self.assertEqual(await self.counts(sid), (1, 1))
+        await self.ok("POST", f"/attempts/{mine['attempt']['id']}/submit")
+        self.assertEqual(await self.counts(sid), (1, 0))
+
+    async def test_a_paused_attempt_stays_open_past_its_deadline_and_runs_out_once_resumed(self):
+        sid = await self.publish()
+        path = f"/attempts/{(await self.start(sid))['attempt']['id']}"
+        self.clock.advance(LIMIT_MS // 3)
+        await self.ok("POST", f"{path}/pause")
+        self.clock.advance(10 * LIMIT_MS)
+        self.assertEqual(await self.counts(sid), (1, 1))
+        await self.ok("POST", f"{path}/resume")
+        self.assertEqual(await self.counts(sid), (1, 1))
+        self.clock.advance(LIMIT_MS)
+        self.assertEqual(await self.counts(sid), (1, 0))
+
     async def test_a_whole_topic_set_has_no_subtopic_and_no_subtopic_slug(self):
         made = await self.made(subtopic=None)
         detail = await self.detail(made["id"])

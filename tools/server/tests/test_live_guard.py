@@ -36,10 +36,13 @@ def arguments_for(tool: str, set_id: object, folder: Path) -> dict:
     return {"get_quiz": {"set_id": set_id}, "get_question": {"set_id": set_id, "position": 1},
             "export_quiz": {"set_id": set_id, "path": str(folder / "out.json")},
             "set_visibility": {"set_id": set_id, "visibility": "private", "revision": 1},
-            "move_quiz": {"set_id": set_id, "topic": dict(HOME), "subtopic": None, "revision": 1}}[tool]
+            "move_quiz": {"set_id": set_id, "topic": dict(HOME), "subtopic": None, "revision": 1},
+            "set_time_limit": {"set_id": set_id, "minutes": 5, "revision": 1},
+            "set_correct_options": {"set_id": set_id, "position": 1, "version": 1, "correct": [1]}}[tool]
 
 
-NAMES_A_SET = ["get_quiz", "get_question", "export_quiz", "set_visibility", "move_quiz"]
+NAMES_A_SET = ["get_quiz", "get_question", "export_quiz", "set_visibility", "move_quiz", "set_time_limit",
+               "set_correct_options"]
 
 
 def test_only_private_drafts_under_the_test_topic_are_own_sets():
@@ -49,8 +52,10 @@ def test_only_private_drafts_under_the_test_topic_are_own_sets():
 
 def test_the_guard_knows_every_tool_the_server_has():
     """A tool added to the server and not to the guard is refused by it, not let through."""
-    from live_guard import FILE_ONLY, KEEPS_PRIVATE, NEVER, NO_SET_NAMED, SET_NAMED, STAYS_PUT, UPLOADS
-    groups = [set(NO_SET_NAMED), set(SET_NAMED), set(FILE_ONLY), set(UPLOADS), set(KEEPS_PRIVATE), set(STAYS_PUT), NEVER]
+    from live_guard import (EDITS_OWN, FILE_ONLY, KEEPS_PRIVATE, NEVER, NO_SET_NAMED, OFFLINE_ONLY, SET_NAMED, STAYS_PUT,
+                            UPLOADS)
+    groups = [set(NO_SET_NAMED), set(SET_NAMED), set(FILE_ONLY), set(UPLOADS), set(KEEPS_PRIVATE), set(STAYS_PUT), NEVER,
+              set(EDITS_OWN), OFFLINE_ONLY]
     assert set().union(*groups) == TOOLS and sum(len(group) for group in groups) == len(TOOLS)  # each in one group
 
 
@@ -70,7 +75,9 @@ def test_a_test_set_passes(tool, folder):
 def test_a_tool_that_names_a_set_must_name_one(folder):
     for tool, arguments in (("get_quiz", {}), ("get_question", {"position": 1}), ("export_quiz", {"path": str(folder / "o.json")}),
                             ("set_visibility", {"visibility": "private", "revision": 1}),
-                            ("move_quiz", {"topic": dict(HOME), "subtopic": None, "revision": 1})):
+                            ("move_quiz", {"topic": dict(HOME), "subtopic": None, "revision": 1}),
+                            ("set_time_limit", {"minutes": 5, "revision": 1}),
+                            ("set_correct_options", {"position": 1, "version": 1, "correct": [1]})):
         with pytest.raises(NotATestSet):
             guarded(tool, arguments, ALLOWED, folder)
 
@@ -92,11 +99,27 @@ def test_the_reads_that_name_no_set_pass_with_their_own_arguments_only(folder):
             guarded(tool, arguments, ALLOWED, folder)
 
 
-@pytest.mark.parametrize("tool", ["rename_quiz", "delete_quiz", "set_time_limit", "delete_question", "replace_question",
-                                  "add_question", "move_topic", "rename_topic", "some_future_tool", ""])
+@pytest.mark.parametrize("tool", ["delete_quiz", "move_topic", "rename_topic", "some_future_tool", ""])
 def test_a_tool_the_guard_does_not_know_is_refused_whatever_it_is_given(tool, folder):
     for arguments in ({}, {"set_id": 7}, {"set_id": 7, "path": str(folder / "a.json")}):
         with pytest.raises(NotATestSet, match="does not know the tool"):
+            guarded(tool, arguments, ALLOWED, folder)
+
+
+@pytest.mark.parametrize("tool", ["rename_quiz", "add_question", "delete_question", "replace_question", "add_options",
+                                  "delete_options", "set_written_answer"])
+def test_an_edit_the_live_run_has_no_call_for_is_refused_even_on_its_own_set(tool, folder):
+    for arguments in ({}, {"set_id": 7}, {"set_id": 7, "revision": 1}, {"set_id": 7, "position": 1, "version": 1}):
+        with pytest.raises(NotATestSet, match=f"does not call {tool}, which is tested offline only"):
+            guarded(tool, arguments, ALLOWED, folder)
+
+
+def test_the_two_edits_the_live_run_makes_take_their_own_arguments_only(folder):
+    assert guarded("set_time_limit", {"set_id": 7, "minutes": None, "revision": 2}, ALLOWED, folder)
+    assert guarded("set_correct_options", {"set_id": 9, "position": 2, "version": 4, "correct": [1, 3]}, ALLOWED, folder)
+    for tool, arguments in (("set_time_limit", {"set_id": 7, "minutes": 5, "revision": 1, "title": "x"}),
+                            ("set_correct_options", {"set_id": 7, "position": 1, "version": 1, "correct": [1], "question": {}})):
+        with pytest.raises(NotATestSet, match="refused"):
             guarded(tool, arguments, ALLOWED, folder)
 
 
