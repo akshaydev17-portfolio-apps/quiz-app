@@ -7,8 +7,9 @@
 ![version](https://img.shields.io/github/package-json/v/akshaydev17-portfolio-apps/quiz-app?filename=tools%2Fpackage.json&label=version&color=3a4bd8)
 ![license](https://img.shields.io/badge/license-MIT-0f1220)
 
-Two skills that author quiz sets for `/quiz` and ship them hands-off — write and
-self-check the set, then upload and publish it without touching a form.
+An [MCP server](#the-mcp-server) that reads, uploads and edits the quiz sets of `/quiz`,
+and two skills that author quiz sets and ship them hands-off — write and self-check the
+set, then upload and publish it without touching a form.
 
 Part of the [`quiz-app`](../README.md) repository — the app these quizzes are
 published to.
