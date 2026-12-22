@@ -163,6 +163,26 @@ def test_the_instructions_say_to_read_the_guide_before_writing_and_to_validate_b
         assert instructions(APP_URL).index(must) + len(must) < EARLIER_INSTRUCTIONS_LIMIT, must
 
 
+def test_the_instructions_say_what_the_three_writing_tools_need_and_what_publishing_shows(app):
+    for shown in (handshake(app), instructions(APP_URL)):
+        for said in ("Three tools change the app; use one only when the person asked for that change",
+                     "upload_quiz adds a quiz file as a new draft and is refused until quiz_authoring_guide has been "
+                     "called in this session",
+                     "each takes the revision get_quiz showed and changes nothing if the set has changed since",
+                     "A set that is published and public is shown to visitors who are not signed in, with its answer "
+                     "key when reveal_answers is on",
+                     "tell the person before publishing a public set or making a published one public"):
+            assert said in shown, said
+            assert shown.index(said) + len(said) < EARLIER_INSTRUCTIONS_LIMIT, said  # shown whatever the harness's limit
+        assert "Read-only" not in shown and "nothing here can change the app" not in shown
+
+
+def test_the_guides_last_step_names_the_tool_that_uploads(guide):
+    steps = " ".join(part(guide, "## Steps").split())
+    assert "If the person then asks for the upload, `upload_quiz` takes the file's path and adds it to the app as a draft." in steps
+    assert "Do **not** upload as part of writing" in " ".join(guide.split())
+
+
 def test_the_instructions_carry_the_rules_that_matter_most_and_keep_the_prose_ones_to_prose(app):
     shown = handshake(app)
     prose, both = shown[shown.index("For prose material only"):].split("For prose and code alike:")

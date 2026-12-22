@@ -1,14 +1,22 @@
-"""The MCP server: the quiz app's sets, read as their admin, as tools.
+"""The MCP server: the quiz app's sets, read and changed as their admin, as tools.
 
-This is the read-only first step (docs/adr/0012): who is signed in, the list of sets,
-one set as an outline, one question, a set exported to a file, a quiz file checked by
-the app's own validator, and the guide to writing a quiz (``guide``). No tool changes
-the app, and ``client`` cannot send it anything but a ``GET``.
+The reads (docs/adr/0012): who is signed in, the list of sets, one set as an outline, one
+question, a set exported to a file, a quiz file checked by the app's own validator, and
+the guide to writing a quiz (``guide``). The first writes: ``upload_quiz`` adds a quiz
+file as a new draft, ``set_status`` publishes or archives a set, and ``set_visibility``
+makes one public or private. ``client`` can send the app those four ``POST``s and
+nothing else that changes it.
 
-A whole set is never a tool result: a median set is about 15,000 tokens. ``get_quiz``
-returns its settings and an outline, ``get_question`` one question, and ``export_quiz``
-writes the set to a file and returns its path and counts. ``validate_quiz`` likewise
-takes a file's path, and returns the validator's verdict, never the file's content.
+A whole set is never a tool argument or a tool result: a median set is about 15,000
+tokens. ``get_quiz`` returns its settings and an outline, ``get_question`` one question,
+and ``export_quiz`` writes the set to a file and returns its path and counts.
+``validate_quiz`` and ``upload_quiz`` likewise take a file's path, and return a verdict
+or what the app made of it, never the file's content.
+
+Two rules hold the writes. A tool that puts quiz content into the app is refused until
+the guide has been called in this session (``guide.GuideGate``). A tool that changes a
+set takes the revision the caller read and changes nothing when the set has moved on
+(docs/adr/0015).
 """
 
 from __future__ import annotations
@@ -27,7 +35,7 @@ from pydantic import Field
 
 from . import client, quiz
 from .client import Api, ApiError
-from .guide import DIRECTIVE, ESSENTIALS, GUIDE
+from .guide import DIRECTIVE, ESSENTIALS, GUIDE, GuideGate, GuideNotRead
 from .session import Session, SignInError, first_login
 
 APP_URL = "https://akshayprabhakant.com/quiz"
@@ -41,9 +49,18 @@ def sign_in_url(app_url: str) -> str:
 
 
 READS = ToolAnnotations(readOnlyHint=True)
-ADDS = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
+ADDS = ToolAnnotations(readOnlyHint=False, destructiveHint=False)     # makes something new, alters nothing there is
+CHANGES = ToolAnnotations(readOnlyHint=False, destructiveHint=True)   # alters a set that exists
 
 SetId = Annotated[int, Field(ge=1, description="The quiz set's id, a whole number, as list_quizzes shows it.")]
+# strict: a revision is what a write is checked against, so "1" or true is refused, not read as 1
+Revision = Annotated[int, Field(ge=1, strict=True, description=(
+    "The set's revision as get_quiz last showed it, or as the last change to the set returned it: a whole number "
+    "that goes up each time the set changes. If the set is no longer at it, nothing is changed."))]
+
+#: What to do when a set is no longer at the revision a change was sent with.
+READ_AGAIN = ("Someone, or another tool, changed it in between. Call get_quiz to see the set as it is now, check "
+              "that the change is still wanted, and send the revision get_quiz shows.")
 
 
 #: Claude Code shows the model this many characters of a server's instructions and cuts the rest.
@@ -57,12 +74,19 @@ def instructions(app_url: str) -> str:
     the guide before writing, validate before upload, how the first sign-in goes), then the
     rules that matter most, so a harness that cuts the text short cuts the list and not those."""
     return (
-        "Reads the quiz sets of the quiz app (The Quiz Room) as the signed-in admin, and holds the house rules "
-        "for writing a quiz. Read-only so far: nothing here can change the app. list_quizzes shows what exists; "
-        "get_quiz gives one set's settings and an outline of its questions; get_question gives one question in "
-        "full; export_quiz writes a whole set to a file rather than returning it; validate_quiz checks a quiz "
-        "JSON file with the app's own rules. Questions are numbered from 1 in authored order.\n\n"
-        f"{DIRECTIVE}\n\n{first_login(sign_in_url(app_url))}\n\n{ESSENTIALS}"
+        "Reads and changes the quiz sets of the quiz app (The Quiz Room) as the signed-in admin, and holds the "
+        "house rules for writing a quiz. list_quizzes shows what exists; get_quiz gives one set's settings, its "
+        "revision and an outline of its questions; get_question gives one question in full; export_quiz writes a "
+        "whole set to a file rather than returning it; validate_quiz checks a quiz JSON file with the app's own "
+        "rules. Questions are numbered from 1 in authored order.\n\n"
+        f"{DIRECTIVE}\n\n{first_login(sign_in_url(app_url))}\n\n"
+        "Three tools change the app; use one only when the person asked for that change. upload_quiz adds a quiz "
+        "file as a new draft and is refused until quiz_authoring_guide has been called in this session. set_status "
+        "publishes or archives a set and set_visibility makes it public or private: each takes the revision "
+        "get_quiz showed and changes nothing if the set has changed since. A set that is published and public is "
+        "shown to visitors who are not signed in, with its answer key when reveal_answers is on: tell the person "
+        "before publishing a public set or making a published one public.\n\n"
+        f"{ESSENTIALS}"
     )
 
 
@@ -70,37 +94,63 @@ def explained(failure: ApiError) -> str:
     """``failure`` with what the person can do about it, for the refusals the app gives an admin tool."""
     if failure.status == 403 and failure.message == "admin only":
         return ("the quiz app answered 'admin only': the signed-in account is not one of its admins, and these "
-                "tools read what only an admin may. whoami shows which account is signed in.")
+                "tools read and change what only an admin may. whoami shows which account is signed in.")
     if failure.status == 404:
         return f"{failure.message} (list_quizzes shows the sets there are)"
+    if failure.status == 409 and failure.code == client.STALE:
+        return f"{failure.message}. {READ_AGAIN}"
+    if failure.status == 422:
+        return f"the quiz app refused this as invalid, so nothing was written: {failure.message}"
     return str(failure)
 
 
 def build_server(api: Api) -> FastMCP:
     """The server over ``api``; tests pass an ``Api`` whose ``send`` is a stand-in for the app."""
     mcp = FastMCP("quiz", instructions=instructions(api.app_url), version=importlib.metadata.version("quiz-tools-mcp"))
+    gate = GuideGate()  # one per server: a stdio server is one process for one harness session
 
     def tool(annotations: ToolAnnotations) -> Callable:
-        """Registers a tool whose expected failures reach the model as a message it can act on."""
+        """Registers a tool whose expected failures reach the model as a message it can act on. A tool
+        named in ``guide.GUIDE_FIRST`` is refused, before it does anything, until the guide has been called."""
         def register(fn: Callable) -> Callable:
             @functools.wraps(fn)
             def reporting(*args, **kwargs):
                 try:
+                    gate.require(fn.__name__)
                     return fn(*args, **kwargs)
                 except ApiError as failure:
                     raise ToolError(api.session.redacted(explained(failure)), log_level=logging.WARNING) from None
-                except (SignInError, quiz.Problem) as failure:
+                except (SignInError, quiz.Problem, GuideNotRead) as failure:
                     raise ToolError(api.session.redacted(str(failure)), log_level=logging.WARNING) from None
             mcp.tool(annotations=annotations)(reporting)
             return fn
         return register
+
+    def at_revision(set_id: int, revision: int) -> dict:
+        """The set as the app holds it, when it is still at ``revision``; otherwise a ``Problem`` and
+        nothing sent. The app makes the same check again in the write itself, which is what decides."""
+        detail = client.read_set(api, set_id)
+        held = detail.get("revision")
+        if not isinstance(held, int) or isinstance(held, bool):
+            raise quiz.Problem(f"the quiz app did not say which revision set {set_id} is at, so it cannot be told "
+                               "whether the set has changed since it was read: nothing was changed. The app is "
+                               "older than these tools.")
+        if revision > held:
+            raise quiz.Problem(f"set {set_id} is at revision {held}, not {revision}: nothing was changed. "
+                               "Send the revision get_quiz shows.")
+        if revision < held:
+            raise quiz.Problem(f"this set has changed since revision {revision} of it was read (it is now at "
+                               f"revision {held}), so nothing was changed. {READ_AGAIN}")
+        return detail
 
     @tool(READS)
     def quiz_authoring_guide() -> str:
         """The house rules for writing a quiz set for this app: the steps, the audience, all thirteen craft
         rules each with its check, the critic pass by a fresh reviewer, the rules for quizzing code, the
         justification sidecar and the shape of a quiz file. Call it before writing or rewriting any quiz or
-        any question, and follow it. Sends nothing to the app and needs no sign-in."""
+        any question, and follow it; upload_quiz is refused until it has been called in this session. Sends
+        nothing to the app and needs no sign-in."""
+        gate.handed_out()
         return GUIDE
 
     @tool(READS)
@@ -195,6 +245,81 @@ def build_server(api: Api) -> FastMCP:
         choice questions have 1 correct option, how many 2, and so on. An invalid file gives
         {valid: false, errors}, every problem at once."""
         return {"path": str(quiz.local_path(path)), **quiz.report(quiz.read_json(path))}
+
+    @tool(ADDS)
+    def upload_quiz(
+        path: Annotated[str, Field(description="The quiz JSON file to upload: its full path on this computer.")],
+    ) -> dict:
+        """Uploads a quiz JSON file on this computer to the app as a new quiz set, and returns what the app
+        made of it, never the file's text: its id, name, topic and subtopic (a slug the app already has keeps
+        the name the app has for it), status, visibility, reveal_answers, revision, question_count, how many
+        questions are written and how many options there are, the house-style warnings validate_quiz gives,
+        and edit_url, the set's page in the admin editor. The file is checked with the app's own validator
+        first: an invalid one is refused, with every error, before anything is sent. The new set is always a
+        draft, which only admins see; set_status publishes it. Its visibility is the file's `visibility`, and
+        'public' when the file names none: a public set, once published, is shown to visitors who are not
+        signed in, with its answer key when reveal_answers is on, which it is unless the file says false. A
+        topic or subtopic slug the app does not have yet is created, and the app has no way to remove one.
+        Every call makes a new set: the same file uploaded twice is two sets. Refused until
+        quiz_authoring_guide has been called in this session. Admins only."""
+        payload, checked = quiz.for_upload(path)  # a file the validator refuses ends here, with nothing sent
+        made = client.import_set(api, payload)
+        set_id = made.get("id")
+        if not isinstance(set_id, int) or isinstance(set_id, bool):
+            raise ApiError(0, f"the quiz app accepted the upload without saying which set it made. {client.UNSURE}")
+        try:
+            detail = client.read_set(api, set_id)
+        except (ApiError, SignInError) as failure:
+            said = api.session.redacted(explained(failure) if isinstance(failure, ApiError) else str(failure))
+            result = {"id": set_id, "name": made.get("name"), "question_count": checked["questions"],
+                      **quiz.optional(made, ("revision",)),
+                      "read_back": f"the set was uploaded, but reading it back failed ({said}); get_quiz shows it"}
+        else:
+            result = {**quiz.after_a_write(detail), **quiz.optional(detail, ("revision",))}
+        return {**result, "written": checked["written"], "options": checked["options"],
+                "warnings": checked["warnings"], "edit_url": f"{api.app_url}/admin/edit?id={set_id}"}
+
+    @tool(CHANGES)
+    def set_status(
+        set_id: SetId,
+        status: Annotated[Literal["published", "archived"], Field(description=(
+            "'published' or 'archived'. A set cannot be made a draft again."))],
+        revision: Revision,
+    ) -> dict:
+        """Publishes or archives a quiz set. 'published': signed-in solvers can take it (when its visibility is
+        private, admins only), and when its visibility is public, visitors who are not signed in can view it
+        too, with its answer key (the correct options, the explanations and the model answers) when
+        reveal_answers is on. 'archived': hidden from everyone but admins; attempts already started on it
+        carry on and results stay, and publishing it again brings it back. There is no way back to 'draft'.
+        Needs the revision get_quiz showed: if the set has changed since, nothing is changed and the answer
+        says to read it again. Returns the set's id, name, topic, subtopic, status, status_was, visibility,
+        reveal_answers, question_count, its new revision, and signed_out_visitors_see: what someone who is not
+        signed in can now see of it. Admins only."""
+        detail = at_revision(set_id, revision)
+        answered = client.set_status(api, set_id, status, revision)
+        return {**quiz.after_a_write(detail, status=answered.get("status", status)),
+                "status_was": detail.get("status"), **quiz.optional(answered, ("revision",))}
+
+    @tool(CHANGES)
+    def set_visibility(
+        set_id: SetId,
+        visibility: Annotated[Literal["public", "private"], Field(description="'public' or 'private'.")],
+        revision: Revision,
+    ) -> dict:
+        """Makes a quiz set public or private. Making a published set public publishes its answer key: visitors
+        who are not signed in can then view every question with the correct options, the explanations and the
+        model answers, whenever the set's reveal_answers is on (get_quiz shows it); with it off they see the
+        questions and options only. 'private': only admins can see or start the set; an attempt a solver
+        already has open on it carries on, and finished results stay. Works at any status: a draft or an
+        archived set keeps its visibility for when it is published. Needs the revision get_quiz showed: if the
+        set has changed since, nothing is changed and the answer says to read it again. Returns the set's id,
+        name, topic, subtopic, status, visibility, visibility_was, reveal_answers, question_count, its new
+        revision, and signed_out_visitors_see: what someone who is not signed in can now see of it. Admins
+        only."""
+        detail = at_revision(set_id, revision)
+        answered = client.set_visibility(api, set_id, visibility, revision)
+        return {**quiz.after_a_write(detail, visibility=answered.get("visibility", visibility)),
+                "visibility_was": detail.get("visibility"), **quiz.optional(answered, ("revision",))}
 
     return mcp
 

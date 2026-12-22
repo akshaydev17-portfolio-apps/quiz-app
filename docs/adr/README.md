@@ -18,7 +18,7 @@ or *Open questions*).
 | 0009 | The signed-out View is a fixed Access Bypass list; the Worker still owns refusal | 2026-11-12 | Accepted |
 | 0010 | Subjective answers are marked by an AI evaluator, out of 4 and never below 0 | 2026-11-13 | Accepted |
 | 0011 | Evaluator keys are entered on the admin page and sealed; money shown is real or the app's own tracking | 2026-11-14 | Accepted |
-| 0012 | Admin authoring moves from two skills to an MCP server in the plugin; both skills retire and the server serves the writing craft | 2026-12-22 | Accepted |
+| 0012 | Admin authoring moves from two skills to an MCP server in the plugin; both skills retire and the server serves the writing craft | 2026-12-22 | Accepted (amended 2026-12-22: the first writes, the guide gate and the write allowlist) |
 | 0013 | The MCP server signs in through `cloudflared`, with a person at the browser | 2026-12-22 | Accepted |
 | 0015 | A set edit commits whole or not at all, and a write that read an older revision is refused | 2026-12-22 | Accepted (amended 2026-12-22: the revision guard) |
 | 0016 | A set that changes group takes the next number there; the sets it leaves are not renumbered | 2026-12-22 | Accepted |

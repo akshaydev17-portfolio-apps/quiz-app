@@ -1,6 +1,7 @@
-"""What goes on the wire: only ``GET``s, only to the three addresses in ``ROUTES``, each
-naming its client and carrying the session; and the real sender (urllib) against a real
-socket, which can make nothing but a ``GET``."""
+"""What goes on the wire: three reads and four writes, the addresses in ``ROUTES`` and no
+other, each naming its client and carrying the session; and the real sender (urllib)
+against a real socket, which makes a ``GET`` with no body or a ``POST`` with one and
+nothing else."""
 
 from __future__ import annotations
 
@@ -10,17 +11,25 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from quiz_tools_mcp import client
-from quiz_tools_mcp.client import METHODS, ROUTES, USER_AGENT, ApiError, urllib_send
-from support import ADMIN, ORIGIN, App, tour
+from quiz_tools_mcp.client import METHODS, ROUTES, UNSURE, USER_AGENT, ApiError, NoAnswer, urllib_send
+from support import ADMIN, ORIGIN, SOLVER, App, synthetic, tour
 
 WRITES = ("POST", "PUT", "PATCH", "DELETE")
+#: Every write this server can send, as (method, address with a set's id filled in).
+ALLOWED_WRITES = {("POST", "/admin/sets"), ("POST", "/admin/sets/1/publish"), ("POST", "/admin/sets/1/archive"),
+                  ("POST", "/admin/sets/1/visibility")}
+#: Addresses a write could be aimed at: the app's own admin routes, ones a later step will add, and near misses.
+WRITE_TARGETS = ("/me", "/admin/sets", "/admin/sets/1", "/admin/sets/1/publish", "/admin/sets/1/archive",
+                 "/admin/sets/1/visibility", "/admin/sets/1/clone", "/admin/sets/1/topic", "/admin/sets/1/questions/1",
+                 "/admin/topics", "/sets/1/attempts", "/admin/sets/1/publish/", "/admin/sets/abc/publish",
+                 "/admin/sets//publish", "/admin/sets/1/publish?x=1", "/admin/sets/1/visibility/../clone")
 
 
 @pytest.fixture(scope="module")
 def toured() -> App:
     app = App()
     results = tour(app)
-    assert sum(1 for r in results if not r.is_error) >= 9 and sum(1 for r in results if r.is_error) >= 9
+    assert sum(1 for r in results if not r.is_error) >= 13 and sum(1 for r in results if r.is_error) >= 17
     return app
 
 
@@ -32,19 +41,35 @@ def test_every_request_names_its_client_and_carries_the_session(toured):
         assert url.startswith(f"{ORIGIN}/quiz/api/")
 
 
-def test_a_whole_tour_of_the_tools_sends_nothing_but_gets_to_me_and_the_sets(toured):
-    assert {method for method, _, _ in toured.edge.requests} == {"GET"}
-    paths = {url[len(f"{ORIGIN}/quiz/api"):] for _, url, _ in toured.edge.requests}
-    assert paths == {"/me", "/admin/sets", "/admin/sets/1", "/admin/sets/999"}
-    for _, _, headers in toured.edge.requests:
-        assert set(headers) == {"user-agent", "accept", "cf-access-token"}  # no origin, no content-type: nothing is written
+def test_a_whole_tour_of_the_tools_reads_me_and_the_sets_and_sends_only_the_four_writes(toured):
+    sent = {(method, url[len(f"{ORIGIN}/quiz/api"):]) for method, url, _ in toured.edge.requests}
+    assert {(method, path) for method, path in sent if method == "GET"} == {
+        ("GET", "/me"), ("GET", "/admin/sets"), ("GET", "/admin/sets/1"), ("GET", "/admin/sets/3"), ("GET", "/admin/sets/999")}
+    assert {(method, path) for method, path in sent if method != "GET"} == {
+        ("POST", "/admin/sets"), ("POST", "/admin/sets/3/visibility"), ("POST", "/admin/sets/3/publish"),
+        ("POST", "/admin/sets/3/archive")}
+    for method, _, headers in toured.edge.requests:
+        named = {"user-agent", "accept", "cf-access-token"}  # no origin, and a content-type only with a body
+        assert set(headers) == (named if method == "GET" else named | {"content-type"})
+        assert method == "GET" or headers["content-type"] == "application/json"
 
 
-def test_the_tour_left_the_app_exactly_as_it_was(toured):
-    """Nothing the tools did changed a set: the two seeded sets, their statuses and their questions."""
+def test_each_write_of_the_tour_was_sent_once_with_the_revision_it_read(toured):
+    """Every refused call of the tour (the guide not read, a bad file, a revision behind, a missing set,
+    a status or visibility there is not) sent no write at all."""
+    assert toured.edge.bodies == [
+        ("POST", "/admin/sets", synthetic(title="Uploaded by the tour")),
+        ("POST", "/admin/sets/3/visibility", {"visibility": "public", "revision": 1}),
+        ("POST", "/admin/sets/3/publish", {"revision": 2}),
+        ("POST", "/admin/sets/3/archive", {"revision": 3}),
+    ]
+
+
+def test_the_tour_changed_the_set_it_made_and_no_other(toured):
+    """The two seeded sets are as they were; the uploaded one is where the tour's writes left it."""
     rows = toured.edge.as_user("GET", "/admin/sets")["sets"]
-    assert [(r["id"], r["status"], r["visibility"], r["question_count"]) for r in rows] == \
-        [(2, "published", "public", 3), (1, "draft", "private", 5)]
+    assert sorted((r["id"], r["status"], r["visibility"], r["question_count"], r["revision"]) for r in rows) == \
+        [(1, "draft", "private", 5, 1), (2, "published", "public", 3, 2), (3, "archived", "public", 5, 4)]
 
 
 def test_the_edge_refuses_pythons_own_user_agent_so_the_named_one_means_something(toured):
@@ -52,33 +77,44 @@ def test_the_edge_refuses_pythons_own_user_agent_so_the_named_one_means_somethin
     assert toured.edge.send("GET", f"{ORIGIN}/quiz/api/me", headers) == client.Response(403, b"error code: 1010")
 
 
-def test_the_route_list_and_the_method_list_hold_only_gets():
-    assert METHODS == frozenset({"GET"})
-    assert [method for method, _ in ROUTES] == ["GET", "GET", "GET"]
-    assert [pattern.pattern for _, pattern in ROUTES] == ["/me", "/admin/sets", "/admin/sets/[0-9]{1,15}"]
+def test_the_route_list_is_three_reads_and_four_writes_and_the_methods_are_get_and_post():
+    """The whole allowlist, spelled out: a route added to the client fails this until it is named here."""
+    assert METHODS == frozenset({"GET", "POST"})
+    assert [(method, pattern.pattern) for method, pattern in ROUTES] == [
+        ("GET", "/me"), ("GET", "/admin/sets"), ("GET", "/admin/sets/[0-9]{1,15}"),
+        ("POST", "/admin/sets"), ("POST", "/admin/sets/[0-9]{1,15}/publish"),
+        ("POST", "/admin/sets/[0-9]{1,15}/archive"), ("POST", "/admin/sets/[0-9]{1,15}/visibility"),
+    ]
+    assert client.STATUS_ROUTES == {"published": "publish", "archived": "archive"}
 
 
-def test_no_call_of_the_client_accepts_a_body_so_there_is_nothing_to_write_with(server):
+def test_a_read_never_carries_a_body_and_a_write_always_does(server):
     app = App()
+    for refused in (lambda: urllib_send("GET", f"{server}/quiz/api/me", client.headers_for("t.t.t"), b'{"title": "x"}'),
+                    lambda: urllib_send("POST", f"{server}/quiz/api/admin/sets", client.headers_for("t.t.t")),
+                    lambda: client.send(app.api, "GET", "/admin/sets/1", {"title": "x"}),
+                    lambda: client.send(app.api, "POST", "/admin/sets/1/publish")):
+        with pytest.raises(ApiError, match="a GET carries no body and a POST always carries one"):
+            refused()
     with pytest.raises(TypeError):
-        urllib_send("GET", f"{server}/quiz/api/me", client.headers_for("t.t.t"), b'{"title": "x"}')
-    with pytest.raises(TypeError):
-        client.send(app.api, "GET", "/admin/sets/1", {"title": "x"})
-    with pytest.raises(TypeError):
-        client.call(app.api, "/admin/sets/1", {"title": "x"})
-    with pytest.raises(TypeError):
-        client.call(app.api, "PUT", "/admin/sets/1")
-    assert Recorder.seen == [] and app.edge.requests == []
+        client.call(app.api, "/admin/sets/1", {"title": "x"})  # the read helper takes no body at all
+    assert Recorder.seen == [] and app.edge.requests == [] and app.cloudflared.calls == []
 
 
-@pytest.mark.parametrize("method", WRITES)
-@pytest.mark.parametrize("path", ["/me", "/admin/sets", "/admin/sets/1", "/admin/sets/1/publish", "/admin/sets/1/archive",
-                                  "/admin/sets/1/visibility", "/admin/sets/1/clone"])
-def test_no_write_reaches_the_app_whatever_the_address(method, path):
+@pytest.mark.parametrize("method,path", [(method, path) for method in WRITES for path in WRITE_TARGETS
+                                         if (method, path) not in ALLOWED_WRITES])
+def test_no_write_but_the_four_reaches_the_app_whatever_the_address(method, path):
+    """No edit (PUT), no delete, no clone, and no write at all to an address that is not one of the four."""
     app = App()
     with pytest.raises(ApiError, match="is not something this server does"):
-        client.send(app.api, method, path)
+        client.send(app.api, method, path, {"revision": 1})
     assert app.edge.requests == [] and app.cloudflared.calls == []  # refused before a session is even fetched
+
+
+def test_the_four_writes_are_exactly_what_the_list_above_lets_through():
+    tried = {(method, path) for method in WRITES for path in WRITE_TARGETS}
+    let_through = {(m, p) for m, p in tried if any(m == method and pattern.fullmatch(p) for method, pattern in ROUTES)}
+    assert let_through == ALLOWED_WRITES
 
 
 @pytest.mark.parametrize("path", [
@@ -88,10 +124,15 @@ def test_no_write_reaches_the_app_whatever_the_address(method, path):
     "/admin/sets/abc", "/admin/sets/-1", "/admin/sets/1 ", "/admin/sets/1\n", "/admin/sets/1234567890123456",
     "/admin", "/topics", "/attempts", "/sets/1", "/public/topics", "", "/",
 ])
-def test_only_the_three_addresses_are_reachable_and_never_the_evaluator_keys(path):
+def test_only_the_three_addresses_can_be_read_and_the_evaluator_keys_are_never_reached(path):
     app = App()
     with pytest.raises(ApiError, match="is not something this server does"):
         client.call(app.api, path)
+    for method in WRITES:
+        with pytest.raises(ApiError, match="is not something this server does"):
+            client.send(app.api, method, path, {"revision": 1})
+        with pytest.raises(ApiError, match="is not something this server does"):
+            client.write(app.api, path, {"revision": 1})
     assert app.edge.requests == [] and app.cloudflared.calls == []
 
 
@@ -116,6 +157,129 @@ def test_an_answer_that_is_not_json_is_an_error_without_its_body():
     with pytest.raises(ApiError) as refused:
         client.list_sets(api)
     assert refused.value.status == 403 and refused.value.message == "the app answered HTTP 403 with something that is not JSON"
+
+
+# ── the writes ─────────────────────────────────────────────────────────────
+
+def test_import_sends_the_set_as_json_and_the_app_makes_a_draft_at_revision_1():
+    app = App()
+    made = client.import_set(app.api, synthetic(title="Sent by the client, with a ü in it"))
+    assert made == {"id": 1, "name": "Sent by the client, with a ü in it", "revision": 1}
+    (method, path, body), = app.edge.bodies
+    assert (method, path) == ("POST", "/admin/sets") and body == synthetic(title="Sent by the client, with a ü in it")
+    held = app.edge.as_user("GET", "/admin/sets/1")
+    assert (held["status"], held["visibility"], held["question_count"]) == ("draft", "private", 5)
+
+
+def test_publish_archive_and_visibility_send_the_revision_and_answer_with_the_one_they_made():
+    app = App()
+    set_id = app.edge.seed()
+    assert client.set_visibility(app.api, set_id, "public", 1) == {"id": set_id, "visibility": "public", "revision": 2}
+    assert client.set_status(app.api, set_id, "published", 2) == {"id": set_id, "status": "published", "revision": 3}
+    assert client.set_status(app.api, set_id, "archived", 3) == {"id": set_id, "status": "archived", "revision": 4}
+    assert app.edge.bodies == [("POST", f"/admin/sets/{set_id}/visibility", {"visibility": "public", "revision": 1}),
+                               ("POST", f"/admin/sets/{set_id}/publish", {"revision": 2}),
+                               ("POST", f"/admin/sets/{set_id}/archive", {"revision": 3})]
+
+
+def test_a_write_with_a_revision_that_is_behind_is_refused_by_the_app_and_changes_nothing():
+    app = App()
+    set_id = app.edge.seed()
+    app.edge.as_user("POST", f"/admin/sets/{set_id}/visibility", {"visibility": "public"})  # the web page, meanwhile
+    for write in (lambda: client.set_status(app.api, set_id, "published", 1),
+                  lambda: client.set_status(app.api, set_id, "archived", 1),
+                  lambda: client.set_visibility(app.api, set_id, "private", 1)):
+        with pytest.raises(ApiError) as refused:
+            write()
+        assert (refused.value.status, refused.value.code) == (409, client.STALE)
+        assert "this set has changed since revision 1 of it was read, so nothing was saved" in refused.value.message
+        assert UNSURE not in refused.value.message  # the app answered: it is known that nothing was written
+    held = app.edge.as_user("GET", f"/admin/sets/{set_id}")
+    assert (held["status"], held["visibility"], held["revision"]) == ("draft", "public", 2)
+
+
+@pytest.mark.parametrize("write", [
+    lambda api: client.set_status(api, 1, "draft", 1), lambda api: client.set_status(api, 1, "deleted", 1),
+    lambda api: client.set_status(api, 1, "publish", 1), lambda api: client.set_status(api, 1, "../clone", 1),
+    lambda api: client.set_visibility(api, 1, "hidden", 1), lambda api: client.set_visibility(api, 1, None, 1),
+    lambda api: client.set_status(api, 1, "published", 0), lambda api: client.set_status(api, 1, "published", None),
+    lambda api: client.set_status(api, 1, "published", True), lambda api: client.set_status(api, 1, "published", "1"),
+    lambda api: client.set_visibility(api, 1, "public", -1), lambda api: client.set_visibility(api, 1, "public", 1.0),
+    lambda api: client.set_status(api, "1/../2", "published", 1), lambda api: client.set_visibility(api, 0, "public", 1),
+])
+def test_a_status_visibility_revision_or_id_that_is_not_one_is_refused_before_anything_is_sent(write):
+    app = App()
+    app.edge.seed()
+    with pytest.raises(ApiError) as refused:
+        write(app.api)
+    assert refused.value.status == 0 and app.edge.requests == [] and app.cloudflared.calls == []
+
+
+def test_a_write_met_by_the_sign_in_page_signs_in_and_is_sent_once_more_and_lands_once():
+    app = App()
+    set_id = app.edge.seed()
+    app.edge.sessions.clear()  # Access ended the session: the first POST gets its redirect and never reaches the app
+    assert client.set_status(app.api, set_id, "published", 1)["revision"] == 2
+    assert [method for method, _, _ in app.edge.requests] == ["POST", "POST"] and app.cloudflared.logins == 1
+    assert app.edge.bodies == [("POST", f"/admin/sets/{set_id}/publish", {"revision": 1})]  # one reached the app
+    app.edge.sessions.clear()
+    assert client.import_set(app.api, synthetic())["id"] == 2
+    assert [row["id"] for row in app.edge.as_user("GET", "/admin/sets")["sets"]].count(2) == 1
+
+
+def test_a_write_the_worker_answers_401_to_changed_nothing_so_sending_it_again_is_safe():
+    """The app answers 401 before it looks at the route (api.handle), so the retry cannot double a write."""
+    app = App()
+    set_id = app.edge.seed()
+    app.edge.identity_reaches_the_worker = False
+    with pytest.raises(ApiError, match="refused a fresh sign-in as well"):
+        client.import_set(app.api, synthetic())
+    assert [row["id"] for row in app.edge.as_user("GET", "/admin/sets")["sets"]] == [set_id]
+
+
+def test_someone_who_is_not_an_admin_can_write_nothing():
+    app = App()
+    set_id = app.edge.seed()
+    app.edge.who = SOLVER
+    for write in (lambda: client.import_set(app.api, synthetic()), lambda: client.set_status(app.api, set_id, "published", 1),
+                  lambda: client.set_visibility(app.api, set_id, "public", 1)):
+        with pytest.raises(ApiError) as refused:
+            write()
+        assert (refused.value.status, refused.value.message) == (403, "admin only")
+    rows = app.edge.as_user("GET", "/admin/sets")["sets"]
+    assert [(r["id"], r["status"], r["visibility"], r["revision"]) for r in rows] == [(set_id, "draft", "private", 1)]
+
+
+@pytest.mark.parametrize("answer", ["none", "500", "502-html", "200-html"])
+def test_a_write_with_no_answer_that_settles_it_says_it_is_not_known_whether_it_landed(answer):
+    def sender(method, url, headers, body=None):
+        if answer == "none":
+            raise NoAnswer(0, "could not reach quiz.test: timed out")
+        return {"500": client.Response(500, b'{"error": "internal"}'), "502-html": client.Response(502, b"<html>bad gateway</html>"),
+                "200-html": client.Response(200, b"<html>ok?</html>")}[answer]
+
+    app = App()
+    api = client.Api(app.api.app_url, app.api.session, send=sender)
+    for write in (lambda: client.import_set(api, synthetic()), lambda: client.set_status(api, 1, "published", 1),
+                  lambda: client.set_visibility(api, 1, "public", 1)):
+        with pytest.raises(ApiError) as failure:
+            write()
+        assert failure.value.message.endswith(UNSURE) and "an upload sent twice makes two sets" in failure.value.message
+    with pytest.raises(ApiError) as failure:
+        client.list_sets(api)  # a read that fails has changed nothing, and does not say otherwise
+    assert UNSURE not in failure.value.message
+
+
+@pytest.mark.parametrize("status,body", [(403, b'{"error": "admin only"}'), (404, b'{"error": "quiz set not found"}'),
+                                         (409, b'{"error": "changed", "code": "stale_revision"}'),
+                                         (422, b'{"error": "a set needs at least 1 question"}'), (403, b"error code: 1010")])
+def test_a_refusal_the_app_or_the_edge_answered_is_known_to_have_written_nothing(status, body):
+    app = App()
+    api = client.Api(app.api.app_url, app.api.session, send=lambda *request: client.Response(status, body))
+    with pytest.raises(ApiError) as refused:
+        client.set_status(api, 1, "published", 1)
+    assert refused.value.status == status and UNSURE not in refused.value.message
+    assert refused.value.code == ("stale_revision" if status == 409 else None)
 
 
 # ── the real sender ────────────────────────────────────────────────────────
@@ -177,11 +341,29 @@ def test_urllib_sends_a_get_with_exactly_the_headers_it_is_given_and_no_body(ser
     assert "content-type" not in sent and "content-length" not in sent and "origin" not in sent
 
 
-@pytest.mark.parametrize("method", [*WRITES, "get", "HEAD", "OPTIONS", ""])
-def test_urllib_refuses_anything_but_a_get_before_it_opens_a_connection(server, method):
-    with pytest.raises(ApiError, match="it only reads"):
-        urllib_send(method, f"{server}/quiz/api/admin/sets/1", client.headers_for("t.t.t"))
+def test_urllib_sends_a_post_with_its_body_as_json_and_nothing_else_added(server):
+    body = '{"visibility": "public", "revision": 3, "note": "ü"}'.encode("utf-8")
+    reply = urllib_send("POST", f"{server}/quiz/api/admin/sets/1/visibility", client.headers_for("a.session.value", body), body)
+    assert reply == client.Response(200, b'{"ok": true}')
+    method, path, sent, received = Recorder.seen[0]
+    assert (method, path, received) == ("POST", "/quiz/api/admin/sets/1/visibility", body)
+    assert sent["content-type"] == "application/json" and sent["content-length"] == str(len(body))
+    assert sent["user-agent"] == USER_AGENT and sent["cf-access-token"] == "a.session.value" and "origin" not in sent
+
+
+@pytest.mark.parametrize("method", ["PUT", "PATCH", "DELETE", "get", "post", "HEAD", "OPTIONS", ""])
+@pytest.mark.parametrize("body", [None, b'{"revision": 1}'])
+def test_urllib_refuses_anything_but_a_get_or_a_post_before_it_opens_a_connection(server, method, body):
+    with pytest.raises(ApiError, match="only GET and POST"):
+        urllib_send(method, f"{server}/quiz/api/admin/sets/1", client.headers_for("t.t.t", body), body)
     assert Recorder.seen == []
+
+
+def test_urllib_never_follows_a_redirect_on_a_write_either_so_no_body_goes_elsewhere(server):
+    body = b'{"revision": 1}'
+    reply = urllib_send("POST", f"{server}/redirect", client.headers_for("t.t.t", body), body)
+    assert reply.status == 302 and client.signed_out(reply)
+    assert [(method, path) for method, path, _, _ in Recorder.seen] == [("POST", "/redirect")]
 
 
 def test_urllib_never_follows_a_redirect_so_the_session_goes_nowhere_else(server):
@@ -197,7 +379,7 @@ def test_urllib_returns_a_refusal_with_its_body(server):
 
 
 def test_no_answer_at_all_is_an_error_that_names_only_the_host():
-    with pytest.raises(ApiError) as failure:
+    with pytest.raises(NoAnswer) as failure:
         urllib_send("GET", "http://127.0.0.1:1/quiz/api/me", {"cf-access-token": "a.session.value"})
     assert failure.value.status == 0 and failure.value.message.startswith("could not reach 127.0.0.1: ")
     assert "a.session.value" not in failure.value.message and failure.value.__cause__ is None
@@ -205,7 +387,7 @@ def test_no_answer_at_all_is_an_error_that_names_only_the_host():
 
 @pytest.mark.parametrize("path", BROKEN)
 def test_a_reply_that_cannot_be_read_in_full_is_an_error_that_holds_none_of_it(server, path):
-    with pytest.raises(ApiError) as failure:
+    with pytest.raises(NoAnswer) as failure:
         urllib_send("GET", f"{server}{path}", client.headers_for("a.session.value"))
     assert failure.value.status == 0 and failure.value.message.startswith("could not reach 127.0.0.1: ")
     assert "a.session.value" not in failure.value.message and "PART-OF-THE-BODY" not in failure.value.message

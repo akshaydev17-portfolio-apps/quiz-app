@@ -6,6 +6,10 @@ model the settings and an **outline** (``outline``), one question at a time
 (``question_at``), or the whole set as a file (``import_shape``, ``write_new``), never
 the whole set as a tool result.
 
+A file that is uploaded is sent as it is, once the validator has accepted it
+(``for_upload``), so the app's own validation sees every field the file holds, also one
+this copy of the validator does not know.
+
 ``SETTINGS`` and ``OPTIONAL`` name every field of a set a tool passes on. Anything else
 the app sends is left out, so a field added to the app later cannot carry question text
 into an outline. ``OPTIONAL`` and ``LISTED_OPTIONAL`` hold the fields an older app does not
@@ -17,12 +21,14 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 from collections import Counter
 from pathlib import Path
 
-from .quiz_validation import Invalid, QuizValidator
+from .quiz_validation import Invalid, QuizValidator, SetImport
 
 EXCERPT_CHARS = 80
+JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
 MAX_FILE_BYTES = 5 * 1024 * 1024  # a set of 65 questions is about 60 KB
 SETTINGS = ("id", "name", "topic", "subtopic", "status", "seq", "question_count", "difficulty", "style", "title",
             "description", "time_limit_minutes", "scoring_policy", "max_attempts", "shuffle_questions",
@@ -30,6 +36,8 @@ SETTINGS = ("id", "name", "topic", "subtopic", "status", "seq", "question_count"
 LISTED = ("id", "name", "topic", "status", "visibility", "question_count", "attempt_count")
 OPTIONAL = ("revision", "attempt_count")
 LISTED_OPTIONAL = ("subtopic",)
+#: What a tool that changed a set, or made one, says of it afterwards. No text of a question.
+AFTER_A_WRITE = ("id", "name", "topic", "subtopic", "status", "visibility", "reveal_answers", "question_count")
 #: A set's own fields in an import file (spec section 4), beside topic, subtopic and questions.
 IMPORT_FIELDS = ("difficulty", "style", "title", "description", "time_limit_minutes", "scoring_policy",
                  "shuffle_questions", "shuffle_options", "reveal_answers", "max_attempts", "visibility")
@@ -124,6 +132,11 @@ def report(payload: object) -> dict:
         parsed = QuizValidator.parse(payload)
     except Invalid as invalid:
         return {"valid": False, "errors": invalid.message.split("; ")}
+    return verdict(parsed)
+
+
+def verdict(parsed: SetImport) -> dict:
+    """What ``report`` says of a file the validator accepted."""
     count = len(parsed.questions)
     written = [n for n, q in enumerate(parsed.questions, start=1) if q.kind == "subjective"]
     warnings = [f"question {n} is written but has no key_points for the AI evaluator"
@@ -144,6 +157,38 @@ def report(payload: object) -> dict:
     }
 
 
+def for_upload(path: object) -> tuple[dict, dict]:
+    """What the quiz file at ``path`` holds, to be sent as it is, and the validator's
+    verdict on it (counts and house-style warnings). Raises ``Problem``, naming every
+    error, for a file the app's validator would refuse: such a file is never sent."""
+    place = local_path(path)
+    payload = read_json(path)
+    try:
+        parsed = QuizValidator.parse(payload)
+    except Invalid as invalid:
+        raise Problem(f"'{place}' is not a valid quiz file, so nothing was uploaded: {invalid.message}. "
+                      "Fix the file and run validate_quiz on it until it is valid.") from None
+    return payload, verdict(parsed)
+
+
+def after_a_write(detail: dict, **changed) -> dict:
+    """What a tool says of a set it has just written: ``detail`` as it was read, with what
+    the write ``changed``, and what a signed-out visitor now sees of it."""
+    now = {**{name: detail.get(name) for name in AFTER_A_WRITE}, **changed}
+    return {**now, "signed_out_visitors_see": exposure(now)}
+
+
+def exposure(settings: dict) -> str:
+    """What someone who is not signed in can see of a set with these settings: the app
+    shows them a set that is both published and public, with its answer key when the
+    set's ``reveal_answers`` is on (``serializers.public_set``)."""
+    if settings.get("status") != "published" or settings.get("visibility") != "public":
+        return "nothing"
+    if settings.get("reveal_answers"):
+        return "every question with its answer key: the correct options, the explanations and the model answers"
+    return "every question and its options, without the answer key"
+
+
 def local_path(path: object) -> Path:
     """``path`` as a full path on this computer (``~`` allowed); a relative one is refused,
     because the folder this server runs in is not one the person chose."""
@@ -158,8 +203,18 @@ def local_path(path: object) -> Path:
     return place
 
 
+def encodable(text: str) -> bool:
+    """Whether ``text`` can be written as UTF-8: half of a surrogate pair, which JSON can escape, cannot."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def read_json(path: object) -> object:
-    """The JSON in the file at ``path``. Nothing of the file is quoted in an error."""
+    """The JSON in the file at ``path``, every text of which can be sent to the app. Nothing
+    of the file is quoted in an error."""
     place = local_path(path)
     try:
         if not place.is_file():
@@ -172,10 +227,18 @@ def read_json(path: object) -> object:
     except UnicodeDecodeError:
         raise Problem(f"'{place}' is not a text file: a quiz file is JSON in UTF-8") from None
     try:
-        return json.loads(text)
+        payload = json.loads(text)
     except ValueError as failure:
         where = f" (line {failure.lineno}, column {failure.colno})" if isinstance(failure, json.JSONDecodeError) else ""
         raise Problem(f"'{place}' is not valid JSON{where}") from None
+    for string in JSON_STRING.finditer(text):
+        if not encodable(json.loads(string.group())):
+            line = text.count("\n", 0, string.start()) + 1
+            column = string.start() - text.rfind("\n", 0, string.start())
+            raise Problem(f"'{place}' has a text with half of an escaped character pair in it (line {line}, column "
+                          f"{column}), such as \\ud83d without its second half, so it cannot be sent to the app: "
+                          "write the whole character, or remove the escape")
+    return payload
 
 
 def new_place(path: object) -> Path:
@@ -196,7 +259,11 @@ def write_new(path: object, payload: dict) -> tuple[Path, int]:
     holds an answer key). Never overwrites: a file already there is refused, also one that
     appeared since ``new_place`` looked."""
     place = new_place(path)
-    data = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    if not encodable(text):
+        raise Problem(f"could not write '{place}': the set has a text with half of an escaped character pair in it, "
+                      "which a file cannot hold; correct that text in the app first")
+    data = text.encode("utf-8")
     try:
         handle = os.open(place, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
