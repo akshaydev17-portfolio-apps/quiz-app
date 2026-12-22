@@ -113,7 +113,8 @@ topics(id, slug UNIQUE, name, description, position, created_at)       RAG, Harn
   │             revision (starts at 1, +1 on every admin write to the set),
   │             created_by, …)
   │     └─< questions(id, set_id, position, prompt(md), explanation(md), points,
-  │                       kind[choice|subjective], model_answer(md) NULL)
+  │                       kind[choice|subjective], model_answer(md) NULL,
+  │                       version (the set's revision when last written or moved))
   │           └─< options(id, question_id, position, body(md), is_correct)   -- none for subjective
   │
   └─ quiz_sets ─< attempts(id uuid, set_id NULL=set deleted, user_email,

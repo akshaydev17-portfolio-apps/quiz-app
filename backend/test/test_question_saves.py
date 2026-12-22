@@ -26,7 +26,6 @@ from quiz_app.auth import Identity  # noqa: E402
 from quiz_app.clock import FakeClock  # noqa: E402
 from quiz_app.composition import build_api  # noqa: E402
 from quiz_app.d1.authoring import D1QuizAuthoring  # noqa: E402
-from quiz_app.d1.users import D1UserRepository  # noqa: E402
 from quiz_app.errors import NotFound, StaleQuestions, StaleRevision  # noqa: E402
 from quiz_app.models import User  # noqa: E402
 from quiz_app.services.authoring import AuthoringService, _settings_of  # noqa: E402
