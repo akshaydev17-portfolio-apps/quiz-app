@@ -232,7 +232,7 @@ def set_status(api: Api, set_id: int, status: str, revision: int) -> dict:
 
 
 def list_topics(api: Api) -> list[dict]:
-    """Every topic with its slug, name, set counts and subtopics, also one that no set is
+    """Every topic with its slug, name, set count and subtopics, also one that no set is
     under. Admins only."""
     return call(api, "/admin/topics")["topics"]
 
