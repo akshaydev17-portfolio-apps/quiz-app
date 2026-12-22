@@ -139,9 +139,9 @@ class AuthoringService:
         revision = await self._repo.save(set_id, change, settings, self._clock.now_ms())
         return await self._written(set_id, revision), written
 
-    async def detail(self, user: User, set_id: int) -> tuple[QuizSetInfo, list[QuestionImport], list[int], int]:
-        """The set, its questions with their answer key, each question's version, and how
-        many attempts the set has."""
+    async def detail(self, user: User, set_id: int) -> tuple[QuizSetInfo, list[QuestionImport], list[int], int, int]:
+        """The set, its questions with their answer key, each question's version, how many
+        attempts the set has, and how many of those are open (``QuizAuthoring.attempt_counts``)."""
         _require_admin(user)
         # The set row, and so the revision, is read before the questions. A write that
         # lands between the two reads then leaves this caller holding the older
@@ -155,7 +155,7 @@ class AuthoringService:
         info = await self._existing(set_id)
         questions = await self._repo.questions(set_id)
         return (info, [question for question, _ in questions], [version for _, version in questions],
-                await self._repo.attempt_count(set_id))
+                *await self._repo.attempt_counts(set_id, self._clock.now_ms()))
 
     async def list_all(self, user: User) -> list[tuple[QuizSetInfo, int]]:
         _require_admin(user)

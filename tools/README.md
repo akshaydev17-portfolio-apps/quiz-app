@@ -100,7 +100,7 @@ These edit a set that is already there, in place
 | Tool | What it does |
 | --- | --- |
 | `rename_quiz` | sets the set's title, or clears it with `null`, which brings back the name the app makes from the subtopic, difficulty, style and set number. It renames no topic or subtopic. |
-| `set_time_limit` | sets the time limit in whole minutes, or `null` for untimed. An attempt already started keeps the deadline it was given. |
+| `set_time_limit` | sets the time limit in whole minutes, or `null` for untimed. An attempt already started keeps the deadline it was given, and the answer says how many are open. |
 | `add_question` | adds one question, choice or written, at the end of the set. There is no adding in the middle. |
 | `delete_question` | deletes one question, for good. The questions after it move up one place. A set's only question cannot be deleted. |
 | `replace_question` | puts a new question in place of one: a written one for a choice one, a choice one for a written one, or a rewrite of the same kind. It is also how a written question's key points are changed. |
@@ -119,6 +119,11 @@ What to know before using them:
   to the same question from the same read is refused and nothing is written
   ([ADR 0024](../docs/adr/0024-a-question-has-a-version-and-a-save-carries-only-what-changed.md)).
   Deleting a question gives every question after it a new version, because each moved.
+- **Read `get_quiz` again before `delete_question`** when the last revision came from
+  `get_question` or from an edit to one question. That revision is the set's current one,
+  but it does not vouch for an outline read earlier: a question may have been deleted
+  elsewhere in between, and an old position would then name a different one. The revision
+  to send is `get_quiz`'s, or one returned by a change that itself took a revision.
 - **`replace_question` and `add_question` are refused until `quiz_authoring_guide` has
   been called in the same session**, as `upload_quiz` is. The question is checked with
   the app's own validator first, and an invalid one is refused with every error before
@@ -133,8 +138,9 @@ What to know before using them:
   key, name and deadline.
 - **No edit returns a question's text.** Each returns the set's new revision, the
   question's outline before and after, the spread of correct counts before and after,
-  and `attempts`, which says how many attempts the set has. The app does not say how
-  many of those are still open.
+  and `attempts`, which says how many attempts the set has and how many are still open:
+  in progress and not past their deadline. An untimed attempt in progress counts as open,
+  and so does a paused one. An older app does not send that number, and the answer says so.
 - **There is no marking scheme to change.** Every written question is marked out of 4.
 
 It signs in through `cloudflared`, as the graph-notes server does

@@ -362,10 +362,14 @@ class D1QuizAuthoring(QuizAuthoring):
         row = await self._db.prepare(f"{QUIZ_SET_SELECT} WHERE s.id = ?").bind(set_id).first()
         return quiz_set_from_row(row) if row else None
 
-    async def attempt_count(self, set_id: int) -> int:
-        return (await self._db.prepare(
-            "SELECT COUNT(*) AS n FROM attempts WHERE set_id = ?"
-        ).bind(set_id).first())["n"]
+    async def attempt_counts(self, set_id: int, now_ms: int) -> tuple[int, int]:
+        # Open here is ``Attempt.is_open and not Attempt.is_due(now_ms)``, in SQL.
+        row = await self._db.prepare(
+            "SELECT COUNT(*) AS started, COUNT(CASE WHEN status = 'in_progress' "
+            "AND (deadline_at IS NULL OR paused_at IS NOT NULL OR deadline_at > ?) THEN 1 END) AS still_open "
+            "FROM attempts WHERE set_id = ?"
+        ).bind(now_ms, set_id).first()
+        return row["started"], row["still_open"]
 
     async def delete(self, set_id: int, revision: int | None = None) -> None:
         # A delete removes the catalogue and nothing else. Attempts keep their own copy

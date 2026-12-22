@@ -324,7 +324,7 @@ class DeleteTest(AuthoringCase):
 class UpdateTest(AuthoringCase):
     async def test_detail_returns_questions_with_correctness(self):
         info = await self.service.import_set(ADMIN, sample_import())
-        detail, questions, _, _ = await self.service.detail(ADMIN, info.id)
+        detail, questions, _, _, _ = await self.service.detail(ADMIN, info.id)
         self.assertEqual(detail.id, info.id)
         self.assertEqual(len(questions), 3)
         self.assertEqual(len(questions[0].options), 4)
@@ -343,7 +343,7 @@ class UpdateTest(AuthoringCase):
         self.assertEqual(updated.difficulty, "hard")
         self.assertEqual(updated.time_limit_minutes, 5)
         self.assertEqual(updated.question_count, 1)
-        _, questions, _, _ = await self.service.detail(ADMIN, info.id)
+        _, questions, _, _, _ = await self.service.detail(ADMIN, info.id)
         self.assertEqual(questions[0].prompt, "New prompt")
         self.assertEqual(len(questions[0].options), 2)
 
@@ -363,7 +363,7 @@ class UpdateTest(AuthoringCase):
         updated = await self.service.update(ADMIN, info.id, edited)
 
         self.assertEqual(updated.difficulty, "hard")
-        _, questions, _, _ = await self.service.detail(ADMIN, info.id)
+        _, questions, _, _, _ = await self.service.detail(ADMIN, info.id)
         self.assertEqual(questions[0].prompt, "Fixed typo")
 
     async def test_update_validates_the_payload(self):
@@ -447,7 +447,7 @@ class AtomicUpdateTest(AuthoringCase):
         info = await self.service.import_set(ADMIN, sample_import())
         await self.service.update(ADMIN, info.id, sample_import(**EDIT))
 
-        updated, questions, _, _ = await self.service.detail(ADMIN, info.id)
+        updated, questions, _, _, _ = await self.service.detail(ADMIN, info.id)
         self.assertEqual((updated.title, updated.difficulty, updated.time_limit_minutes, updated.visibility),
                          ("Edited title", "hard", 5, "private"))
         self.assertEqual([(q.kind, q.prompt) for q in questions],
@@ -604,8 +604,8 @@ class LostUpdateTest(AuthoringCase):
     async def test_the_second_of_two_editors_who_read_the_same_set_is_refused(self):
         info = await self.service.import_set(ADMIN, sample_import())
         # Both open the set and read the same revision.
-        first, _, _, _ = await self.service.detail(ADMIN, info.id)
-        second, _, _, _ = await self.service.detail(ADMIN, info.id)
+        first, _, _, _, _ = await self.service.detail(ADMIN, info.id)
+        second, _, _, _, _ = await self.service.detail(ADMIN, info.id)
         self.assertEqual(first.revision, second.revision)
 
         await self.service.update(ADMIN, info.id, sample_import(title="The first editor's title", revision=first.revision))
@@ -627,7 +627,7 @@ class LostUpdateTest(AuthoringCase):
         with self.assertRaises(StaleRevision):
             await self.service.update(ADMIN, info.id, sample_import(title="Mine", revision=info.revision))
 
-        current, _, _, _ = await self.service.detail(ADMIN, info.id)
+        current, _, _, _, _ = await self.service.detail(ADMIN, info.id)
         saved = await self.service.update(ADMIN, info.id, sample_import(title="Mine", revision=current.revision))
 
         self.assertEqual((saved.title, saved.revision), ("Mine", current.revision + 1))
@@ -698,7 +698,7 @@ class LostUpdateTest(AuthoringCase):
         info = await service.import_set(ADMIN, sample_import())
         repo.rival = QuizValidator.parse_update(sample_import(title="Landed mid-read", questions=ONE_QUESTION))
 
-        read, questions, _, _ = await service.detail(ADMIN, info.id)
+        read, questions, _, _, _ = await service.detail(ADMIN, info.id)
 
         self.assertEqual(len(questions), 1)  # the caller holds the rival's questions
         saved = await _stored(self.db, info.id)
@@ -764,7 +764,7 @@ class RevisionTest(AuthoringCase):
             "INSERT INTO attempts (id, set_id, user_email, topic_name, started_at) VALUES ('att-1', ?, ?, 'Topic', ?)"
         ).bind(info.id, SOLVER.email, START).run()
 
-        read, _, _, attempt_count = await self.service.detail(ADMIN, info.id)
+        read, _, _, attempt_count, _ = await self.service.detail(ADMIN, info.id)
 
         self.assertEqual((read.revision, attempt_count), (1, 1))
 
@@ -889,9 +889,9 @@ class RevisionTest(AuthoringCase):
         whole = await self.service.import_set(ADMIN, sample_import(subtopic=None))
         await self.service.publish(ADMIN, info.id)
 
-        read, _, _, _ = await self.service.detail(ADMIN, info.id)
+        read, _, _, _, _ = await self.service.detail(ADMIN, info.id)
         self.assertEqual((read.revision, read.topic_slug, read.subtopic_slug), (2, "rag", "embeddings"))
-        read, _, _, _ = await self.service.detail(ADMIN, whole.id)
+        read, _, _, _, _ = await self.service.detail(ADMIN, whole.id)
         self.assertEqual((read.revision, read.topic_slug, read.subtopic_slug), (1, "rag", None))
         self.assertEqual({i.id: i.revision for i, _ in await self.service.list_all(ADMIN)}, {info.id: 2, whole.id: 1})
 

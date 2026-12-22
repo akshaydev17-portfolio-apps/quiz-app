@@ -187,25 +187,22 @@ def last_question(detail: dict, position: int) -> None:
 
 def attempts(detail: dict) -> str:
     """What a change to a set does to the attempts already started on it: nothing
-    (docs/adr/0005). The app's admin read counts them and does not say how many are open."""
-    count = detail.get("attempt_count")
+    (docs/adr/0005). Says how many are open, by the app's own count: in progress and not
+    past their deadline, an untimed or a paused one included. An older app does not send it."""
+    count, still_open = detail.get("attempt_count"), detail.get("open_attempt_count")
     kept = ("keeps the paper it started with (its questions, answer key, name and deadline) and is not re-marked: "
             "only attempts started from now on see this change")
     if not _whole(count):
         return f"the app did not say how many attempts have been started on this set. Each that has {kept}."
     if count == 0:
         return "no attempt has been started on this set, so none is affected"
-    return (f"{count} attempt{' has' if count == 1 else 's have'} been started on this set, and the app does not say "
-            f"how many are still open. Each {kept}.")
+    known = (f"{still_open} {'is' if still_open == 1 else 'are'} still open and unaffected"
+             if _whole(still_open) else "the app does not say how many are still open")
+    return f"{count} attempt{' has' if count == 1 else 's have'} been started on this set, and {known}. Each {kept}."
 
 
 def _spread(questions: list[dict]) -> list[dict]:
     return quiz.spread([row["correct_count"] for row in quiz.outline(questions) if row["kind"] == "choice"])
-
-
-def _warnings(detail: dict, questions: list[dict]) -> list[str]:
-    return quiz.house_warnings([(quiz.kind_of(q), bool(q.get("key_points"))) for q in questions],
-                               detail.get("shuffle_questions") is not False)
 
 
 def _version(answered: dict, position: int) -> dict:
@@ -219,11 +216,11 @@ def _version(answered: dict, position: int) -> dict:
 
 def _saved(detail: dict, now: list[dict], answered: dict, **said) -> dict:
     """What every tool that changed a set's questions says: the set as it was read with
-    this change made to it, the spread of correct counts before and after, the house-style
-    warnings validate_quiz would give it now, and what becomes of attempts already started."""
+    this change made to it, the spread of correct counts before and after, and what becomes
+    of attempts already started."""
     result = {**quiz.after_a_write(detail, question_count=len(now)), **quiz.optional(answered, ("revision",)), **said,
               "correct_count_spread_was": _spread(detail.get("questions") or []), "correct_count_spread": _spread(now),
-              "warnings": _warnings(detail, now), "attempts": attempts(detail)}
+              "attempts": attempts(detail)}
     read, made = detail.get("revision"), answered.get("revision")
     if _whole(read) and _whole(made) and made != read + 1:
         # Every write raises the revision by one, so anything else means another write landed

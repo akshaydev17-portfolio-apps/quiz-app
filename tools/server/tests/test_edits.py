@@ -42,7 +42,7 @@ SPREAD = [{"correct_options": 1, "questions": 1}, {"correct_options": 2, "questi
 SET = {"id", "name", "topic", "subtopic", "status", "visibility", "reveal_answers", "question_count",
        "signed_out_visitors_see", "revision", "attempts"}
 QUESTION_SAVED = SET | {"position", "version", "version_was", "question", "question_was", "correct_count_spread_was",
-                        "correct_count_spread", "warnings"}
+                        "correct_count_spread"}
 NONE_STARTED = "no attempt has been started on this set, so none is affected"
 #: One call of each tool that takes the set's revision, and of each that takes a question's version.
 BY_REVISION = [("rename_quiz", {"title": "Renamed"}), ("set_time_limit", {"minutes": 20}),
@@ -171,7 +171,7 @@ def test_a_rename_is_shown_to_solvers_and_an_attempt_already_started_keeps_the_n
     mine = app.edge.as_user("POST", f"/sets/{set_id}/attempts", who=SOLVER, status=201)["attempt"]["id"]
     renamed = call(app, "rename_quiz", set_id, {"title": "New name"})
     assert renamed["signed_out_visitors_see"] == KEY_SHOWN  # published and public: the new name is public too
-    assert renamed["attempts"].startswith("1 attempt has been started on this set, and the app does not say how many are still open.")
+    assert renamed["attempts"].startswith("1 attempt has been started on this set, and 1 is still open and unaffected.")
     assert "name and deadline) and is not re-marked: only attempts started from now on see this change" in renamed["attempts"]
     assert app.edge.as_user("GET", f"/sets/{set_id}", who=SOLVER)["name"] == "New name"
     assert app.edge.as_user("GET", f"/attempts/{mine}", who=SOLVER)["set"]["name"] == "Old name"
@@ -213,13 +213,30 @@ def test_an_attempt_already_started_keeps_its_deadline_and_the_answer_says_how_m
     assert first["deadline_at"] - first["started_at"] == 15 * 60 * 1000
     shorter = call(app, "set_time_limit", set_id, {"minutes": 1})
     assert shorter["attempts"] == (
-        "2 attempts have been started on this set, and the app does not say how many are still open. Each keeps the "
+        "2 attempts have been started on this set, and 2 are still open and unaffected. Each keeps the "
         "paper it started with (its questions, answer key, name and deadline) and is not re-marked: only attempts "
         "started from now on see this change.")
     for attempt, who in ((first, SOLVER), (other, "another@example.com")):
         assert app.edge.as_user("GET", f"/attempts/{attempt['id']}", who=who)["attempt"]["deadline_at"] == attempt["deadline_at"]
     later = app.edge.as_user("POST", f"/sets/{set_id}/attempts", who="third@example.com", status=201)["attempt"]
     assert later["deadline_at"] - later["started_at"] == 60 * 1000  # the new limit, for an attempt started now
+
+
+def test_only_the_attempts_still_open_are_counted_as_open(app):
+    set_id = app.edge.seed(sample_import(), publish=True)
+    mine = app.edge.as_user("POST", f"/sets/{set_id}/attempts", who=SOLVER, status=201)["attempt"]["id"]
+    app.edge.as_user("POST", f"/sets/{set_id}/attempts", who="another@example.com", status=201)
+    app.edge.as_user("POST", f"/attempts/{mine}/submit", who=SOLVER)
+    said = call(app, "set_time_limit", set_id, {"minutes": 1})["attempts"]
+    assert said.startswith("2 attempts have been started on this set, and 1 is still open and unaffected. Each keeps")
+
+
+def test_an_older_app_that_does_not_say_how_many_attempts_are_open_is_said_to(app):
+    set_id = app.edge.seed(sample_import(), publish=True)
+    app.edge.as_user("POST", f"/sets/{set_id}/attempts", who=SOLVER, status=201)
+    app.edge.withheld = {"open_attempt_count"}
+    said = call(app, "set_time_limit", set_id, {"minutes": 1})["attempts"]
+    assert said.startswith("1 attempt has been started on this set, and the app does not say how many are still open. Each keeps")
 
 
 def test_an_app_that_does_not_count_attempts_is_said_to(app):
@@ -246,7 +263,7 @@ def test_add_question_puts_one_question_at_the_end_and_touches_no_other(ready, q
         "id": set_id, "name": "Embeddings, synthetic", "topic": "RAG", "subtopic": "Embeddings and vector space",
         "status": "draft", "visibility": "private", "reveal_answers": True, "question_count": 6,
         "signed_out_visitors_see": "nothing", "revision": 2, "position": 6, "version": 2, "question": row,
-        "correct_count_spread_was": SPREAD, "correct_count_spread": spread, "warnings": [], "attempts": NONE_STARTED}
+        "correct_count_spread_was": SPREAD, "correct_count_spread": spread, "attempts": NONE_STARTED}
     assert not any(text in repr(result) for text in FULL_TEXT + NEW_TEXT)
     now = held(ready, set_id)
     assert now["questions"] == before["questions"] + [as_held(question)]
@@ -261,18 +278,6 @@ def test_a_question_added_is_sent_as_it_was_given_so_a_field_only_the_app_knows_
     question = {**CHOICE, "a_field_of_a_later_app": ["x"]}
     ready.call("add_question", set_id=set_id, question=question, revision=1)
     assert patches(ready) == [{"revision": 1, "add": [{"question": question}]}]
-
-
-def test_the_house_style_warnings_come_back_with_a_question_that_is_saved_all_the_same(ready):
-    set_id = ready.edge.seed(synthetic(shuffle_questions=False))
-    bare = {name: value for name, value in WRITTEN.items() if name != "key_points"}
-    added = ready.call("add_question", set_id=set_id, question=bare, revision=1)
-    assert added["warnings"] == [
-        "question 6 is written but has no key_points for the AI evaluator",
-        "with shuffle_questions false, the written questions are bunched at the end (questions 5–6); spread them through the set"]
-    assert held(ready, set_id)["question_count"] == 6
-    exported = ready.call("export_quiz", set_id=set_id, path=ready.path("now.json"))
-    assert ready.call("validate_quiz", path=exported["path"])["warnings"] == added["warnings"]  # what validate_quiz says of it
 
 
 # ── delete_question ─────────────────────────────────────────────────────────
@@ -292,7 +297,7 @@ def test_delete_question_removes_one_question_and_the_ones_after_it_move_up_at_a
         "correct_count_spread_was": SPREAD,
         "correct_count_spread": [{"correct_options": 1, "questions": 1}, {"correct_options": 2, "questions": 1},
                                  {"correct_options": 3, "questions": 1}],
-        "warnings": [], "attempts": NONE_STARTED}
+        "attempts": NONE_STARTED}
     assert not any(text in repr(result) for text in FULL_TEXT)
     now = held(app, set_id)
     assert now["questions"] == before["questions"][:1] + before["questions"][2:]
@@ -340,7 +345,7 @@ def test_replace_question_swaps_one_question_for_another_of_either_kind_and_touc
     assert result.data["question"] == {"position": position, "prompt_start": question["prompt"][:80] + "…", **row}
     assert result.data["question_was"] == was
     assert (result.data["correct_count_spread_was"], result.data["correct_count_spread"]) == (SPREAD, spread)
-    assert (result.data["question_count"], result.data["warnings"], result.data["attempts"]) == (5, [], NONE_STARTED)
+    assert (result.data["question_count"], result.data["attempts"]) == (5, NONE_STARTED)
     assert not any(text in repr(result) for text in FULL_TEXT + NEW_TEXT)
     now = held(ready, set_id)
     assert now["questions"] == before["questions"][:position - 1] + [as_held(question)] + before["questions"][position:]
@@ -693,6 +698,47 @@ def test_a_question_the_app_itself_refuses_is_reported_as_the_apps_refusal(ready
                                       "question 1: a rule this plugin does not know yet")
 
 
+# ── a revision vouches for an outline only when it came with one ────────────
+
+def test_a_revision_from_a_one_question_edit_or_get_question_does_not_vouch_for_an_outline_read_earlier(app):
+    """A question is deleted on the admin page after the outline was read. A one-question edit still lands and
+    returns the set's current revision, which the app would accept beside a position from the old outline. So
+    the model is told to read get_quiz again, and from there the question meant is the one deleted."""
+    set_id = app.edge.seed()
+    outline = app.call("get_quiz", set_id=set_id)
+    meant = outline["outline"][3]
+    app.edge.as_user("PATCH", f"/admin/sets/{set_id}", {"revision": outline["revision"], "delete": [2]})
+    edited = app.call("set_correct_options", set_id=set_id, position=1, version=1, correct=[1])
+    asked = app.call("get_question", set_id=set_id, position=1)
+    assert edited["revision"] == asked["revision"] == held(app, set_id)["revision"] == 3
+    assert "changed_meanwhile" not in edited  # nothing in the answer shows that the list moved
+    with pytest.raises(ToolError, match="this set has changed since revision 1 of it was read"):
+        app.call("delete_question", set_id=set_id, position=4, revision=outline["revision"])
+
+    takes = {tool.name: tool.input_schema["properties"] for tool in listed(app)}
+    for tool in [tool for tool, _ in BY_REVISION] + ["set_status", "set_visibility"]:
+        said = takes[tool]["revision"]["description"]
+        assert "the one get_quiz last showed, or one returned since by a change that itself took a revision" in said, tool
+        assert "does not vouch for an outline read earlier, so call get_quiz again first" in said, tool
+    for tool in [tool for tool, _ in BY_VERSION] + ["get_question", "delete_question"]:
+        assert "does not vouch for an outline read earlier" in described(app, tool), tool
+
+    again = app.call("get_quiz", set_id=set_id)
+    now_at = next(row for row in again["outline"] if row["prompt_start"] == meant["prompt_start"])
+    assert (now_at["position"], again["outline"][3]["prompt_start"] == meant["prompt_start"]) == (3, False)
+    gone = app.call("delete_question", set_id=set_id, position=now_at["position"], revision=again["revision"])
+    assert gone["deleted"] == now_at
+    assert [row["kind"] for row in app.call("get_quiz", set_id=set_id)["outline"]] == ["choice", "choice", "subjective"]
+
+
+def test_a_revision_returned_by_a_change_that_took_one_can_be_sent_with_the_next(app):
+    set_id = app.edge.seed()
+    outline = app.call("get_quiz", set_id=set_id)
+    first = app.call("delete_question", set_id=set_id, position=1, revision=outline["revision"])
+    second = app.call("delete_question", set_id=set_id, position=1, revision=first["revision"])
+    assert second["deleted"]["prompt_start"] == outline["outline"][1]["prompt_start"]
+
+
 # ── two edits to different questions both land; two to the same do not ──────
 
 def test_two_tools_editing_different_questions_from_the_same_read_both_land(ready):
@@ -987,7 +1033,7 @@ def test_every_edit_says_that_it_is_live_at_once_in_a_published_set_and_what_it_
                         ("set_written_answer", "There is no marking scheme to change: every written question is marked out of 4"),
                         ("rename_quiz", "a topic or subtopic is not renamed by this"),
                         ("set_time_limit", "An attempt already started keeps the deadline it was given when it started"),
-                        ("set_time_limit", "does not say how many are still open")):
+                        ("set_time_limit", "the answer says how many attempts are open: in progress and not past their deadline")):
         assert claim in described(app, tool), (tool, claim)
 
 
@@ -997,7 +1043,9 @@ def test_the_instructions_say_what_each_edit_takes_and_still_fit_what_a_harness_
                      "replace_question, set_correct_options, add_options, delete_options and set_written_answer change one "
                      "question and take its version, which get_question shows",
                      "replace_question and add_question need the guide first",
-                     "An edit to a published set is live at once, and attempts already taken are never re-marked"):
+                     "A revision from get_question or a one-question edit does not vouch for an outline read earlier: call "
+                     "get_quiz again before delete_question",
+                     "An edit to a published set is live at once, and no past attempt is re-marked"):
             assert said in shown, said
         assert len(shown) < INSTRUCTIONS_LIMIT
         # What every harness must show (the guide, the sign-in, the answer key) still comes before the earlier limit.

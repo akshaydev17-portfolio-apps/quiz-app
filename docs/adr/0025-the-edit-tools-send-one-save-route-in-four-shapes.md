@@ -28,7 +28,9 @@ The owner's decisions that shape this step:
 - An answer key corrected after attempts were taken does not re-mark them.
 
 ADR 0024 listed which request each tool would use and said no further backend work was
-needed. That held: this change is in `tools/server` only.
+needed. That held for the saves. One read-only field was added to the admin read of a set,
+because the design has `set_time_limit` say how many attempts are open
+([below](#the-admin-read-says-how-many-attempts-are-open)).
 
 The design report set aside ADR 0017 for "rename means the title" and ADR 0020 for
 "corrections do not re-mark attempts already taken". Both are recorded here instead,
@@ -64,6 +66,44 @@ when they differ. The app makes the same check inside the save, and that one dec
 save that lands between the tool's read and its own save is refused by the app with
 `409` (`stale_questions` or `stale_revision`) and nothing is written. Both refusals tell
 the model to read again and to check the change is still wanted.
+
+### Which revision may be sent
+
+A revision vouches for an outline only when nobody can have changed the set between the
+two. That is true of the revision `get_quiz` shows with its outline, and of one returned
+by a change that itself took a revision, since that change was refused unless the set was
+still as read. Those are the only revisions to send.
+
+It is not true of a revision returned by `get_question` or by an edit to one question.
+Neither checks the set's revision, so a question may have been deleted elsewhere since the
+outline was read, and the number they return is current all the same. Sent to
+`delete_question` with a position from the old outline, it would pass the check and delete
+a different question. So `get_quiz` is read again before `delete_question`, and before any
+change that relies on positions. The app cannot tell the two cases apart, so the rule is
+in the `revision` argument's description, in the descriptions of `delete_question`,
+`get_question` and the five one-question edits, and in the server's instructions.
+
+The revision `upload_quiz` returns came from no such change either, so `get_quiz` is read
+before the first change to an uploaded set. This narrows ADR 0012, which had `set_status`
+take the revision the upload returned.
+
+### The admin read says how many attempts are open
+
+`GET /quiz/api/admin/sets/{id}` gains `open_attempt_count`, beside `attempt_count`. It is
+the attempts on the set that are in progress and not past their deadline, by the server's
+clock at the read:
+
+- an **untimed** attempt has no deadline, so it is open until it is submitted;
+- a **paused** attempt is open whatever its deadline, because its clock is frozen;
+- an attempt **at or past its deadline** is not open, even while its row still says in
+  progress: a row is closed only when its solver next reads it. The few seconds of grace a
+  late answer is given do not make it open.
+
+The field needs no migration and changes no other field or route. An app that does not
+send it is an older one, and the tools then give the total and say that the app does not
+say how many are still open.
+
+### How a question edit is sent
 
 The four tools for one existing question read it and send the whole question back,
 because the route replaces a question whole. The question never passes through the
@@ -110,10 +150,9 @@ No tool returns a question's text. Each returns the set's name, status, visibili
 
 - for a question: its position, new `version`, and its outline row before and after
   (kind, the start of the prompt, option count, correct count);
-- the spread of correct counts across the set before and after, and the house-style
-  warnings `validate_quiz` would give the set as it now is;
-- `attempts`: how many attempts have been started on the set, and that each keeps its
-  paper and is not re-marked;
+- the spread of correct counts across the set before and after;
+- `attempts`: how many attempts have been started on the set, how many are still open, and
+  that each keeps its paper and is not re-marked;
 - `changed_meanwhile`, when another save landed between the tool's read and its own:
   the edit was saved, and the counts are of the set as the tool read it.
 
@@ -136,9 +175,11 @@ No tool returns a question's text. Each returns the set's name, status, visibili
   key, its name and its deadline. A finished attempt keeps its score, and one in
   progress is marked against the key it started with. `set_correct_options` says so in
   its description, and every edit's answer says how many attempts the set has.
-- **The app does not say how many attempts are open.** The admin read has
-  `attempt_count`, which counts every attempt. So `set_time_limit` reports that count
-  and says the number still open is not known, rather than guessing.
+- **`set_time_limit` says how many attempts are open and unaffected**, and so does every
+  other edit, from the app's `open_attempt_count`. It is the count at the tool's read: an
+  attempt started or submitted a moment later is not in it.
+- **A session that mixes one-question edits with a delete reads `get_quiz` once more.**
+  That is the cost of the rule on which revision may be sent.
 - **An edit to a published set is live at once for signed-in solvers**, who meet it in
   the next attempt they start. A signed-out visitor of a public set may see the old
   copy for up to a minute, because the public routes are cached for 60 seconds
@@ -155,7 +196,7 @@ No tool returns a question's text. Each returns the set's name, status, visibili
   `set_time_limit` and `set_correct_options`, on its own private draft under the test
   topic. They cover both kinds of save. The other seven are refused by the live guard
   and are tested offline.
-- The server's instructions grew by one paragraph and are 3,748 characters, under the
+- The server's instructions grew by one paragraph and are 3,849 characters, under the
   4,096 a harness shows.
 
 ## Alternatives rejected

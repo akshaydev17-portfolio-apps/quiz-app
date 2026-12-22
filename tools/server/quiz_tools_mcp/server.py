@@ -65,8 +65,10 @@ CHANGES = ToolAnnotations(readOnlyHint=False, destructiveHint=True)   # alters a
 SetId = Annotated[int, Field(ge=1, description="The quiz set's id, a whole number, as list_quizzes shows it.")]
 # strict: a revision is what a write is checked against, so "1" or true is refused, not read as 1
 Revision = Annotated[int, Field(ge=1, strict=True, description=(
-    "The set's revision as get_quiz last showed it, or as the last change to the set returned it: a whole number "
-    "that goes up each time the set changes. If the set is no longer at it, nothing is changed."))]
+    "The set's revision, a whole number that goes up each time the set changes: the one get_quiz last showed, or one "
+    "returned since by a change that itself took a revision. Send no other: a revision returned by get_question, or by "
+    "an edit that takes a question's version, does not vouch for an outline read earlier, so call get_quiz again "
+    "first. If the set is no longer at the revision sent, nothing is changed."))]
 
 
 class Place(BaseModel):
@@ -98,8 +100,9 @@ EARLIER_INSTRUCTIONS_LIMIT = 2048
 EDITS = (
     "Edits in place: rename_quiz, set_time_limit, add_question and delete_question take the set's revision; "
     "replace_question, set_correct_options, add_options, delete_options and set_written_answer change one question "
-    "and take its version, which get_question shows. replace_question and add_question need the guide first. An "
-    "edit to a published set is live at once, and attempts already taken are never re-marked."
+    "and take its version, which get_question shows. A revision from get_question or a one-question edit does not "
+    "vouch for an outline read earlier: call get_quiz again before delete_question. replace_question and "
+    "add_question need the guide first. An edit to a published set is live at once, and no past attempt is re-marked."
 )
 
 
@@ -111,9 +114,8 @@ def instructions(app_url: str) -> str:
         "Reads and changes the quiz sets of the quiz app (The Quiz Room) as the signed-in admin, and holds the "
         "house rules for writing a quiz. list_quizzes shows what exists; get_quiz gives one set's settings, its "
         "revision and an outline of its questions; get_question gives one question in full; export_quiz writes a "
-        "whole set to a file rather than returning it; validate_quiz checks a quiz JSON file with the app's own "
-        "rules; list_topics shows the topics and subtopics with their slugs. Questions are numbered from 1 in "
-        "authored order.\n\n"
+        "whole set to a file; validate_quiz checks a quiz JSON file with the app's own rules; list_topics shows the "
+        "topics and subtopics with their slugs. Questions are numbered from 1 in authored order.\n\n"
         f"{DIRECTIVE}\n\n{first_login(sign_in_url(app_url))}\n\n"
         "Use a tool that changes the app only when the person asked for that change. upload_quiz adds a quiz "
         "file as a new draft and is refused until quiz_authoring_guide has been called in this session. set_status "
@@ -245,8 +247,9 @@ def build_server(api: Api) -> FastMCP:
         choice question its prompt, explanation, points and options (each with body and correct); for a
         written ('subjective') one its prompt, explanation, model_answer and key_points. With it come the
         question's version, which a tool that changes this question takes (it changes each time the question
-        is changed or moved), and the set's revision; each is left out only when an older app does not send
-        it. Options are numbered from 1 in the order shown here. Admins only."""
+        is changed or moved), and the set's revision, which does not vouch for an outline read earlier: call
+        get_quiz again before a change that takes a revision. Each is left out only when an older app does not
+        send it. Options are numbered from 1 in the order shown here. Admins only."""
         detail = client.read_set(api, set_id)
         question = quiz.question_at(detail, position)
         return {"set_id": detail.get("id"), "position": position, "of": len(detail.get("questions") or []),
@@ -376,12 +379,13 @@ def build_server(api: Api) -> FastMCP:
         """Changes the time allowed for a quiz set: whole minutes for the whole set, or null for an untimed
         set. The new limit applies to attempts started from now on, at once for a published set. An attempt
         already started keeps the deadline it was given when it started (a pause still extends it), so it is
-        neither cut short nor lengthened. The app counts the attempts started on a set and does not say how many
-        are still open, and the answer says so. Needs the revision get_quiz showed: if the set has changed since,
-        nothing is changed and the answer says to read it again. Returns the set's id, name, topic, subtopic,
-        status, visibility, reveal_answers, question_count, time_limit_minutes, time_limit_minutes_was,
-        signed_out_visitors_see, attempts (how many have been started, and that each keeps its deadline) and its
-        new revision. Admins only."""
+        neither cut short nor lengthened, and the answer says how many attempts are open: in progress and not past
+        their deadline, an untimed or a paused one included. An older app does not send that number, and the
+        answer then says so. Needs the revision get_quiz showed: if the set has changed since, nothing is
+        changed and the answer says to read it again. Returns the set's id, name, topic, subtopic, status,
+        visibility, reveal_answers, question_count, time_limit_minutes, time_limit_minutes_was,
+        signed_out_visitors_see, attempts (how many have been started, how many are open, and that each keeps
+        its deadline) and its new revision. Admins only."""
         detail = at_revision(set_id, revision)
         answered = client.save_settings(api, set_id, {"time_limit_minutes": minutes}, revision)
         return {**quiz.after_a_write(detail), "time_limit_minutes": minutes,
@@ -408,9 +412,8 @@ def build_server(api: Api) -> FastMCP:
         again. Returns the set's id, name, topic, subtopic, status, visibility, reveal_answers, the new
         question_count, the new question's position and version, question (its outline row: kind, the start of
         its prompt, option and correct counts), correct_count_spread_was and correct_count_spread (how many
-        choice questions have 1 correct option, how many 2, and so on, before and after), warnings (the
-        house-style warnings validate_quiz would give the set now), signed_out_visitors_see, attempts and the
-        set's new revision. Admins only."""
+        choice questions have 1 correct option, how many 2, and so on, before and after),
+        signed_out_visitors_see, attempts and the set's new revision. Admins only."""
         edits.new_question(question, "the new question")
         detail = at_revision(set_id, revision)
         answered = client.add_question(api, set_id, question, revision)
@@ -424,11 +427,14 @@ def build_server(api: Api) -> FastMCP:
         In a published set the question is gone at once from every attempt started from now on, and within a
         minute from what visitors who are not signed in see of a public set. Attempts already started keep it, and are marked on
         it. Needs the revision get_quiz showed: if the set has changed since, nothing is deleted and the answer
-        says to read it again, so a position can never land on a list that has shifted. Returns the set's id,
-        name, topic, subtopic, status, visibility, reveal_answers, the new question_count, deleted (the outline
-        row of the question that was deleted: check it is the one meant), renumbered (which questions moved),
-        correct_count_spread_was and correct_count_spread, warnings, signed_out_visitors_see, attempts and the
-        set's new revision. Admins only."""
+        says to read it again. Take the position and the revision from the same get_quiz: a revision returned by
+        get_question, or by an edit that takes a question's version, does not vouch for an outline read earlier,
+        and sent with a position from that outline it can delete a different question. After one of those, call
+        get_quiz again first. A revision returned by a change that itself took one may be sent, with positions
+        counted after that change. Returns the set's id, name, topic, subtopic, status, visibility,
+        reveal_answers, the new question_count, deleted (the outline row of the question that was deleted: check
+        it is the one meant), renumbered (which questions moved), correct_count_spread_was and
+        correct_count_spread, signed_out_visitors_see, attempts and the set's new revision. Admins only."""
         detail = at_revision(set_id, revision)
         edits.last_question(detail, position)
         answered = client.delete_question(api, set_id, position, revision)
@@ -460,9 +466,9 @@ def build_server(api: Api) -> FastMCP:
         status, visibility, reveal_answers, question_count, the question's position, its new version and
         version_was, question and question_was (its outline row after and before: kind, the start of its
         prompt, option and correct counts), correct_count_spread_was and correct_count_spread (how many choice
-        questions have 1 correct option, how many 2, and so on), warnings (the house-style warnings
-        validate_quiz would give the set now), signed_out_visitors_see, attempts and the set's new revision.
-        Admins only."""
+        questions have 1 correct option, how many 2, and so on), signed_out_visitors_see, attempts and the
+        set's new revision, which does not vouch for an outline read earlier: call get_quiz again before a
+        change that takes a revision. Admins only."""
         edits.new_question(question, f"question {position}")
         return change_question(set_id, position, version, lambda was: question)
 
@@ -487,8 +493,10 @@ def build_server(api: Api) -> FastMCP:
         is changed and the answer says to read it again. Returns the set's id, name, topic, subtopic, status,
         visibility, reveal_answers, question_count, the question's position, its new version and version_was,
         question and question_was (its outline row after and before, with option and correct counts),
-        correct_count_spread_was and correct_count_spread, warnings, signed_out_visitors_see, attempts (how many
-        have been started, none of them re-marked) and the set's new revision. Admins only."""
+        correct_count_spread_was and correct_count_spread, signed_out_visitors_see, attempts (how many
+        have been started and how many are open, none of them re-marked) and the set's new revision, which does
+        not vouch for an outline read earlier: call get_quiz again before a change that takes a revision. Admins
+        only."""
         return change_question(set_id, position, version, lambda was: edits.with_correct(was, position, correct))
 
     @tool(CHANGES)
@@ -513,8 +521,9 @@ def build_server(api: Api) -> FastMCP:
         moved since, nothing is changed and the answer says to read it again. Returns the set's id, name, topic,
         subtopic, status, visibility, reveal_answers, question_count, the question's position, its new version
         and version_was, question and question_was (its outline row after and before, with option and correct
-        counts), correct_count_spread_was and correct_count_spread, warnings, signed_out_visitors_see, attempts
-        and the set's new revision. Admins only."""
+        counts), correct_count_spread_was and correct_count_spread, signed_out_visitors_see, attempts and the
+        set's new revision, which does not vouch for an outline read earlier: call get_quiz again before a
+        change that takes a revision. Admins only."""
         return change_question(set_id, position, version,
                                lambda was: edits.with_options_added(was, position, options, at))
 
@@ -536,8 +545,9 @@ def build_server(api: Api) -> FastMCP:
         moved since, nothing is changed and the answer says to read it again. Returns the set's id, name, topic,
         subtopic, status, visibility, reveal_answers, question_count, the question's position, its new version
         and version_was, question and question_was (its outline row after and before, with option and correct
-        counts), correct_count_spread_was and correct_count_spread, warnings, signed_out_visitors_see, attempts
-        and the set's new revision. Admins only."""
+        counts), correct_count_spread_was and correct_count_spread, signed_out_visitors_see, attempts and the
+        set's new revision, which does not vouch for an outline read earlier: call get_quiz again before a
+        change that takes a revision. Admins only."""
         return change_question(set_id, position, version,
                                lambda was: edits.without_options(was, position, option_positions))
 
@@ -561,8 +571,9 @@ def build_server(api: Api) -> FastMCP:
         has been changed or moved since, nothing is changed and the answer says to read it again. Returns the
         set's id, name, topic, subtopic, status, visibility, reveal_answers, question_count, the question's
         position, its new version and version_was, question and question_was (its outline row),
-        correct_count_spread_was and correct_count_spread, warnings, signed_out_visitors_see, attempts and the
-        set's new revision. Admins only."""
+        correct_count_spread_was and correct_count_spread, signed_out_visitors_see, attempts and the
+        set's new revision, which does not vouch for an outline read earlier: call get_quiz again before a
+        change that takes a revision. Admins only."""
         return change_question(set_id, position, version,
                                lambda was: edits.with_model_answer(was, position, model_answer))
 

@@ -313,7 +313,8 @@ def admin_moved(info: QuizSetInfo, moved: Moved) -> dict:
 
 
 def admin_set_detail(
-    info: QuizSetInfo, questions: list[QuestionImport], versions: list[int], attempt_count: int
+    info: QuizSetInfo, questions: list[QuestionImport], versions: list[int], attempt_count: int,
+    open_attempt_count: int,
 ) -> dict:
     """Everything the editor needs: set props plus questions with their answer key.
 
@@ -323,12 +324,17 @@ def admin_set_detail(
 
     ``question_versions`` holds each question's version, in the questions' order: what a
     save sends back with a question to say which version of it was read (ADR 0024). They
-    are beside the questions, not inside them, so a question stays in its import shape."""
+    are beside the questions, not inside them, so a question stays in its import shape.
+
+    ``attempt_count`` is every attempt started on the set. ``open_attempt_count`` is those
+    in progress and not past their deadline: an untimed attempt in progress counts, a paused
+    one counts whatever its deadline, and one past its deadline does not."""
     return {
         "id": info.id,
         "name": info.name,
         "revision": info.revision,
         "attempt_count": attempt_count,
+        "open_attempt_count": open_attempt_count,
         "topic": info.topic_name,
         "topic_slug": info.topic_slug,
         "subtopic": info.subtopic_name,
