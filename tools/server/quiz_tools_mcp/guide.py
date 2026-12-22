@@ -17,9 +17,9 @@ import threading
 
 GUIDE_TOOL = "quiz_authoring_guide"
 
-#: The tools that put quiz content into the app. Each is refused until the guide has been
-#: called. ``replace_question`` and ``add_question`` are tools of a later step, named here
-#: so that they are held to this from the moment they are registered.
+#: The tools that put quiz content into the app: a whole quiz file, a question in place of
+#: another, a question added to a set. Each is refused until the guide has been called. A
+#: tool registered under one of these names is held to this by the registration itself.
 GUIDE_FIRST = frozenset({"upload_quiz", "replace_question", "add_question"})
 
 

@@ -95,14 +95,14 @@ def test_a_new_server_has_handed_out_no_guide_whatever_another_one_did(ready):
 
 
 def test_the_gate_holds_the_tools_that_put_quiz_content_into_the_app_and_no_other(app):
-    """``upload_quiz`` now; ``replace_question`` and ``add_question`` are named for the step that adds them."""
+    """``upload_quiz``, ``replace_question`` and ``add_question``: each is a tool the server has."""
     assert GUIDE_FIRST == {"upload_quiz", "replace_question", "add_question"}
-    assert GUIDE_FIRST & {tool.name for tool in listed(app)} == {"upload_quiz"}
+    assert GUIDE_FIRST <= {tool.name for tool in listed(app)}
     gate = GuideGate()
     for tool in sorted(GUIDE_FIRST):
         with pytest.raises(GuideNotRead, match=f"{tool} puts quiz content into the app"):
             gate.require(tool)
-    for tool in ("whoami", "get_quiz", "export_quiz", "validate_quiz", "set_status", "set_visibility", "quiz_authoring_guide"):
+    for tool in sorted({tool.name for tool in listed(app)} - GUIDE_FIRST):
         gate.require(tool)
     gate.handed_out()
     for tool in sorted(GUIDE_FIRST):

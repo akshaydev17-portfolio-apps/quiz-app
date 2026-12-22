@@ -2,19 +2,25 @@
 
 ``ROUTES`` is everything this client can send (docs/adr/0012). Four reads: who is
 signed in, the admin's list of sets, one set, and the topics and subtopics there are.
-Five writes, each a ``POST``: a new set imported as a draft, a set published, a set
-archived, a set's visibility, and a set moved to a topic and subtopic (docs/adr/0018).
-``send`` refuses any other method or address before a session is fetched, and
-``urllib_send``, the one function that opens a connection, makes a ``GET`` with no body
-or a ``POST`` with one and nothing else. So this server cannot edit a set's questions,
-clone a set or delete one: no ``PUT`` and no ``DELETE`` can leave it. The evaluator routes under
+Five writes that are each a ``POST``: a new set imported as a draft, a set published, a set
+archived, a set's visibility, and a set moved to a topic and subtopic (docs/adr/0018). And
+one ``PATCH``, the save of what changed in a set (docs/adr/0024), which the functions
+here send in four shapes and no other: a title or a time limit, one question replaced,
+one question added at the end, one question deleted (docs/adr/0025). ``send`` refuses any
+other method or address before a session is fetched, and ``urllib_send``, the one
+function that opens a connection, makes a ``GET`` with no body or a ``POST`` or ``PATCH``
+with one and nothing else. So this server cannot replace a whole set, clone a set or
+delete one: no ``PUT`` and no ``DELETE`` can leave it. The evaluator routes under
 ``/admin/evaluators`` handle provider API keys and are not in ``ROUTES``, nor is any
 route that is not listed here; a set's id is checked to be a whole number before it goes
 into a path, so no argument can turn into another address.
 
 A write that changes a set names the revision its caller read (docs/adr/0015); the app
 answers 409 with ``code`` ``stale_revision``, having written nothing, when the set has
-been written since. ``ApiError.code`` carries that.
+been written since. A save of one question names the version read for that question
+instead (docs/adr/0024), and is answered 409 with ``code`` ``stale_questions``, having
+written nothing, when that question has been written or moved since. ``ApiError.code``
+carries either.
 
 What a client that is not a browser has to send, found against the live app
 (docs/adr/0013):
@@ -39,13 +45,14 @@ from .session import Session
 
 USER_AGENT = "quiz-tools-mcp/0.1"
 TIMEOUT_SECONDS = 30
-METHODS = frozenset({"GET", "POST"})
+METHODS = frozenset({"GET", "POST", "PATCH"})
 _ID = r"[0-9]{1,15}"  # a set's id, as the app's own router reads one
 ROUTES = tuple((method, re.compile(pattern)) for method, pattern in (
     ("GET", r"/me"),
     ("GET", r"/admin/sets"),
     ("GET", rf"/admin/sets/{_ID}"),
     ("POST", r"/admin/sets"),                        # import: a new set, as a draft
+    ("PATCH", rf"/admin/sets/{_ID}"),                # save: only what changed in a set
     ("POST", rf"/admin/sets/{_ID}/publish"),
     ("POST", rf"/admin/sets/{_ID}/archive"),
     ("POST", rf"/admin/sets/{_ID}/visibility"),
@@ -56,9 +63,15 @@ ROUTES = tuple((method, re.compile(pattern)) for method, pattern in (
 STATUS_ROUTES = {"published": "publish", "archived": "archive"}
 VISIBILITIES = ("public", "private")
 STALE = "stale_revision"
+STALE_QUESTIONS = "stale_questions"
+#: The set's own fields a save from here may name: what ``rename_quiz`` and ``set_time_limit`` change.
+SETTINGS_SAVED = ("title", "time_limit_minutes")
 #: Said when a write got no answer that settles whether the app took it.
 UNSURE = ("It is not known whether the app received this. Before sending it again, call list_quizzes (and get_quiz "
           "for a set) to see what the app holds now: an upload sent twice makes two sets.")
+
+
+NO_BODY = "a GET carries no body and a write always carries one: nothing was sent"
 
 
 @dataclass(frozen=True)
@@ -92,13 +105,13 @@ _opener = urllib.request.build_opener(_NoRedirect)
 
 
 def urllib_send(method: str, url: str, headers: dict[str, str], body: bytes | None = None) -> Response:
-    """One ``GET`` with no body, or one ``POST`` with one; no redirects followed. Raises
-    ``ApiError(0)`` for anything else, before a connection is opened, and ``NoAnswer``
-    when there is no answer or it cannot be read in full."""
+    """One ``GET`` with no body, or one ``POST`` or ``PATCH`` with one; no redirects followed.
+    Raises ``ApiError(0)`` for anything else, before a connection is opened, and
+    ``NoAnswer`` when there is no answer or it cannot be read in full."""
     if method not in METHODS:
-        raise ApiError(0, f"{method} is not something this server sends: only GET and POST")
+        raise ApiError(0, f"{method} is not something this server sends: only GET, POST and PATCH")
     if (method == "GET") != (body is None):
-        raise ApiError(0, "a GET carries no body and a POST always carries one: nothing was sent")
+        raise ApiError(0, NO_BODY)
     request = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
         try:
@@ -141,8 +154,13 @@ def send(api: Api, method: str, path: str, body: dict | None = None) -> Response
     if method not in METHODS or not any(m == method and pattern.fullmatch(path) for m, pattern in ROUTES):
         raise ApiError(0, f"{method} {path} is not something this server does")
     if (method == "GET") != (body is None):
-        raise ApiError(0, "a GET carries no body and a POST always carries one: nothing was sent")
-    data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        raise ApiError(0, NO_BODY)
+    try:
+        data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:  # half of a surrogate pair: JSON can escape it, a request cannot carry it
+        raise ApiError(0, "a text in this has half of an escaped character pair in it, such as \\ud83d without "
+                          "its second half, so it cannot be sent to the app: nothing was sent. Write the whole "
+                          "character, or remove the escape.") from None
     url = f"{api.app_url}/api{path}"
     token = api.session.token()
     response = api.send(method, url, headers_for(token, data), data)
@@ -178,12 +196,15 @@ def call(api: Api, path: str) -> dict:
     return answer_of(send(api, "GET", path))
 
 
-def write(api: Api, path: str, body: dict) -> dict:
-    """The JSON the app answers ``POST path`` with. Raises ``ApiError`` for anything but
-    success. When the failure does not settle whether the app took the write (no answer,
-    a server error, a success that cannot be read), the error says so and what to check."""
+def write(api: Api, path: str, body: dict, method: str = "POST") -> dict:
+    """The JSON the app answers ``method path`` with (a ``POST`` unless told a ``PATCH``).
+    Raises ``ApiError`` for anything but success. When the failure does not settle whether
+    the app took the write (no answer, a server error, a success that cannot be read), the
+    error says so and what to check."""
+    if method == "GET":
+        raise ApiError(0, "a write is never a GET: nothing was sent")
     try:
-        return answer_of(send(api, "POST", path, body))
+        return answer_of(send(api, method, path, body))
     except ApiError as failure:
         if isinstance(failure, NoAnswer) or failure.status >= 500 or 200 <= failure.status < 300:
             raise ApiError(failure.status, f"{failure.message}. {UNSURE}", failure.code) from None
@@ -200,6 +221,36 @@ def checked_revision(revision: object) -> int:
     if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
         raise ApiError(0, f"{revision!r} is not a set's revision: a whole number from 1, as get_quiz shows it")
     return revision
+
+
+def checked_position(position: object) -> int:
+    if not isinstance(position, int) or isinstance(position, bool) or position < 1:
+        raise ApiError(0, f"{position!r} is not a question's position: a whole number from 1, as get_quiz's outline shows it")
+    return position
+
+
+def checked_version(version: object) -> int:
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise ApiError(0, f"{version!r} is not a question's version: a whole number from 1, as get_question shows it")
+    return version
+
+
+def checked_minutes(minutes: object) -> int | None:
+    if minutes is not None and (not isinstance(minutes, int) or isinstance(minutes, bool) or minutes < 1):
+        raise ApiError(0, f"{minutes!r} is not a time limit: whole minutes from 1, or null for none")
+    return minutes
+
+
+def checked_title(title: object) -> str | None:
+    if title is not None and (not isinstance(title, str) or not title.strip()):
+        raise ApiError(0, "a title is a text that is not blank, or null for none: nothing was sent")
+    return title
+
+
+def checked_question(question: object) -> dict:
+    if not isinstance(question, dict):
+        raise ApiError(0, "a question is an object, in the shape a quiz file holds one: nothing was sent")
+    return question
 
 
 def me(api: Api) -> dict:
@@ -253,3 +304,42 @@ def set_visibility(api: Api, set_id: int, visibility: str, revision: int) -> dic
         raise ApiError(0, f"{visibility!r} is not a visibility: one of {', '.join(VISIBILITIES)}")
     return write(api, f"/admin/sets/{checked_id(set_id)}/visibility",
                  {"visibility": visibility, "revision": checked_revision(revision)})
+
+
+def save(api: Api, set_id: int, change: dict) -> dict:
+    """Saves ``change``, which names only what changed in the set (docs/adr/0024):
+    ``{id, name, revision, questions: [{position, version}]}``, the revision being the one
+    this save made and the questions the ones it wrote or moved, each at that revision as
+    its version. Admins only. The four functions below are its only callers: each builds
+    one shape of ``change`` and nothing else, so no argument of a tool becomes a field of it."""
+    return write(api, f"/admin/sets/{checked_id(set_id)}", change, method="PATCH")
+
+
+def save_settings(api: Api, set_id: int, settings: dict, revision: int) -> dict:
+    """Changes the fields of ``SETTINGS_SAVED`` that ``settings`` names, on a set that is
+    still at ``revision``, and leaves every other field as it is."""
+    unknown = sorted(name for name in settings if name not in SETTINGS_SAVED)
+    if unknown or not settings:
+        raise ApiError(0, f"only {' and '.join(SETTINGS_SAVED)} are changed from here, one or both: nothing was sent")
+    checked = {"title": checked_title, "time_limit_minutes": checked_minutes}
+    return save(api, set_id, {"revision": checked_revision(revision),
+                              "settings": {name: checked[name](value) for name, value in settings.items()}})
+
+
+def save_question(api: Api, set_id: int, position: int, version: int, question: dict) -> dict:
+    """Replaces the question at ``position`` (from 1) with ``question`` (import shape), when
+    it is still at ``version``, and touches no other question. It names no revision: a
+    change to another question of the set in between does not refuse it."""
+    return save(api, set_id, {"questions": [{"position": checked_position(position), "version": checked_version(version),
+                                             "question": checked_question(question)}]})
+
+
+def add_question(api: Api, set_id: int, question: dict, revision: int) -> dict:
+    """Adds ``question`` (import shape) at the end of a set that is still at ``revision``."""
+    return save(api, set_id, {"revision": checked_revision(revision), "add": [{"question": checked_question(question)}]})
+
+
+def delete_question(api: Api, set_id: int, position: int, revision: int) -> dict:
+    """Deletes the question at ``position`` (from 1) of a set that is still at ``revision``;
+    the questions after it move up by one."""
+    return save(api, set_id, {"revision": checked_revision(revision), "delete": [checked_position(position)]})

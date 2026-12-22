@@ -2,11 +2,18 @@
 
 The reads (docs/adr/0012): who is signed in, the list of sets, one set as an outline, one
 question, a set exported to a file, a quiz file checked by the app's own validator, the
-topics and subtopics there are, and the guide to writing a quiz (``guide``). The writes:
-``upload_quiz`` adds a quiz file as a new draft, ``set_status`` publishes or archives a
-set, ``set_visibility`` makes one public or private, and ``move_quiz`` moves one to
-another topic and subtopic (docs/adr/0018). ``client`` can send the app those five
-``POST``s and nothing else that changes it.
+topics and subtopics there are, and the guide to writing a quiz (``guide``). The first
+writes: ``upload_quiz`` adds a quiz file as a new draft, ``set_status`` publishes or
+archives a set, ``set_visibility`` makes one public or private, and ``move_quiz`` moves
+one to another topic and subtopic (docs/adr/0018). ``client`` sends the app five
+``POST``s for those.
+
+The edits to a set in place (docs/adr/0025, ``edits``): ``rename_quiz`` and
+``set_time_limit`` change one field of a set; ``add_question`` and ``delete_question``
+change its list of questions; ``replace_question``, ``set_correct_options``,
+``add_options``, ``delete_options`` and ``set_written_answer`` change one question. Each
+is one ``PATCH`` that names only what changed, and ``client`` can send nothing else that
+changes the app.
 
 A whole set is never a tool argument or a tool result: a median set is about 15,000
 tokens. ``get_quiz`` returns its settings and an outline, ``get_question`` one question,
@@ -17,7 +24,8 @@ or what the app made of it, never the file's content.
 Two rules hold the writes. A tool that puts quiz content into the app is refused until
 the guide has been called in this session (``guide.GuideGate``). A tool that changes a
 set takes the revision the caller read and changes nothing when the set has moved on
-(docs/adr/0015).
+(docs/adr/0015); a tool that changes one question takes that question's version instead,
+so that a change to another question of the same set does not refuse it (docs/adr/0024).
 """
 
 from __future__ import annotations
@@ -36,6 +44,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import client, quiz
 from .client import Api, ApiError
+from . import edits
 from .guide import DIRECTIVE, ESSENTIALS, GUIDE, GuideGate, GuideNotRead
 from .session import Session, SignInError, first_login
 
@@ -84,6 +93,16 @@ INSTRUCTIONS_LIMIT = 4096
 EARLIER_INSTRUCTIONS_LIMIT = 2048
 
 
+#: What the instructions say of the tools that edit a set in place. It comes after what every
+#: harness must show (the guide, the sign-in, the answer key), and before the list of rules.
+EDITS = (
+    "Edits in place: rename_quiz, set_time_limit, add_question and delete_question take the set's revision; "
+    "replace_question, set_correct_options, add_options, delete_options and set_written_answer change one question "
+    "and take its version, which get_question shows. replace_question and add_question need the guide first. An "
+    "edit to a published set is live at once, and attempts already taken are never re-marked."
+)
+
+
 def instructions(app_url: str) -> str:
     """What a harness shows the model before any call. What it must act on comes first (read
     the guide before writing, validate before upload, how the first sign-in goes), then the
@@ -96,7 +115,7 @@ def instructions(app_url: str) -> str:
         "rules; list_topics shows the topics and subtopics with their slugs. Questions are numbered from 1 in "
         "authored order.\n\n"
         f"{DIRECTIVE}\n\n{first_login(sign_in_url(app_url))}\n\n"
-        "Four tools change the app; use one only when the person asked for that change. upload_quiz adds a quiz "
+        "Use a tool that changes the app only when the person asked for that change. upload_quiz adds a quiz "
         "file as a new draft and is refused until quiz_authoring_guide has been called in this session. set_status "
         "publishes or archives a set, set_visibility makes it public or private and move_quiz moves it to another "
         "topic and subtopic: each takes the revision get_quiz showed and changes nothing if the set has changed "
@@ -104,6 +123,7 @@ def instructions(app_url: str) -> str:
         "topic or subtopic, which nothing can delete. A set that is published and public is "
         "shown to visitors who are not signed in, with its answer key when reveal_answers is on: tell the person "
         "before publishing a public set or making a published one public.\n\n"
+        f"{EDITS}\n\n"
         f"{ESSENTIALS}"
     )
 
@@ -120,6 +140,8 @@ def explained(failure: ApiError) -> str:
         return f"{failure.message} (list_quizzes shows the sets there are)"
     if failure.status == 409 and failure.code == client.STALE:
         return f"{failure.message}. {READ_AGAIN}"
+    if failure.status == 409 and failure.code == client.STALE_QUESTIONS:
+        return f"{failure.message}. {edits.READ_AGAIN}"
     if failure.status == 422:
         return f"the quiz app refused this as invalid, so nothing was written: {failure.message}"
     return str(failure)
@@ -169,8 +191,8 @@ def build_server(api: Api) -> FastMCP:
         """The house rules for writing a quiz set for this app: the steps, the audience, all thirteen craft
         rules each with its check, the critic pass by a fresh reviewer, the rules for quizzing code, the
         justification sidecar and the shape of a quiz file. Call it before writing or rewriting any quiz or
-        any question, and follow it; upload_quiz is refused until it has been called in this session. Sends
-        nothing to the app and needs no sign-in."""
+        any question, and follow it; upload_quiz, replace_question and add_question are refused until it has
+        been called in this session. Sends nothing to the app and needs no sign-in."""
         gate.handed_out()
         return GUIDE
 
@@ -221,11 +243,14 @@ def build_server(api: Api) -> FastMCP:
     ) -> dict:
         """One question of a quiz set in full, with its answer key, in the shape a quiz file holds it: for a
         choice question its prompt, explanation, points and options (each with body and correct); for a
-        written ('subjective') one its prompt, explanation, model_answer and key_points. With it comes the
-        set's revision, left out only when an older app does not send it. Admins only."""
+        written ('subjective') one its prompt, explanation, model_answer and key_points. With it come the
+        question's version, which a tool that changes this question takes (it changes each time the question
+        is changed or moved), and the set's revision; each is left out only when an older app does not send
+        it. Options are numbered from 1 in the order shown here. Admins only."""
         detail = client.read_set(api, set_id)
+        question = quiz.question_at(detail, position)
         return {"set_id": detail.get("id"), "position": position, "of": len(detail.get("questions") or []),
-                **quiz.optional(detail, ("revision",)), "question": quiz.question_at(detail, position)}
+                **edits.version_shown(detail, position), **quiz.optional(detail, ("revision",)), "question": question}
 
     @tool(ADDS)
     def export_quiz(
@@ -299,6 +324,242 @@ def build_server(api: Api) -> FastMCP:
             result = {**quiz.after_a_write(detail), **quiz.optional(detail, ("revision",))}
         return {**result, "written": checked["written"], "options": checked["options"],
                 "warnings": checked["warnings"], "edit_url": f"{api.app_url}/admin/edit?id={set_id}"}
+
+    # ── the edits to a set in place (docs/adr/0025) ──────────────────────────
+    # Each is one save that names only what changed. A change to a set's own field, or to its
+    # list of questions, is checked against the set's revision; a change to one question is
+    # checked against that question's version and against nothing else.
+
+    def change_question(set_id: int, position: int, version: int, change: Callable[[dict], dict]) -> dict:
+        """Reads the set, takes the question at ``position`` when it is still at ``version``, and saves
+        what ``change`` makes of it and no other question. A ``change`` that refuses leaves nothing sent.
+        The app checks the version again inside the save, which is the check that decides."""
+        detail = client.read_set(api, set_id)
+        question = change(edits.at_version(detail, position, version))
+        answered = client.save_question(api, set_id, position, version, question)
+        return edits.question_saved(detail, position, question, answered)
+
+    @tool(CHANGES)
+    def rename_quiz(
+        set_id: SetId,
+        title: Annotated[str | None, Field(description=(
+            "The set's new title, e.g. 'Embeddings: the basics'; or null to clear the title, which brings back the "
+            "name the app makes from the set's subtopic, difficulty, style and number. It has to be given, as one "
+            "or the other."))],
+        revision: Revision,
+    ) -> dict:
+        """Renames a quiz set by setting its title, or by clearing it. A set with a title is shown under that
+        title everywhere; a set with none is named by the app from its subtopic, difficulty, style and number
+        (e.g. 'Embeddings · Hard · Set 2'), and null brings that name back. Only the title changes: the topic and
+        subtopic, the questions, the status and the visibility stay as they are, and a topic or subtopic is not
+        renamed by this. A published set shows its new name to signed-in solvers at once and, when it is public,
+        to visitors who are not signed in within a minute. Attempts already started or finished keep the name
+        they were started under. Needs the revision get_quiz showed: if the set has changed since, nothing is
+        changed and the answer says to read it again. Returns the set's id, name, name_was, title, title_was,
+        topic, subtopic, status, visibility, reveal_answers, question_count, signed_out_visitors_see, attempts
+        (what becomes of attempts already started) and its new revision. Admins only."""
+        new = edits.title_of(title)  # a blank title is refused before the app is asked for anything
+        detail = at_revision(set_id, revision)
+        answered = client.save_settings(api, set_id, {"title": new}, revision)
+        return {**quiz.after_a_write(detail, name=answered.get("name", detail.get("name"))),
+                "name_was": detail.get("name"), "title": new, "title_was": detail.get("title"),
+                "attempts": edits.attempts(detail), **quiz.optional(answered, ("revision",))}
+
+    @tool(CHANGES)
+    def set_time_limit(
+        set_id: SetId,
+        minutes: Annotated[edits.Minutes | None, Field(description=(
+            "The time allowed for the whole set, in whole minutes from 1; or null for no time limit. It has to be "
+            "given, as one or the other. There is no time limit per question."))],
+        revision: Revision,
+    ) -> dict:
+        """Changes the time allowed for a quiz set: whole minutes for the whole set, or null for an untimed
+        set. The new limit applies to attempts started from now on, at once for a published set. An attempt
+        already started keeps the deadline it was given when it started (a pause still extends it), so it is
+        neither cut short nor lengthened. The app counts the attempts started on a set and does not say how many
+        are still open, and the answer says so. Needs the revision get_quiz showed: if the set has changed since,
+        nothing is changed and the answer says to read it again. Returns the set's id, name, topic, subtopic,
+        status, visibility, reveal_answers, question_count, time_limit_minutes, time_limit_minutes_was,
+        signed_out_visitors_see, attempts (how many have been started, and that each keeps its deadline) and its
+        new revision. Admins only."""
+        detail = at_revision(set_id, revision)
+        answered = client.save_settings(api, set_id, {"time_limit_minutes": minutes}, revision)
+        return {**quiz.after_a_write(detail), "time_limit_minutes": minutes,
+                "time_limit_minutes_was": detail.get("time_limit_minutes"),
+                "attempts": edits.attempts(detail), **quiz.optional(answered, ("revision",))}
+
+    @tool(CHANGES)
+    def add_question(
+        set_id: SetId,
+        question: Annotated[dict, Field(description=(
+            "The new question, in the shape a quiz file holds one. A choice question: {prompt, explanation, "
+            "options: [{body, correct}, ...]} with at least 2 options and at least 1 correct. A written one: "
+            "{type: 'subjective', prompt, explanation, model_answer, key_points: [...]} with 2 to 4 key points. "
+            "get_question shows one, and quiz_authoring_guide describes the shape and the rules."))],
+        revision: Revision,
+    ) -> dict:
+        """Adds one question to a quiz set, at the end; there is no adding in the middle. The question is held
+        to the app's own rules first: one it would refuse is refused, with every error, before anything is sent.
+        In a published set the new question is live at once: solvers get it in every attempt started from now
+        on, and when the set is public, visitors who are not signed in see it within a minute, with its answer
+        key when reveal_answers is on. Attempts already started keep the questions they started with. Write the question
+        to the house rules: this is refused until quiz_authoring_guide has been called in this session. Needs the
+        revision get_quiz showed: if the set has changed since, nothing is changed and the answer says to read it
+        again. Returns the set's id, name, topic, subtopic, status, visibility, reveal_answers, the new
+        question_count, the new question's position and version, question (its outline row: kind, the start of
+        its prompt, option and correct counts), correct_count_spread_was and correct_count_spread (how many
+        choice questions have 1 correct option, how many 2, and so on, before and after), warnings (the
+        house-style warnings validate_quiz would give the set now), signed_out_visitors_see, attempts and the
+        set's new revision. Admins only."""
+        edits.new_question(question, "the new question")
+        detail = at_revision(set_id, revision)
+        answered = client.add_question(api, set_id, question, revision)
+        return edits.question_added(detail, question, answered)
+
+    @tool(CHANGES)
+    def delete_question(set_id: SetId, position: edits.Position, revision: Revision) -> dict:
+        """Deletes one question of a quiz set, for good: the app keeps no copy and there is no undo, so call
+        get_question first if its text may be wanted again (or export_quiz for the whole set). The questions
+        after it move up by one, and each of those gets a new version. A set's only question cannot be deleted.
+        In a published set the question is gone at once from every attempt started from now on, and within a
+        minute from what visitors who are not signed in see of a public set. Attempts already started keep it, and are marked on
+        it. Needs the revision get_quiz showed: if the set has changed since, nothing is deleted and the answer
+        says to read it again, so a position can never land on a list that has shifted. Returns the set's id,
+        name, topic, subtopic, status, visibility, reveal_answers, the new question_count, deleted (the outline
+        row of the question that was deleted: check it is the one meant), renumbered (which questions moved),
+        correct_count_spread_was and correct_count_spread, warnings, signed_out_visitors_see, attempts and the
+        set's new revision. Admins only."""
+        detail = at_revision(set_id, revision)
+        edits.last_question(detail, position)
+        answered = client.delete_question(api, set_id, position, revision)
+        return edits.question_deleted(detail, position, answered)
+
+    @tool(CHANGES)
+    def replace_question(
+        set_id: SetId,
+        position: edits.Position,
+        version: edits.Version,
+        question: Annotated[dict, Field(description=(
+            "The whole new question, in the shape a quiz file holds one: nothing of the old one is kept. A choice "
+            "question: {prompt, explanation, options: [{body, correct}, ...]} with at least 2 options and at least "
+            "1 correct. A written one: {type: 'subjective', prompt, explanation, model_answer, key_points: [...]} "
+            "with 2 to 4 key points. get_question shows the one there now, and quiz_authoring_guide describes the "
+            "shape and the rules."))],
+    ) -> dict:
+        """Replaces one question of a quiz set with another, in the same position. This is how a choice
+        question becomes a written one or a written one a choice one, how a prompt or an explanation is
+        reworded, and how a written question's key_points are changed. The new question is held to the app's
+        own rules first: one it would refuse is refused, with every error, before anything is sent. In a
+        published set the change is live at once: solvers get the new question in every attempt started from
+        now on, and when the set is public, visitors who are not signed in see it within a minute, with its
+        answer key when reveal_answers is on. Attempts already started keep the old question and are marked on it; none is
+        re-marked. Write the question to the house rules: this is refused until quiz_authoring_guide has been
+        called in this session. Needs the question's version as get_question showed it: if the question has
+        been changed or moved since, nothing is changed and the answer says to read it again. A change to
+        another question of the set in between does not matter. Returns the set's id, name, topic, subtopic,
+        status, visibility, reveal_answers, question_count, the question's position, its new version and
+        version_was, question and question_was (its outline row after and before: kind, the start of its
+        prompt, option and correct counts), correct_count_spread_was and correct_count_spread (how many choice
+        questions have 1 correct option, how many 2, and so on), warnings (the house-style warnings
+        validate_quiz would give the set now), signed_out_visitors_see, attempts and the set's new revision.
+        Admins only."""
+        edits.new_question(question, f"question {position}")
+        return change_question(set_id, position, version, lambda was: question)
+
+    @tool(CHANGES)
+    def set_correct_options(
+        set_id: SetId,
+        position: edits.Position,
+        version: edits.Version,
+        correct: Annotated[edits.OptionPositions, Field(description=(
+            "Every option that is correct, by its number: options are numbered from 1 in the order get_question "
+            "shows them. At least one. Every option not named here becomes wrong."))],
+    ) -> dict:
+        """Corrects the answer key of one choice question: the options named become the correct ones and
+        every other option of the question becomes wrong. The options' text does not change. It does NOT
+        re-mark attempts already taken: a finished attempt keeps the score it got under the old key, and an
+        attempt in progress is still marked against the key it started with. Only attempts started from now on
+        use the corrected key, and the app has no way to re-mark the others. In a published set the corrected
+        key is used at once and, when the set is public and reveal_answers is on, shown within a minute to
+        visitors who are not signed in. The number of correct options may change, which changes what the question is worth
+        (2 marks per correct option): check correct_count_spread so the set still varies it. Needs the
+        question's version as get_question showed it: if the question has been changed or moved since, nothing
+        is changed and the answer says to read it again. Returns the set's id, name, topic, subtopic, status,
+        visibility, reveal_answers, question_count, the question's position, its new version and version_was,
+        question and question_was (its outline row after and before, with option and correct counts),
+        correct_count_spread_was and correct_count_spread, warnings, signed_out_visitors_see, attempts (how many
+        have been started, none of them re-marked) and the set's new revision. Admins only."""
+        return change_question(set_id, position, version, lambda was: edits.with_correct(was, position, correct))
+
+    @tool(CHANGES)
+    def add_options(
+        set_id: SetId,
+        position: edits.Position,
+        version: edits.Version,
+        options: Annotated[list[edits.NewOption], Field(min_length=1, description=(
+            "The options to add, each as {body, correct}: its text, and whether ticking it is right. They go "
+            "after the options the question has, in this order."))],
+    ) -> dict:
+        """Adds options to one choice question, after the ones it has. The options it has are not changed.
+        An added option that is correct raises the number of correct options and what the question is worth;
+        a wrong one should be a trap, not a giveaway, as the house rules ask. In a published set the new
+        options are live at once in every attempt started from now on, and for a public set, within a minute, in
+        what visitors who are not signed in see. Attempts already started keep the options they started with and are not
+        re-marked. Needs the question's version as get_question showed it: if the question has been changed or
+        moved since, nothing is changed and the answer says to read it again. Returns the set's id, name, topic,
+        subtopic, status, visibility, reveal_answers, question_count, the question's position, its new version
+        and version_was, question and question_was (its outline row after and before, with option and correct
+        counts), correct_count_spread_was and correct_count_spread, warnings, signed_out_visitors_see, attempts
+        and the set's new revision. Admins only."""
+        return change_question(set_id, position, version, lambda was: edits.with_options_added(was, position, options))
+
+    @tool(CHANGES)
+    def delete_options(
+        set_id: SetId,
+        position: edits.Position,
+        version: edits.Version,
+        option_positions: Annotated[edits.OptionPositions, Field(description=(
+            "The options to delete, by number: options are numbered from 1 in the order get_question shows them. "
+            "At least one."))],
+    ) -> dict:
+        """Deletes options from one choice question, for good; the options that stay keep their order and
+        are renumbered from 1. At least 2 options and at least 1 correct one must remain, or nothing is deleted.
+        Deleting a correct option lowers the number of correct options and what the question is worth. In a
+        published set the options are gone at once from every attempt started from now on, and for a public
+        set, within a minute, from what visitors who are not signed in see. Attempts already started keep them and are not
+        re-marked. Needs the question's version as get_question showed it: if the question has been changed or
+        moved since, nothing is changed and the answer says to read it again. Returns the set's id, name, topic,
+        subtopic, status, visibility, reveal_answers, question_count, the question's position, its new version
+        and version_was, question and question_was (its outline row after and before, with option and correct
+        counts), correct_count_spread_was and correct_count_spread, warnings, signed_out_visitors_see, attempts
+        and the set's new revision. Admins only."""
+        return change_question(set_id, position, version,
+                               lambda was: edits.without_options(was, position, option_positions))
+
+    @tool(CHANGES)
+    def set_written_answer(
+        set_id: SetId,
+        position: edits.Position,
+        version: edits.Version,
+        model_answer: Annotated[str, Field(description=(
+            "The new model answer, whole: the answer a strong solver would write. It replaces the old one."))],
+    ) -> dict:
+        """Changes the model answer of one written ('subjective') question. The model answer is what a solver
+        is shown afterwards and what the AI evaluator marks a typed answer against, together with the
+        question's key_points. Only the model answer changes: the key_points stay as they are, so when the
+        essentials of the answer have changed, replace the question with replace_question, which carries new
+        key_points. There is no marking scheme to change: every written question is marked out of 4. An answer
+        already submitted, also one still waiting to be marked, is marked against the model answer its attempt
+        started with, and no attempt is re-marked. In a published set the new answer is used at once for
+        attempts started from now on and, when the set is public and reveal_answers is on, shown within a minute
+        to visitors who are not signed in. Needs the question's version as get_question showed it: if the question
+        has been changed or moved since, nothing is changed and the answer says to read it again. Returns the
+        set's id, name, topic, subtopic, status, visibility, reveal_answers, question_count, the question's
+        position, its new version and version_was, question and question_was (its outline row),
+        correct_count_spread_was and correct_count_spread, warnings, signed_out_visitors_see, attempts and the
+        set's new revision. Admins only."""
+        return change_question(set_id, position, version,
+                               lambda was: edits.with_model_answer(was, position, model_answer))
 
     @tool(CHANGES)
     def set_status(

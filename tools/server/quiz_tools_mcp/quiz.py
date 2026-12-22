@@ -159,23 +159,29 @@ def report(payload: object) -> dict:
     return verdict(parsed)
 
 
-def verdict(parsed: SetImport) -> dict:
-    """What ``report`` says of a file the validator accepted."""
-    count = len(parsed.questions)
-    written = [n for n, q in enumerate(parsed.questions, start=1) if q.kind == "subjective"]
+def house_warnings(questions: list[tuple[str, bool]], shuffle_questions: bool) -> list[str]:
+    """The two house-style warnings for a set whose questions are, in order, each of this
+    kind and with or without key points. House style, not schema: the app accepts these,
+    the authoring rules do not."""
+    count = len(questions)
+    written = [n for n, (kind, _) in enumerate(questions, start=1) if kind == "subjective"]
     warnings = [f"question {n} is written but has no key_points for the AI evaluator"
-                for n in written if not parsed.questions[n - 1].key_points]
-    # House style, not schema: the upload accepts these, the authoring rules do not.
-    if written and not parsed.shuffle_questions and len(written) < count \
+                for n in written if not questions[n - 1][1]]
+    if written and not shuffle_questions and len(written) < count \
             and written == list(range(count - len(written) + 1, count + 1)):
         warnings.append(f"with shuffle_questions false, the written questions are bunched at the end "
                         f"(questions {written[0]}–{written[-1]}); spread them through the set")
+    return warnings
+
+
+def verdict(parsed: SetImport) -> dict:
+    """What ``report`` says of a file the validator accepted."""
     return {
         "valid": True,
-        "questions": count,
-        "written": len(written),
+        "questions": len(parsed.questions),
+        "written": sum(1 for q in parsed.questions if q.kind == "subjective"),
         "options": sum(len(q.options) for q in parsed.questions),
-        "warnings": warnings,
+        "warnings": house_warnings([(q.kind, bool(q.key_points)) for q in parsed.questions], parsed.shuffle_questions),
         "correct_count_spread": spread([sum(1 for _, correct in q.options if correct)
                                         for q in parsed.questions if q.kind == "choice"]),
     }

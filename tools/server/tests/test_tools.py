@@ -21,7 +21,9 @@ from support import ADMIN, LONG_PROMPT, MODEL_ANSWER, REPO, SOLVER, App, sample_
 READ_TOOLS = {"quiz_authoring_guide", "whoami", "list_quizzes", "get_quiz", "get_question", "validate_quiz", "list_topics"}
 WRITES_A_FILE = {"export_quiz"}   # adds a file on this computer, changes nothing in the app
 ADDS_A_SET = {"upload_quiz"}      # adds a new draft to the app, alters no set there is
-CHANGES_A_SET = {"set_status", "set_visibility", "move_quiz"}
+EDITS_A_SET = {"rename_quiz", "set_time_limit", "add_question", "delete_question", "replace_question",
+               "set_correct_options", "add_options", "delete_options", "set_written_answer"}  # test_edits.py
+CHANGES_A_SET = {"set_status", "set_visibility", "move_quiz"} | EDITS_A_SET
 TOOLS = READ_TOOLS | WRITES_A_FILE | ADDS_A_SET | CHANGES_A_SET
 SETTINGS = {"id", "name", "topic", "subtopic", "status", "seq", "question_count", "difficulty", "style", "title",
             "description", "time_limit_minutes", "scoring_policy", "max_attempts", "shuffle_questions",
@@ -44,13 +46,13 @@ def listed(app: App) -> list:
     return asyncio.run(tools())
 
 
-def test_the_tools_are_the_guide_the_seven_reads_and_the_four_writes_and_no_other(app):
+def test_the_tools_are_the_guide_the_seven_reads_the_four_first_writes_and_the_nine_edits_and_no_other(app):
     tools = listed(app)
-    assert {t.name for t in tools} == TOOLS and len(TOOLS) == 12
+    assert {t.name for t in tools} == TOOLS and len(TOOLS) == 21 and len(EDITS_A_SET) == 9
     assert all(t.description and len(t.description) > 40 for t in tools)
     names = " ".join(t.name for t in tools)
-    for verb in ("delete", "rename", "replace", "add_", "clone", "time", "question_"):  # later steps
-        assert verb not in names
+    for later in ("delete_quiz", "clone", "settings", "marking"):  # later steps, or never
+        assert later not in names
 
 
 def test_every_tool_is_marked_for_what_it_does_read_add_or_change(app):
