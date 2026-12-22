@@ -159,8 +159,9 @@ and to say so before a set's answer key becomes public.
 It needs `uv` and `cloudflared` on the machine. The skills below are unchanged and still
 write and upload the way they did, until the plugin release step retires both; until
 then the house rules are in two places, the `quiz-create` skill and the server's guide,
-and a change to one has to be made to the other. The plugin's version has not changed for this, so a copy already
-installed at this version does not pick the server up by updating; try it from a checkout:
+and a change to one has to be made to the other. The plugin is released with each batch of tools: version 0.6.0
+carries the tools that edit a set in place, and an installed copy gets them by
+[updating](#install-claude-code). Or try it from a checkout:
 
 ```sh
 claude --plugin-dir ./quiz-app/tools
