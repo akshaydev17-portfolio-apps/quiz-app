@@ -9,8 +9,9 @@ That the copy needs the standard library alone is now held by a test in
 `tools/server/tests/test_plugin.py` that loads it from its file on a Python with none of
 the server's packages. The house-style warnings are computed by the server alone, and
 the cases that held them to the create skill's script are held to the expected values.
-`tools/package.json` no longer has a file list that names the copy. The copy, the one
-parity test and the procedure are unchanged.
+The file list in `tools/package.json` names the whole `server` folder, which carries the
+copy, and not the copy's own path. The copy, the one parity test and the procedure are
+unchanged.
 
 ## Context
 

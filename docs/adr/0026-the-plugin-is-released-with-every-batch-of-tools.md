@@ -58,7 +58,8 @@ released the same way, so that an installed plugin picks the tools up on update.
   the shipped OAuth client stay and keep working in 0.6.0. The release that removes
   them (ADR 0012) is a later one of the same kind, and no longer the only one. It is
   0.7.0, the next one, ahead of the delete tool ([ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md)). Since then "what
-  an installed plugin runs" is the server, its tools and `.mcp.json`.
+  an installed plugin runs" is the server, its tools, `.mcp.json` and, on DSH, the entry
+  module that mounts the server (`lib/index.js`).
 - **CI checks each release starts.** The step "quiz-tools plugin starts and serves its
   tools" runs the `quiz` command from `tools/.mcp.json` as Claude Code runs an installed
   plugin: from a copy of `tools/` with nothing of the repository around it, with

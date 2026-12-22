@@ -92,7 +92,8 @@ mounts its MCP server through DSH's MCP client, `@deepseek-ai/dsh-mcp-client`.
 
 - **The DSH package mounts the quiz MCP server, and nothing else.** `tools/lib/index.js`
   registers one stdio server named `quiz` through `@deepseek-ai/dsh-mcp-client`, as
-  graph-notes registers its own. It mounts no skill provider: the plugin has no skill.
+  graph-notes registers its own. It mounts no skill provider: the plugin has no skill. It
+  waits for that mount, so DSH starts no turn before the server's tools are listed.
 - **It is the same server, started by the same command.** `uv run --quiet --frozen
   --no-dev --project <the package's server folder> quiz-tools-mcp`, which is what
   `.mcp.json` gives Claude Code with `${CLAUDE_PLUGIN_ROOT}/server` in that place. A
