@@ -40,6 +40,6 @@
     "mcp"
   ],
   "peerDependencies": {
-    "@deepseek-ai/dsh-mcp-client": "^0.1.5-rc.2"
+    "@deepseek-ai/dsh-mcp-client": ">=0.1.5-rc.2"
   }
 }
