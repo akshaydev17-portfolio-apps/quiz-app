@@ -69,10 +69,10 @@ def test_list_topics_shows_every_topic_and_subtopic_with_its_slug_and_set_counts
     app.edge.seed(plain(subtopic={"slug": "chunking", "name": "Chunking"}))
     app.edge.seed(plain(topic=RAFT, subtopic=None), publish=True)
     assert app.call("list_topics") == {"total": 2, "topics": [
-        {"slug": "rag", "name": "RAG", "set_count": 4, "whole_topic_set_count": 1, "subtopics": [
+        {"slug": "rag", "name": "RAG", "set_count": 4, "subtopics": [
             {"slug": "embeddings", "name": "Embeddings and vector space", "set_count": 2},
             {"slug": "chunking", "name": "Chunking", "set_count": 1}]},
-        {"slug": "raft", "name": "Raft", "set_count": 1, "whole_topic_set_count": 1, "subtopics": []}]}
+        {"slug": "raft", "name": "Raft", "set_count": 1, "subtopics": []}]}
     assert [(method, url.rsplit("/quiz/api", 1)[1]) for method, url, _ in app.edge.requests] == [("GET", "/admin/topics")]
     assert app.edge.bodies == []
 
@@ -85,9 +85,9 @@ def test_a_topic_and_a_subtopic_left_with_no_set_are_still_listed(app):
     set_id = app.edge.seed()
     app.call("move_quiz", set_id=set_id, topic=RAFT, subtopic=None, revision=1)
     assert app.call("list_topics")["topics"] == [
-        {"slug": "rag", "name": "RAG", "set_count": 0, "whole_topic_set_count": 0, "subtopics": [
+        {"slug": "rag", "name": "RAG", "set_count": 0, "subtopics": [
             {"slug": "embeddings", "name": "Embeddings and vector space", "set_count": 0}]},
-        {"slug": "raft", "name": "Raft", "set_count": 1, "whole_topic_set_count": 1, "subtopics": []}]
+        {"slug": "raft", "name": "Raft", "set_count": 1, "subtopics": []}]
 
 
 def test_list_topics_passes_on_no_field_it_does_not_know_and_no_text_of_a_question(app):

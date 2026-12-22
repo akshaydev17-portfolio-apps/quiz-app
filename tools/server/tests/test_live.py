@@ -117,7 +117,7 @@ async def live_run(folder: Path, with_a_set: bool, env: dict[str, str] | None = 
         assert topics["total"] == len(topics["topics"]) and len({t["slug"] for t in topics["topics"]}) == topics["total"]
         assert {q["topic"] for q in before["quizzes"]} <= {t["name"] for t in topics["topics"]}  # every set's topic is listed
         assert sum(t["set_count"] for t in topics["topics"]) == before["total"]
-        assert all(t["set_count"] == t["whole_topic_set_count"] + sum(s["set_count"] for s in t["subtopics"]) for t in topics["topics"])
+        assert all(t["set_count"] >= sum(s["set_count"] for s in t["subtopics"]) for t in topics["topics"])
         report(f"list_topics: {topics['total']} topics and {sum(len(t['subtopics']) for t in topics['topics'])} subtopics, "
                f"holding the {before['total']} sets between them")
 

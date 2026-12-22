@@ -117,16 +117,15 @@ The two alternatives are under *Alternatives rejected*.
 `GET /quiz/api/admin/topics`, admin only:
 
 ```json
-{"topics": [{"slug": "rag", "name": "RAG", "set_count": 4, "whole_topic_set_count": 1,
+{"topics": [{"slug": "rag", "name": "RAG", "set_count": 4,
              "subtopics": [{"slug": "embeddings", "name": "Embeddings", "set_count": 3}]}]}
 ```
 
 Every topic and subtopic, in display order (`position`, then the order they were
 made), **including one no set is under**, with a count of 0. Counts are of sets in any
-status. `set_count` on a topic includes the sets under its subtopics;
-`whole_topic_set_count` is how many of them have no subtopic. It is the first read
-that returns slugs for every topic, and the only one that shows an empty topic, which
-is what a caller needs to reuse a slug instead of making a near-duplicate.
+status. `set_count` on a topic includes the sets under its subtopics. It is
+the first read that returns slugs for every topic, and the only one that shows an empty
+topic, which is what a caller needs to reuse a slug instead of making a near-duplicate.
 
 ### The tools
 

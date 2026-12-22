@@ -111,8 +111,7 @@ class TopicInfo:
 
     slug: str
     name: str
-    set_count: int              # every set under the topic, in any status
-    whole_topic_set_count: int  # of those, the sets with no subtopic
+    set_count: int  # every set under the topic, in any status
     subtopics: tuple[SubtopicInfo, ...]
 
 

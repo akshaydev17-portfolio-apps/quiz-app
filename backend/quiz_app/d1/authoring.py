@@ -145,20 +145,19 @@ _MOVE_SET = (
     "WHERE quiz_sets.id = ? RETURNING topic_id, subtopic_id, seq"
 )
 
-# Every topic and subtopic there is, with how many sets each holds in any status. LEFT
-# JOINs: a topic or subtopic that no set is under is still listed, because its slug
-# stays taken. One row per topic and subtopic, plus one per topic for its own sets
-# (subtopic columns NULL).
+# Every topic and subtopic there is, with how many sets each holds in any status. The
+# rows come from topics and subtopics and the sets are counted in correlated subqueries,
+# so one that no set is under is still listed, with 0: its slug stays taken. One row per
+# topic (subtopic columns NULL) and one per subtopic.
 _TOPICS = (
     "SELECT t.id AS topic_id, t.slug AS topic_slug, t.name AS topic_name, "
     "NULL AS subtopic_id, NULL AS subtopic_slug, NULL AS subtopic_name, "
     "(SELECT COUNT(*) FROM quiz_sets s WHERE s.topic_id = t.id) AS set_count, "
-    "(SELECT COUNT(*) FROM quiz_sets s WHERE s.topic_id = t.id AND s.subtopic_id IS NULL) AS whole_topic_set_count, "
     "t.position AS topic_position, 0 AS is_subtopic, 0 AS subtopic_position "
     "FROM topics t "
     "UNION ALL "
     "SELECT t.id, t.slug, t.name, st.id, st.slug, st.name, "
-    "(SELECT COUNT(*) FROM quiz_sets s WHERE s.subtopic_id = st.id), 0, "
+    "(SELECT COUNT(*) FROM quiz_sets s WHERE s.subtopic_id = st.id), "
     "t.position, 1, st.position "
     "FROM subtopics st JOIN topics t ON t.id = st.topic_id "
     "ORDER BY topic_position, topic_id, is_subtopic, subtopic_position, subtopic_id"
@@ -256,7 +255,7 @@ class D1QuizAuthoring(QuizAuthoring):
         topic: tuple[str, str],
         subtopic: tuple[str, str] | None,
         now_ms: int,
-        revision: int | None = None,
+        revision: int,
     ) -> Moved:
         # Safe on a set that has been played: an attempt keeps the topic and subtopic
         # names, and the number, it started under (ADR 0005), and never reads these rows.
@@ -304,7 +303,7 @@ class D1QuizAuthoring(QuizAuthoring):
                 subtopics.setdefault(row["topic_id"], []).append(
                     SubtopicInfo(row["subtopic_slug"], row["subtopic_name"], row["set_count"]))
         return [
-            TopicInfo(row["topic_slug"], row["topic_name"], row["set_count"], row["whole_topic_set_count"],
+            TopicInfo(row["topic_slug"], row["topic_name"], row["set_count"],
                       tuple(subtopics.get(row["topic_id"], ())))
             for row in rows if not row["is_subtopic"]
         ]

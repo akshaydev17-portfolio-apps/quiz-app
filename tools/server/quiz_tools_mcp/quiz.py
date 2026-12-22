@@ -41,7 +41,7 @@ AFTER_A_WRITE = ("id", "name", "topic", "subtopic", "status", "visibility", "rev
 #: What a tool that moved a set says of where it is now: the app's answer to the move. No text of a question.
 AFTER_A_MOVE = ("id", "name", "topic", "topic_slug", "subtopic", "subtopic_slug", "seq", "moved", "topic_created",
                 "subtopic_created", "revision")
-TOPIC = ("slug", "name", "set_count", "whole_topic_set_count")
+TOPIC = ("slug", "name", "set_count")
 SUBTOPIC = ("slug", "name", "set_count")
 #: A set's own fields in an import file (spec section 4), beside topic, subtopic and questions.
 IMPORT_FIELDS = ("difficulty", "style", "title", "description", "time_limit_minutes", "scoring_policy",

@@ -346,12 +346,12 @@ def build_server(api: Api) -> FastMCP:
     @tool(READS)
     def list_topics() -> dict:
         """Every topic of the app and, under each, its subtopics: per topic its slug, name, set_count (the sets
-        under it in any status, those under its subtopics included), whole_topic_set_count (how many of them have
-        no subtopic) and subtopics, each with its slug, name and set_count. A topic or subtopic that no set is
-        under is listed too, with a count of 0: nothing deletes one, and its slug keeps its name. The slug is
-        what move_quiz and a quiz file name a topic or subtopic by, so call this before move_quiz and before
-        choosing a quiz file's topic, and reuse a slug from it rather than make a near-duplicate. A subtopic
-        belongs to one topic: the same subtopic slug under two topics is two subtopics. Admins only."""
+        under it in any status, those under its subtopics included) and subtopics, each with its slug,
+        name and set_count. A topic or subtopic that no set is under is listed too, with a count of 0: nothing
+        deletes one, and its slug keeps its name. The slug is what move_quiz and a quiz file name a topic or
+        subtopic by, so call this before move_quiz and before choosing a quiz file's topic, and reuse a slug
+        from it rather than make a near-duplicate. A subtopic belongs to one topic: the same subtopic slug under
+        two topics is two subtopics. Admins only."""
         topics = [quiz.topic_listed(topic) for topic in client.list_topics(api) if isinstance(topic, dict)]
         return {"topics": topics, "total": len(topics)}
 

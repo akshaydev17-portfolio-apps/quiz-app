@@ -71,7 +71,7 @@ class QuizAuthoring(ABC):
         topic: tuple[str, str],
         subtopic: tuple[str, str] | None,
         now_ms: int,
-        revision: int | None = None,
+        revision: int,
     ) -> Moved:
         """Move the set under ``topic`` and ``subtopic`` (each a (slug, name); ``None`` for
         no subtopic), in one transaction. A slug that exists is reused and keeps its name;

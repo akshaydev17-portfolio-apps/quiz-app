@@ -273,15 +273,14 @@ def admin_topics(topics: list[TopicInfo]) -> dict:
     """Every topic and its subtopics by slug and name, for choosing where a set goes.
 
     ``set_count`` counts sets in any status; a topic's includes the sets under its
-    subtopics, and ``whole_topic_set_count`` is how many of them have no subtopic. A
-    topic or subtopic with no set is listed too: its slug is taken and keeps its name."""
+    subtopics. A topic or subtopic with no set is listed too: its slug is taken and keeps
+    its name."""
     return {
         "topics": [
             {
                 "slug": topic.slug,
                 "name": topic.name,
                 "set_count": topic.set_count,
-                "whole_topic_set_count": topic.whole_topic_set_count,
                 "subtopics": [
                     {"slug": sub.slug, "name": sub.name, "set_count": sub.set_count}
                     for sub in topic.subtopics

@@ -326,8 +326,8 @@ class LeftBehindTest(MoveCase):
             "topics": {"rag": "RAG", "raft": "Raft"},
             "subtopics": {("rag", "embeddings"): "Embeddings and vector space", ("raft", "logs"): "Log replication"}})
         self.assertEqual(await self.service.topics(ADMIN), [
-            TopicInfo("rag", "RAG", 0, 0, (SubtopicInfo("embeddings", "Embeddings and vector space", 0),)),
-            TopicInfo("raft", "Raft", 1, 0, (SubtopicInfo("logs", "Log replication", 1),)),
+            TopicInfo("rag", "RAG", 0, (SubtopicInfo("embeddings", "Embeddings and vector space", 0),)),
+            TopicInfo("raft", "Raft", 1, (SubtopicInfo("logs", "Log replication", 1),)),
         ])
 
     async def test_a_slug_left_empty_keeps_its_name_for_the_next_set_that_names_it(self):
@@ -516,9 +516,8 @@ class RefusalTest(MoveCase):
         info = await self.make()
         await self.repo.delete(info.id)
 
-        for revision in (1, None):
-            with self.assertRaises(NotFound):
-                await self.repo.move(info.id, ("raft", "Raft"), ("logs", "Log replication"), START, revision)
+        with self.assertRaises(NotFound):
+            await self.repo.move(info.id, ("raft", "Raft"), ("logs", "Log replication"), START, 1)
 
         self.assertEqual(await self.names(), {"topics": {"rag": "RAG"},
                                               "subtopics": {("rag", "embeddings"): "Embeddings and vector space"}})
@@ -569,9 +568,9 @@ class TopicsTest(MoveCase):
         self.assertEqual(draft.status, "draft")
 
         self.assertEqual(await self.service.topics(ADMIN), [
-            TopicInfo("rag", "RAG", 4, 1, (
+            TopicInfo("rag", "RAG", 4, (
                 SubtopicInfo("embeddings", "Embeddings and vector space", 2), SubtopicInfo("chunking", "Chunking", 1))),
-            TopicInfo("raft", "Raft", 1, 1, ()),
+            TopicInfo("raft", "Raft", 1, ()),
         ])
 
     async def test_an_app_with_no_set_has_no_topic(self):
@@ -670,9 +669,9 @@ class MoveApiTest(ApiCase):
         await self.ok("POST", f"/admin/sets/{made['id']}/topic", to(RAFT, LOGS), ADMIN_ID)
 
         self.assertEqual(await self.ok("GET", "/admin/topics", ident=ADMIN_ID), {"topics": [
-            {"slug": "rag", "name": "RAG", "set_count": 2, "whole_topic_set_count": 1, "subtopics": [
+            {"slug": "rag", "name": "RAG", "set_count": 2, "subtopics": [
                 {"slug": "embeddings", "name": "Embeddings and vector space", "set_count": 1}]},
-            {"slug": "raft", "name": "Raft", "set_count": 1, "whole_topic_set_count": 0, "subtopics": [
+            {"slug": "raft", "name": "Raft", "set_count": 1, "subtopics": [
                 {"slug": "logs", "name": "Log replication", "set_count": 1}]},
         ]})
         self.assertEqual((await self.call("POST", "/admin/topics", {"slug": "x", "name": "X"}, ADMIN_ID))[0], 404)
