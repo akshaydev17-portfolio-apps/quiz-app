@@ -428,7 +428,7 @@ a.import-btn { text-decoration: none; }
 .ed-bar-title span { font-weight: 400; color: var(--muted); margin-left: .5rem; }
 .ed-bar-title .ed-pending { font-style: normal; color: var(--danger); }
 /* A question the last save was refused for: someone else changed it meanwhile. */
-.ed-stale { margin: 0; padding: .5rem .875rem; font-size: .75rem; color: var(--danger);
+.ed-stale { margin: 0; padding: .5rem .75rem; font-size: .75rem; color: var(--danger);
   border-bottom: 1px solid var(--rule); }
 
 .ed-confirm { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap;
