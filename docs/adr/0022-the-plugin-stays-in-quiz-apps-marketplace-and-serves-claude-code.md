@@ -3,10 +3,10 @@
 Status: Accepted
 Date: 2026-12-22
 
-This records the parts decided so far: where the plugin lives and which harness its MCP
-server serves in its first release. How the plugin is versioned and released when the
-server replaces both skills (ADR 0012) is decided at the plugin release step and will be
-added here.
+This records where the plugin lives and which harness its MCP server serves in its first
+release. How the plugin is versioned and released is
+[ADR 0026](0026-the-plugin-is-released-with-every-batch-of-tools.md): with every batch
+of tools, not once when the server replaces both skills (ADR 0012).
 
 ## Context
 
@@ -42,9 +42,11 @@ package also lists npm packages for the Codex and Antigravity catalogue.
 - An installed copy is a snapshot. It updates only when the plugin's version changes,
   and only when that machine refreshes the marketplace and updates the plugin: a
   version change is necessary and not sufficient. The read-only server was added
-  without a version change, so a copy already installed at that version does not get
-  it by updating, while a fresh install, or an update from an older version, does. On
-  any machine it can be run from a checkout with `claude --plugin-dir <checkout>/tools`.
+  without a version change, so a copy already installed at that version did not get
+  it by updating, while a fresh install, or an update from an older version, did.
+  ADR 0026 ended that: version 0.5.0 carries the server, and the version rises with
+  every batch of tools. On any machine it can be run from a checkout with
+  `claude --plugin-dir <checkout>/tools`.
 - The plugin does not appear in the Codex and Antigravity catalogue, which lists npm
   packages only, and a DSH session has no quiz tools.
 - A machine needs `uv` and `cloudflared` (ADR 0013). The server says how to install

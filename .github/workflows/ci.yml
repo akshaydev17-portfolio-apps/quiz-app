@@ -77,13 +77,24 @@ jobs:
       # ── quiz MCP server (tools/server) ───────────────────────────────────
       # The plugin's local MCP server, run from source by uv with its own lock
       # file. Its tests drive the backend's real Api over SQLite in one
-      # process, hold the plugin's copy of the validator to the backend's (the
-      # one parity test, docs/adr/0023), and start the server with the exact
-      # command in tools/.mcp.json. Nothing here reaches the live app: the
-      # live test is opt-in (QUIZ_MCP_LIVE=1), and that is never set in CI.
+      # process and hold the plugin's copy of the validator to the backend's
+      # (the one parity test, docs/adr/0023). Nothing here reaches the live
+      # app: the live test is opt-in (QUIZ_MCP_LIVE=1), and that is never set
+      # in CI. The plugin's own tests are the next step, so they run once.
       - name: MCP server — tests
         working-directory: tools/server
-        run: uv run --frozen pytest -q
+        run: uv run --frozen pytest -q --ignore=tests/test_plugin.py
+
+      # The release check (docs/adr/0026). Every manifest gives the plugin the
+      # same version, and the quiz command in tools/.mcp.json, run as Claude
+      # Code runs an installed plugin (from a copy of tools/ alone, with
+      # CLAUDE_PLUGIN_ROOT and CLAUDE_PLUGIN_DATA filled in), starts a server
+      # that lists every tool, against a stand-in app and cloudflared: no
+      # sign-in and no request to the live app. The same file holds the two
+      # skills to what they did, until a release retires them.
+      - name: quiz-tools plugin starts and serves its tools
+        working-directory: tools/server
+        run: uv run --frozen pytest -q tests/test_plugin.py
 
       # ── frontend ─────────────────────────────────────────────────────────
       - uses: actions/setup-node@v4

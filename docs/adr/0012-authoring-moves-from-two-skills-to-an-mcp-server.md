@@ -78,6 +78,9 @@ read returns the whole set, and the edit route replaces it.
 - **Nothing is removed in this step.** Both skills, the Gmail MCP entry, the shipped
   OAuth client and the upload scripts stay and keep working, and the plugin's version
   does not change, until the plugin release step.
+  [ADR 0026](0026-the-plugin-is-released-with-every-batch-of-tools.md) has since
+  changed the last part: the version rises with every batch of tools, starting at
+  0.5.0, and the release that retires the skills is a later one of those.
 
 ### No skill remains: the server serves the craft
 

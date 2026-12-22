@@ -26,3 +26,4 @@ or *Open questions*).
 | 0022 | The plugin stays in quiz-app's own marketplace and serves Claude Code first | 2026-12-22 | Accepted |
 | 0023 | One validator: the backend's, with one copy in the plugin held to it by one test | 2026-12-22 | Accepted |
 | 0024 | A question has a version, and a save carries only what changed: two editors of different questions both save | 2026-12-22 | Accepted |
+| 0026 | The plugin is released with every batch of tools: its version rises in the change that adds them | 2026-12-22 | Accepted |

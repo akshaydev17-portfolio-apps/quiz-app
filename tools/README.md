@@ -44,8 +44,7 @@ reads the app as its signed-in admin, and so far changes it in four ways: it upl
 quiz file as a new draft, publishes or archives a set, makes a set public or private, and
 moves a set to another topic and subtopic. It cannot edit a question or delete a set: it
 sends four reads and five writes and no other request. It also holds the house rules for
-writing a quiz, which both skills hand over to it when they are retired at the plugin
-release step.
+writing a quiz, which both skills hand over to it when a later release retires them.
 
 These read:
 
@@ -106,10 +105,15 @@ app only when asked, to call `list_topics` before `move_quiz` and reuse a slug i
 and to say so before a set's answer key becomes public.
 
 It needs `uv` and `cloudflared` on the machine. The skills below are unchanged and still
-write and upload the way they did, until the plugin release step retires both; until
-then the house rules are in two places, the `quiz-create` skill and the server's guide,
-and a change to one has to be made to the other. The plugin's version has not changed for this, so a copy already
-installed at this version does not pick the server up by updating; try it from a checkout:
+write and upload the way they did, until a later release retires both; until then the
+house rules are in two places, the `quiz-create` skill and the server's guide, and a
+change to one has to be made to the other.
+
+Version 0.5.0 is the first release that carries the server, with the twelve tools above.
+A copy installed at an older version gets it by [updating](#install-claude-code), and
+the version is raised with every batch of tools that follows
+([ADR 0026](../docs/adr/0026-the-plugin-is-released-with-every-batch-of-tools.md)). To
+try a checkout without installing it:
 
 ```sh
 claude --plugin-dir ./quiz-app/tools
@@ -143,12 +147,28 @@ Gmail MCP server the upload flow reads its login code with. Try it without insta
 `claude --plugin-dir ./quiz-app/tools`.
 
 **Getting a new version** (the badge above is the current one): refresh the
-marketplace, then update the plugin, and start a new session so the skills reload:
+marketplace, then update the plugin, and start a new session so the skills and the MCP
+server reload (in a session that is already running, `/reload-plugins` does the same):
 
 ```sh
 claude plugin marketplace update quiz-app
 claude plugin update quiz-tools@quiz-app
 ```
+
+Both are needed, in that order: the first refreshes the marketplace's list and leaves
+the installed copy as it is, and the second installs the new version. To check what you
+have:
+
+```sh
+claude plugin list                            # quiz-tools@quiz-app and its version
+claude plugin details quiz-tools@quiz-app     # what it loaded: the skills and the MCP servers
+```
+
+In a session, `/mcp` shows the `quiz` server and how many tools it serves. Its first
+start builds its Python environment with `uv`, which takes a few seconds; if `/mcp`
+shows it failed on that first start, reconnect it once. The first tool that reaches the
+app opens the Cloudflare Access sign-in in your browser through `cloudflared` and waits
+up to five minutes for it; `quiz_authoring_guide` and `validate_quiz` need no sign-in.
 
 ## Install (DSH)
 

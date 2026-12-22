@@ -68,6 +68,10 @@ JSON. It lives in this repo at **[`tools/`](tools/README.md)** and gives two ski
 claude plugin marketplace add akshaydev17-portfolio-apps/quiz-app
 claude plugin install quiz-tools@quiz-app --scope user
 
+# Claude Code, updating a copy that is already installed
+claude plugin marketplace update quiz-app
+claude plugin update quiz-tools@quiz-app
+
 # DSH
 dsh plugin --profile web add file:"$PWD/tools"
 ```
