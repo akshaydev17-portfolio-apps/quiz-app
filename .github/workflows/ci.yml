@@ -90,8 +90,9 @@ jobs:
       # Code runs an installed plugin (from a copy of tools/ alone, with
       # CLAUDE_PLUGIN_ROOT and CLAUDE_PLUGIN_DATA filled in), starts a server
       # that lists every tool, against a stand-in app and cloudflared: no
-      # sign-in and no request to the live app. The same file holds the two
-      # skills to what they did, until a release retires them.
+      # sign-in and no request to the live app. The same file holds the plugin
+      # to the quiz server alone: no other server declared, no skill, and none
+      # of the old upload flow's scripts or its OAuth client (docs/adr/0014).
       - name: quiz-tools plugin starts and serves its tools
         working-directory: tools/server
         run: uv run --frozen pytest -q tests/test_plugin.py

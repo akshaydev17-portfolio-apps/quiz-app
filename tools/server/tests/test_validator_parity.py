@@ -1,11 +1,10 @@
 """The plugin's validator is a copy of the backend's, so a file the plugin passes cannot
 fail on upload (docs/adr/0023). The copy lives in this package
-(``quiz_tools_mcp/quiz_validation.py``), where the ``validate_quiz`` tool and the two
-skills' scripts load it from. This is the one parity test: it runs the same payloads
-through both and requires the same result from each, the same parsed set or the same
-error message.
-That the copy runs with nothing installed is held by test_plugin.py, which runs the
-skills' scripts on a Python that has none of this package's dependencies.
+(``quiz_tools_mcp/quiz_validation.py``), where the server loads it from. This is the
+one parity test: it runs the same payloads through both and requires the same result
+from each, the same parsed set or the same error message.
+That the copy needs the standard library alone, as the backend's does, is held by
+test_plugin.py, which loads it on a Python that has none of this package's dependencies.
 
 Run:  uv run pytest tests/test_validator_parity.py   (in tools/server)
 """

@@ -1,6 +1,6 @@
 # 22. The plugin stays in quiz-app's own marketplace and serves Claude Code first
 
-Status: Accepted
+Status: Accepted (amended 2026-12-22 by [ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md): the skills are gone, so the DSH package mounts nothing)
 Date: 2026-12-22
 
 This records where the plugin lives and which harness its MCP server serves in its first
@@ -31,7 +31,10 @@ package also lists npm packages for the Codex and Antigravity catalogue.
   environment is built in the plugin's data folder, which survives a plugin update.
 - **The first release serves Claude Code only.** The server is declared in the plugin's
   `.mcp.json`, which Claude Code reads. The DSH mount keeps serving the skills and does
-  not mount the server; nothing is published to npm.
+  not mount the server; nothing is published to npm. Since 0.7.0 there are no skills
+  ([ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md)): `lib/index.js` and `cordis.patch.yml` are removed, the DSH
+  manifest and `package.json` stay only to carry the version, and a DSH session gets
+  nothing from the package until the server is served there.
 
 ## Consequences
 

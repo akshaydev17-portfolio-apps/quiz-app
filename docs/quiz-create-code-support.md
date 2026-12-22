@@ -1,9 +1,12 @@
 # quiz-create — code-material support: gap analysis and proposal
 
-Status: **implemented** in `tools/skills/quiz-create/SKILL.md` (router + prose
-path) and `tools/skills/quiz-create/CODE-MATERIAL.md` (the code/flow branch).
-This document remains the design record: the ask, the gaps, and each suggestion
-named alongside the problem it mitigates.
+Status: **implemented**, first in the `quiz-create` skill (`SKILL.md`, the router and
+prose path, and `CODE-MATERIAL.md`, the code/flow branch). That skill was removed at
+quiz-tools 0.7.0 ([ADR 0014](adr/0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md)); its text, the code-material rules included,
+is served by the quiz MCP server's `quiz_authoring_guide` tool
+(`tools/server/quiz_tools_mcp/guide.py`). This document remains the design record: the
+ask, the gaps, and each suggestion named alongside the problem it mitigates. The file
+names below are the skill's, as they were.
 
 ## The ask
 

@@ -8,15 +8,13 @@ import errno
 import json
 import os
 import stat
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from support import ADMIN, LONG_PROMPT, MODEL_ANSWER, REPO, SOLVER, App, sample_import, synthetic, written
+from support import ADMIN, LONG_PROMPT, MODEL_ANSWER, SOLVER, App, sample_import, synthetic, written
 
 READ_TOOLS = {"quiz_authoring_guide", "whoami", "list_quizzes", "get_quiz", "get_question", "validate_quiz", "list_topics"}
 WRITES_A_FILE = {"export_quiz"}   # adds a file on this computer, changes nothing in the app
@@ -406,26 +404,32 @@ def test_validate_quiz_gives_the_two_house_style_warnings(app):
     assert app.call("validate_quiz", path=app.file("written.json", only_written))["warnings"] == []
 
 
-@pytest.mark.parametrize("name", ["good", "no-points", "bunched", "both", "bad"])
-def test_validate_quiz_says_what_the_create_skills_validate_script_says(app, name):
-    """One validator and one set of house-style warnings, whichever way a file is checked."""
+#: The two house-style warnings, as validate_quiz words them for the synthetic set.
+NO_KEY_POINTS = "question 5 is written but has no key_points for the AI evaluator"
+BUNCHED = ("with shuffle_questions false, the written questions are bunched at the end (questions 5–5); "
+           "spread them through the set")
+
+
+@pytest.mark.parametrize("name, warnings", [("good", []), ("no-points", [NO_KEY_POINTS]), ("bunched", [BUNCHED]),
+                                            ("both", [NO_KEY_POINTS, BUNCHED])])
+def test_validate_quiz_counts_a_valid_file_the_same_whatever_it_warns_about(app, name, warnings):
+    """These cases were once held to the words of the create skill's validate script, the second
+    place the counts and warnings were worked out. The skill is gone (docs/adr/0014) and the tool is
+    the only place, so each case is held to what it must say, written out: both warnings can come
+    at once, the missing key points first, and a warning changes no count."""
     payload = synthetic(shuffle_questions=name not in ("bunched", "both"))
     if name in ("no-points", "both"):
         del payload["questions"][4]["key_points"]
-    if name == "bad":
-        payload["questions"][2]["options"] = []
-    path = app.file(f"{name}.json", payload)
-    script = subprocess.run([sys.executable, str(REPO / "tools" / "skills" / "quiz-create" / "scripts" / "validate.py"), path],
-                            capture_output=True, text=True, timeout=60)
-    tool = app.call("validate_quiz", path=path)
-    if tool["valid"]:
-        lines = script.stdout.splitlines()
-        assert script.returncode == 0
-        assert lines[0] == f"OK — {tool['questions']} question(s), {tool['written']} written, {tool['options']} option(s) total"
-        assert lines[1:] == [f"warning: {warning}" for warning in tool["warnings"]]
-        assert len(tool["warnings"]) == {"good": 0, "no-points": 1, "bunched": 1, "both": 2}[name]
-    else:
-        assert script.returncode != 0 and script.stderr.strip() == "invalid: " + "; ".join(tool["errors"])
+    checked = app.call("validate_quiz", path=app.file(f"{name}.json", payload))
+    assert (checked["valid"], checked["questions"], checked["written"], checked["options"]) == (True, 5, 1, 13)
+    assert checked["warnings"] == warnings
+
+
+def test_validate_quiz_names_the_question_that_has_no_options(app):
+    payload = synthetic()
+    payload["questions"][2]["options"] = []
+    assert app.call("validate_quiz", path=app.file("bad.json", payload)) == {
+        "path": app.path("bad.json"), "valid": False, "errors": ["question 3: needs at least 2 options"]}
 
 
 def test_validate_quiz_refuses_what_is_not_a_quiz_file_without_quoting_it(app):

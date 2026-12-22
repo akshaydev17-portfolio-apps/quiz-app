@@ -1,4 +1,0 @@
-# Mounts this package's skill provider into the DSH composition.
-- insert:
-    - id: quiz-tools
-      name: './lib/index.js'
