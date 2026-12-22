@@ -13,7 +13,7 @@ self-check the set, then upload and publish it without touching a form.
 Part of the [`quiz-app`](../README.md) repository — the app these quizzes are
 published to.
 
-[**The MCP server**](#the-mcp-server-read-only-so-far) |
+[**The MCP server**](#the-mcp-server) |
 [**Install (Claude Code)**](#install-claude-code) |
 [**Install (DSH)**](#install-dsh) |
 [**First run**](#first-run-per-machine) |
@@ -35,24 +35,52 @@ published to.
 Ask in plain language — "make me a quiz on Raft consensus", then "upload it" — or
 run them directly as `/quiz-tools:quiz-create` and `/quiz-tools:quiz-upload`.
 
-## The MCP server (read-only so far)
+## The MCP server
 
-The plugin also carries a local MCP server, `quiz`, at [`server/`](server): the first step
-of moving authoring from the two skills to tools
+The plugin also carries a local MCP server, `quiz`, at [`server/`](server): authoring
+moving from the two skills to tools, a step at a time
 ([ADR 0012](../docs/adr/0012-authoring-moves-from-two-skills-to-an-mcp-server.md)). It
-reads the app as its signed-in admin and cannot change it: it sends nothing but `GET`s,
-to three addresses. It also holds the house rules for writing a quiz, which both skills
-hand over to it when they are retired at the plugin release step.
+reads the app as its signed-in admin, and so far changes it in three ways: it uploads a
+quiz file as a new draft, publishes or archives a set, and makes a set public or private.
+It cannot edit a question or delete a set: it sends three reads and four writes and no
+other request. It also holds the house rules for writing a quiz, which both skills hand
+over to it when they are retired at the plugin release step.
+
+These read:
 
 | Tool | What it returns |
 | --- | --- |
 | `quiz_authoring_guide` | how to write a quiz set: the steps, all thirteen craft rules with their checks, the critic pass, the rules for code material, the justification sidecar and the file's shape; sends nothing to the app |
 | `whoami` | who is signed in, and whether they are an admin |
 | `list_quizzes` | every set: id, name, topic, subtopic, status, visibility, question and attempt counts; subtopic is left out only when an older app does not send it |
-| `get_quiz` | one set's settings and an outline of its questions, never their full text |
+| `get_quiz` | one set's settings, its revision and an outline of its questions, never their full text |
 | `get_question` | one question in full, by its position |
 | `export_quiz` | writes a whole set to a new JSON file; returns the path and counts |
 | `validate_quiz` | checks a quiz JSON file with the app's own validator: counts, warnings, or every error |
+
+These change the app:
+
+| Tool | What it does |
+| --- | --- |
+| `upload_quiz` | uploads a quiz JSON file as a new set, after checking it with the app's own validator: an invalid file is refused before anything is sent. The new set is always a **draft**, which only admins see. Its visibility is the file's `visibility`, and **public** when the file names none. That is what the upload skill does today. Each call makes a new set. |
+| `set_status` | publishes or archives a set. Publishing an archived set brings it back; nothing makes a set a draft again. |
+| `set_visibility` | makes a set public or private, at any status. |
+
+Three things to know before using them:
+
+- **A set that is published and public shows its answer key to anyone.** Visitors who
+  are not signed in can view such a set, and when its `reveal_answers` is on, which it is
+  unless the quiz file says otherwise, they see the correct options, the explanations and
+  the model answers. So publishing a public set, or making a published set public,
+  publishes its key. Each of the three tools returns `signed_out_visitors_see`, which
+  says what such a visitor can see of the set afterwards.
+- **`upload_quiz` is refused until `quiz_authoring_guide` has been called in the same
+  session**, so the house rules cannot be skipped by accident. A session is one run of
+  the server: a new Claude Code session starts again.
+- **`set_status` and `set_visibility` need the set's `revision`**, as `get_quiz` shows
+  it. If the set has been changed since, on the admin page or by another tool, nothing
+  is changed and the answer says to read the set again
+  ([ADR 0015](../docs/adr/0015-a-set-edit-commits-whole-or-not-at-all.md)).
 
 It signs in through `cloudflared`, as the graph-notes server does
 ([ADR 0013](../docs/adr/0013-the-mcp-server-signs-in-through-cloudflared.md)). The first
@@ -63,7 +91,8 @@ cloudflared access login https://akshayprabhakant.com/quiz/signin
 ```
 
 The server's instructions tell the model to call `quiz_authoring_guide` before writing or
-rewriting any quiz or question, and to run `validate_quiz` before any upload.
+rewriting any quiz or question, to run `validate_quiz` before any upload, to change the
+app only when asked, and to say so before a set's answer key becomes public.
 
 It needs `uv` and `cloudflared` on the machine. The skills below are unchanged and still
 write and upload the way they did, until the plugin release step retires both; until
@@ -81,8 +110,13 @@ Its tests run offline against the backend's real API over SQLite:
 cd server && uv run --frozen pytest -q
 ```
 
-The live test only reads, is opt-in, and is for the owner to run, after the browser
-login above: `QUIZ_MCP_LIVE=1 uv run --frozen pytest tests/test_live.py -s`.
+The live test is opt-in and is for the owner to run, after the browser login above:
+`QUIZ_MCP_LIVE=1 uv run --frozen pytest tests/test_live.py -s`. It touches only private
+drafts under the topic "MCP live test". Its first test only reads. Its second also writes
+to the live app: when the app has no test set it uploads one private draft, titled "MCP
+live test (safe to delete)", and it sets that draft's visibility to private, which it
+already is. It never publishes or archives, and it deletes nothing, so the draft stays
+until you delete it on the admin page.
 
 ## Install (Claude Code)
 
@@ -91,7 +125,7 @@ claude plugin marketplace add akshaydev17-portfolio-apps/quiz-app
 claude plugin install quiz-tools@quiz-app --scope user
 ```
 
-Brings both skills, [the quiz MCP server](#the-mcp-server-read-only-so-far) **and** the
+Brings both skills, [the quiz MCP server](#the-mcp-server) **and** the
 Gmail MCP server the upload flow reads its login code with. Try it without installing:
 `claude --plugin-dir ./quiz-app/tools`.
 

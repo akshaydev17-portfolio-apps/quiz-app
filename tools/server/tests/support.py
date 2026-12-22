@@ -33,6 +33,7 @@ for place in (BACKEND, BACKEND / "test"):
         sys.path.insert(0, str(place))
 
 from helpers import sample_import  # noqa: E402
+from quiz_app.api import decode_body  # noqa: E402
 from quiz_app.auth import Identity  # noqa: E402
 from quiz_app.composition import build_api  # noqa: E402
 from quiz_app.d1.sqlite_binding import SqliteD1  # noqa: E402
@@ -100,6 +101,8 @@ class FakeEdge:
         self.who = ADMIN                  # whose sessions they are
         self.identity_reaches_the_worker = True  # False: Access lets the request in, the Worker is told nobody
         self.requests: list[tuple[str, str, dict[str, str]]] = []
+        self.bodies: list[tuple[str, str, object]] = []  # every write that got past Access: method, path, body as JSON
+        self.meanwhile: list = []         # each is called once, just before the next write reaches the API
         self.extra: dict = {}             # fields a later backend adds to its admin reads
         self.withheld: set[str] = set()   # fields an older backend does not send in them
         self._lock = threading.Lock()
@@ -122,7 +125,7 @@ class FakeEdge:
         """A set's fields as an app of another version would send them."""
         return {name: value for name, value in {**fields, **self.extra}.items() if name not in self.withheld}
 
-    def send(self, method: str, url: str, headers: dict[str, str]) -> Response:
+    def send(self, method: str, url: str, headers: dict[str, str], body: bytes | None = None) -> Response:
         """What ``client.urllib_send`` would get back from the live app for this request."""
         headers = {name.lower(): value for name, value in headers.items()}
         self.requests.append((method, url, headers))
@@ -132,8 +135,14 @@ class FakeEdge:
             return Response(302, b"<html><head><title>302 Found</title></head></html>")
         assert url.startswith(self.origin), url
         identity = Identity(self.who) if self.identity_reaches_the_worker else None
+        sent = None
+        if method != "GET":  # the Worker reads a body on a write only (backend/quiz_app/entry.py)
+            sent = decode_body(body)
+            self.bodies.append((method, url[len(self.origin) + len("/quiz/api"):], sent))
+            while self.meanwhile:
+                self.meanwhile.pop(0)()
         with self._lock:
-            status, payload = asyncio.run(self.api.handle(method, url[len(self.origin):], None, identity))
+            status, payload = asyncio.run(self.api.handle(method, url[len(self.origin):], sent, identity))
         if status == 200 and "/admin/sets" in url:
             if "sets" in payload:
                 payload = {"sets": [self._as_sent(row) for row in payload["sets"]]}
@@ -198,7 +207,7 @@ class App:
         if signed_in:
             self.edge.sessions.add(self.session_value)
         self._store = tempfile.TemporaryDirectory()
-        self.files = tempfile.TemporaryDirectory()  # where export_quiz writes and validate_quiz reads
+        self.files = tempfile.TemporaryDirectory()  # where export_quiz writes, validate_quiz and upload_quiz read
         store = Path(self._store.name)
         self.cloudflared = FakeCloudflared(self.edge, store, self.session_value if signed_in else None)
         self.api = Api(APP_URL, Session(SIGN_IN, run=self.cloudflared, store=store), send=self.edge.send)
@@ -236,6 +245,7 @@ def tour(app: App) -> list:
 
     first = app.edge.seed()
     app.edge.seed(sample_import(topic={"slug": "raft", "name": "Raft"}, subtopic=None), publish=True)
+    do("upload_quiz", path=app.file("too-early.json", synthetic()))  # refused: the guide has not been called
     do("quiz_authoring_guide")
     do("whoami")
     do("list_quizzes")
@@ -258,4 +268,17 @@ def tour(app: App) -> list:
     do("validate_quiz", path=app.file("broken.json", "{not json"))
     do("validate_quiz", path=app.file("bad.json", {**synthetic(), "questions": []}))
     do("list_quizzes", status="deleted")
+    # the writes: a new private draft, made public, published, archived
+    made = do("upload_quiz", path=app.file("upload.json", synthetic(title="Uploaded by the tour")))
+    hidden = do("set_visibility", set_id=made["id"], visibility="public", revision=made["revision"])
+    live = do("set_status", set_id=made["id"], status="published", revision=hidden["revision"])
+    do("set_status", set_id=made["id"], status="archived", revision=live["revision"])
+    # and their failures: an invalid file, a revision that is behind, a set that is not there, a status there is not
+    do("upload_quiz", path=app.file("bad-upload.json", {**synthetic(), "questions": []}))
+    do("upload_quiz", path=app.path("missing-upload.json"))
+    do("set_status", set_id=made["id"], status="published", revision=live["revision"])
+    do("set_visibility", set_id=made["id"], visibility="private", revision=made["revision"])
+    do("set_status", set_id=999, status="published", revision=1)
+    do("set_status", set_id=first, status="draft", revision=1)
+    do("set_visibility", set_id=first, visibility="hidden", revision=1)
     return results

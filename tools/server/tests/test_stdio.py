@@ -68,7 +68,9 @@ def edge():
             fake.methods.append(self.command)
             if self.path.startswith("/access-sign-in"):
                 fake.followed.append(self.path)
-            reply = fake.send(self.command, origin + self.path, dict(self.headers.items()))
+            length = int(self.headers.get("content-length") or 0)
+            reply = fake.send(self.command, origin + self.path, dict(self.headers.items()),
+                              self.rfile.read(length) if length else None)
             self.send_response(reply.status)
             if reply.status == 302:
                 self.send_header("location", f"{origin}/access-sign-in")
@@ -147,13 +149,17 @@ def stdio(edge, tmp_path):
         server.process.kill()
 
 
-def test_the_tools_are_listed_with_their_read_only_marks_as_a_harness_reads_them(stdio):
+def test_the_tools_are_listed_with_their_marks_as_a_harness_reads_them(stdio):
     tools = {tool["name"]: tool for tool in stdio.request("tools/list", {})["result"]["tools"]}
     assert set(tools) == {"quiz_authoring_guide", "whoami", "list_quizzes", "get_quiz", "get_question", "export_quiz",
-                          "validate_quiz"}
+                          "validate_quiz", "upload_quiz", "set_status", "set_visibility"}
     for name in ("quiz_authoring_guide", "whoami", "list_quizzes", "get_quiz", "get_question", "validate_quiz"):
         assert tools[name]["annotations"]["readOnlyHint"] is True, name
-    assert tools["export_quiz"]["annotations"] == {"readOnlyHint": False, "destructiveHint": False}
+    for name in ("export_quiz", "upload_quiz"):  # each makes something new and alters nothing there is
+        assert tools[name]["annotations"] == {"readOnlyHint": False, "destructiveHint": False}, name
+    for name in ("set_status", "set_visibility"):  # each alters a set that exists
+        assert tools[name]["annotations"] == {"readOnlyHint": False, "destructiveHint": True}, name
+        assert tools[name]["inputSchema"]["required"] == ["set_id", name.removeprefix("set_"), "revision"]
     stdio.close()
 
 
@@ -163,6 +169,10 @@ def test_stdout_is_protocol_only_while_cloudflared_signs_in_and_the_session_is_s
     (tmp_path / "login-gives").write_text(session)  # nothing saved yet: the first call has to sign in
     set_id = edge.seed()
 
+    upload = tmp_path / "upload.json"
+    upload.write_text(json.dumps(synthetic(title="Uploaded over stdio")))
+    early = stdio.call("upload_quiz", path=str(upload))  # the guide has not been called in this session
+    assert early["isError"] is True and "Call quiz_authoring_guide first" in early["content"][0]["text"]
     guide = stdio.call("quiz_authoring_guide")  # before any sign-in: it sends nothing to the app
     assert guide["isError"] is False and "13. **Sprinkle the written questions in.**" in guide["content"][0]["text"]
     assert edge.methods == [] and not (tmp_path / "calls").exists()
@@ -182,6 +192,20 @@ def test_stdout_is_protocol_only_while_cloudflared_signs_in_and_the_session_is_s
     missing = stdio.call("get_quiz", set_id=404)
     assert missing["isError"] is True and "quiz set not found" in missing["content"][0]["text"]
 
+    # The writes, over the same pipe: a new draft, made public, published; then a revision that is behind.
+    made = stdio.call("upload_quiz", path=str(upload))["structuredContent"]
+    assert (made["id"], made["name"], made["status"], made["visibility"]) == (set_id + 1, "Uploaded over stdio", "draft", "private")
+    shown = stdio.call("set_visibility", set_id=made["id"], visibility="public", revision=made["revision"])["structuredContent"]
+    live = stdio.call("set_status", set_id=made["id"], status="published", revision=shown["revision"])["structuredContent"]
+    assert (live["status"], live["visibility"], live["revision"]) == ("published", "public", made["revision"] + 2)
+    assert live["signed_out_visitors_see"].startswith("every question with its answer key")
+    behind = stdio.call("set_status", set_id=made["id"], status="archived", revision=made["revision"])
+    assert behind["isError"] is True and "nothing was changed" in behind["content"][0]["text"]
+    held = edge.as_user("GET", f"/admin/sets/{made['id']}")
+    assert (held["status"], held["visibility"], held["revision"], held["question_count"]) == ("published", "public", live["revision"], 5)
+    assert [(method, path) for method, path, _ in edge.bodies] == [
+        ("POST", "/admin/sets"), ("POST", f"/admin/sets/{made['id']}/visibility"), ("POST", f"/admin/sets/{made['id']}/publish")]
+
     # Access ends the session mid-use: the redirect is not followed, one sign-in, one retry.
     renewed = fake_session("stdio-renewed")
     edge.sessions = {renewed}
@@ -196,8 +220,8 @@ def test_stdout_is_protocol_only_while_cloudflared_signs_in_and_the_session_is_s
         f"access token -app={app}", f"access login {app}", f"access token -app={app}",   # no session: sign in
         f"access token -app={app}", f"access login {app}", f"access token -app={app}",   # refused: sign in once more
     ]
-    assert edge.followed == [] and set(edge.methods) == {"GET"}
-    assert len(stdio.stdout) >= 9
+    assert edge.followed == [] and set(edge.methods) == {"GET", "POST"}
+    assert len(stdio.stdout) >= 14
     for line in stdio.stdout:
         message = json.loads(line)  # every line of stdout is one JSON-RPC message
         assert message["jsonrpc"] == "2.0" and ("id" in message or "method" in message)
@@ -228,29 +252,63 @@ def rehearsal(edge, tmp_path):
     return folder, {"PATH": f"{home}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(home), "QUIZ_APP_URL": f"{edge.origin}/quiz"}
 
 
-def test_the_live_run_reads_its_own_test_set_and_no_other(rehearsal, edge, capfd):
-    """What the owner runs against the live app, run here first: it passes, and asks for no set but its own."""
+def everything(edge) -> list:
+    """Every set of the stand-in app in full, but for the revision."""
+    sets = [edge.as_user("GET", f"/admin/sets/{row['id']}") for row in edge.as_user("GET", "/admin/sets")["sets"]]
+    return sorted(({name: value for name, value in held.items() if name != "revision"} for held in sets), key=lambda held: held["id"])
+
+
+def test_the_live_run_touches_its_own_test_set_and_no_other(rehearsal, edge, capfd):
+    """What the owner runs against the live app, run here first: it passes, asks for no set but its own, and
+    writes once, keeping that set private."""
     folder, env = rehearsal
     real = edge.seed(synthetic(), publish=True)                      # someone's real quiz
     real_draft = edge.seed(synthetic(title="A private draft that is not the test's"))
     mine = edge.seed(json.loads(FIXTURE.read_text()))
+    before = everything(edge)
     assert asyncio.run(live_run(folder, with_a_set=True, env=env)) is None
     asked = sorted({url[len(edge.origin):] for _, url, _ in edge.requests})
-    assert asked == ["/quiz/api/admin/sets", f"/quiz/api/admin/sets/{mine}", "/quiz/api/me"]
-    assert real != mine != real_draft and set(edge.methods) == {"GET"}
+    assert asked == ["/quiz/api/admin/sets", f"/quiz/api/admin/sets/{mine}", f"/quiz/api/admin/sets/{mine}/visibility",
+                     "/quiz/api/me"]
+    assert real != mine != real_draft
+    assert edge.bodies == [("POST", f"/admin/sets/{mine}/visibility", {"visibility": "private", "revision": 1})]
+    assert everything(edge) == before  # no set reads differently: the one write kept the test set as it was
+    assert edge.as_user("GET", f"/admin/sets/{mine}")["revision"] == 2
     said = capfd.readouterr().out  # capfd: the stdio client hands the server a real stderr
-    assert said.count("PASS |") == 9 and "nothing changed: the 3 sets are as they were" in said
-    assert "the export is a file the app would accept" in said
+    assert said.count("PASS |") == 11 and "nothing else changed: the 3 sets that were there are as they were" in said
+    assert "upload_quiz: not called, the app already has 1 test set(s)" in said
+    assert "the export is a file the app would accept" in said and "the older revision was refused" in said
     assert "synthetic" not in said and "safe to delete" not in said  # counts, never a quiz's name
 
 
-def test_the_live_run_says_how_to_make_its_test_set_when_there_is_none(rehearsal, edge):
+def test_the_live_run_uploads_its_own_test_set_when_there_is_none_and_only_then(rehearsal, edge, capfd):
     folder, env = rehearsal
-    edge.seed(synthetic())  # a private draft, but not under the test topic
-    skipped = asyncio.run(live_run(folder, with_a_set=True, env=env))
-    assert f"no private draft under the topic '{TOPIC}'" in skipped and str(FIXTURE) in skipped
-    assert sorted({url[len(edge.origin):] for _, url, _ in edge.requests}) == ["/quiz/api/admin/sets", "/quiz/api/me"]
+    other = edge.seed(synthetic())  # a private draft, but not under the test topic
+    before = everything(edge)
+    assert asyncio.run(live_run(folder, with_a_set=True, env=env)) is None
+    mine = other + 1
+    made = edge.as_user("GET", f"/admin/sets/{mine}")
+    assert (made["topic"], made["status"], made["visibility"], made["question_count"]) == (TOPIC, "draft", "private", 4)
+    assert [(method, path) for method, path, _ in edge.bodies] == [("POST", "/admin/sets"), ("POST", f"/admin/sets/{mine}/visibility")]
+    assert edge.bodies[0][2]["topic"]["name"] == TOPIC and edge.bodies[0][2]["visibility"] == "private"
+    assert [held for held in everything(edge) if held["id"] != mine] == before  # the other set is untouched
+    said = capfd.readouterr().out
+    assert "upload_quiz: no test set on the app, so the fixture was uploaded as a private draft of 4 questions" in said
+    assert "and the one this run uploaded is a private draft" in said and "safe to delete" not in said
+    # A second run (in a folder of its own, as every live run has) finds that set and uploads nothing more.
+    again = folder.parent / "files-of-the-second-run"
+    again.mkdir()
+    assert asyncio.run(live_run(again, with_a_set=True, env=env)) is None
+    assert [path for _, path, _ in edge.bodies].count("/admin/sets") == 1
+    assert len(edge.as_user("GET", "/admin/sets")["sets"]) == 2
+
+
+def test_the_live_run_that_only_reads_sends_no_write(rehearsal, edge):
+    folder, env = rehearsal
+    edge.seed(synthetic())
     assert asyncio.run(live_run(folder, with_a_set=False, env=env)) is None
+    assert sorted({url[len(edge.origin):] for _, url, _ in edge.requests}) == ["/quiz/api/admin/sets", "/quiz/api/me"]
+    assert edge.bodies == [] and set(edge.methods) == {"GET"}
 
 
 def test_the_fixture_the_owner_imports_is_a_valid_private_set_under_the_test_topic(edge):

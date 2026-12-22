@@ -3,17 +3,28 @@ harness runs it, the saved cloudflared sign-in, and the live app.
 
 Opt-in, never in CI, and run by the owner:  QUIZ_MCP_LIVE=1 uv run pytest tests/test_live.py -s
 
-It only reads. The server has no tool that changes the app and cannot send anything but
-a ``GET``, and ``live_guard`` refuses, before a call is made, any set that is not a
-private draft under the topic "MCP live test" and any file outside the run's temporary
-folder. It prints counts, never a quiz's name or a question. It needs a saved sign-in
-and will not start one: run ``cloudflared access login <app>/signin`` first.
+The first test only reads. The second also writes, and only inside one envelope:
+``live_guard`` refuses, before a call is made, any set that is not a private draft under
+the topic "MCP live test", any file outside the run's temporary folder, any upload that
+is not itself a private set under that topic, any change of visibility to anything but
+private, and every publish or archive. So whatever the run touches is a private draft
+under the test topic before and after. It prints counts, never a quiz's name or a
+question. It needs a saved sign-in and will not start one: run ``cloudflared access login
+<app>/signin`` first.
 
-The second test needs one such set to exist. To make it, import
-``tests/fixtures/live-test-set.json`` on the app's admin page (it lands as a private
-draft) and leave it unpublished. The app has no way to remove a topic, so the topic
-"MCP live test" stays (unseen: the quiz list is built from published sets) after the
-set is deleted.
+What the second test writes to the live app:
+
+- when the app has no test set, it uploads ``tests/fixtures/live-test-set.json`` with
+  ``upload_quiz``: one private draft, titled "MCP live test (safe to delete)". A later
+  run finds that set and uploads nothing, so runs do not pile up sets;
+- it sets that draft's visibility to ``private``, which it already is: the set reads the
+  same afterwards and its revision is one higher. It then sends the older revision once
+  more and requires the refusal.
+
+It never publishes or archives: ``set_status`` is tested offline only. Nothing here
+deletes the test set (the server cannot delete); delete it on the admin page whenever
+you like. The app has no way to remove a topic, so the topic "MCP live test" stays
+(unseen: the quiz list is built from published sets) after the set is deleted.
 """
 
 from __future__ import annotations
@@ -46,7 +57,7 @@ def report(line: str) -> None:
 
 
 def unchanged(listed: dict) -> list:
-    """What a read must leave as it was, for every set of the app."""
+    """What the run must leave as it was, for every set of the app."""
     return sorted((q["id"], q["name"], q["status"], q["visibility"], q["question_count"]) for q in listed["quizzes"])
 
 
@@ -58,9 +69,10 @@ def needs_a_saved_sign_in() -> None:
                     pytrace=False)
 
 
-async def live_run(folder: Path, with_a_set: bool, env: dict[str, str] | None = None) -> str | None:
-    """Runs the read tools against the live app; returns why the set tools were not run, if they were not.
-    ``env`` is the server's environment: the offline rehearsal (test_stdio.py) points it at a stand-in app."""
+async def live_run(folder: Path, with_a_set: bool, env: dict[str, str] | None = None) -> None:
+    """Runs the tools against the live app: the reads, and with ``with_a_set`` the writes the guard
+    lets through, on the test's own set. ``env`` is the server's environment: the offline rehearsal
+    (test_stdio.py) points it at a stand-in app."""
     transport = StdioTransport(command=sys.executable, args=["-m", "quiz_tools_mcp"], cwd=str(PROJECT),
                                env=env or {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]})
     allowed: set[int] = set()
@@ -70,6 +82,11 @@ async def live_run(folder: Path, with_a_set: bool, env: dict[str, str] | None = 
             result = await mcp.call_tool(tool, guarded(tool, arguments, allowed, folder), raise_on_error=False)
             assert not result.is_error, f"{tool}: {result.content[0].text}"
             return result.data
+
+        async def refused(tool: str, **arguments) -> str:
+            result = await mcp.call_tool(tool, guarded(tool, arguments, allowed, folder), raise_on_error=False)
+            assert result.is_error, f"{tool} was not refused"
+            return result.content[0].text
 
         tools = {t.name for t in await mcp.list_tools()}
         assert tools == TOOLS
@@ -90,11 +107,23 @@ async def live_run(folder: Path, with_a_set: bool, env: dict[str, str] | None = 
         report(f"list_quizzes: {before['total']} sets, {drafts['shown']} of them drafts")
 
         if not with_a_set:
-            return None
+            return
+        copy = folder / "fixture.json"
+        copy.write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
         allowed |= own_sets(before)
+        made: list = []
         if not allowed:
-            return (f"no private draft under the topic '{TOPIC}' on the live app: import {FIXTURE} on the admin page "
-                    "(it lands as a private draft), leave it unpublished, and run this again")
+            new = await ok("upload_quiz", path=str(copy))
+            assert (new["topic"], new["status"], new["visibility"]) == (TOPIC, "draft", "private")
+            assert new["signed_out_visitors_see"] == "nothing" and new["revision"] >= 1
+            listed = await ok("list_quizzes")
+            assert new["id"] in own_sets(listed) and listed["total"] == before["total"] + 1
+            made = [q for q in listed["quizzes"] if q["id"] == new["id"]]
+            allowed.add(new["id"])
+            report(f"upload_quiz: no test set on the app, so the fixture was uploaded as a private draft of "
+                   f"{new['question_count']} questions")
+        else:
+            report(f"upload_quiz: not called, the app already has {len(allowed)} test set(s)")
         set_id = min(allowed)
         quiz = await ok("get_quiz", set_id=set_id)
         assert (quiz["topic"], quiz["status"], quiz["visibility"]) == (TOPIC, "draft", "private")
@@ -120,16 +149,24 @@ async def live_run(folder: Path, with_a_set: bool, env: dict[str, str] | None = 
         assert checked["valid"] is exported["upload_ready"] is sends_slugs
         if not sends_slugs:
             assert checked["errors"] == exported["before_upload"] and all("slug" in e for e in checked["errors"])
-        copy = folder / "fixture.json"
-        copy.write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
         assert (await ok("validate_quiz", path=str(copy)))["valid"] is True
         verdict = "is a file the app would accept" if sends_slugs else "needs only its slugs, which this older app does not send"
         report(f"validate_quiz: the export {verdict}; the fixture file is valid")
 
+        # The one change the guard lets through: private, which the set already is. Its revision goes up.
+        read = (await ok("get_quiz", set_id=set_id))["revision"]
+        kept = await ok("set_visibility", set_id=set_id, visibility="private", revision=read)
+        assert (kept["visibility"], kept["visibility_was"], kept["status"]) == ("private", "private", "draft")
+        assert kept["revision"] == read + 1 and kept["signed_out_visitors_see"] == "nothing"
+        again = await refused("set_visibility", set_id=set_id, visibility="private", revision=read)
+        assert f"this set has changed since revision {read} of it was read" in again and "nothing was changed" in again
+        assert (await ok("get_quiz", set_id=set_id))["revision"] == read + 1
+        report("set_visibility: the test set kept private at a new revision, and the older revision was refused")
+
         after = await ok("list_quizzes")
-        assert unchanged(after) == unchanged(before), "a set changed while the live test ran"
-        report(f"nothing changed: the {after['total']} sets are as they were")
-    return None
+        assert unchanged(after) == sorted(unchanged(before) + unchanged({"quizzes": made})), "a set changed while the live test ran"
+        added = " and the one this run uploaded is a private draft" if made else ""
+        report(f"nothing else changed: the {before['total']} sets that were there are as they were{added}")
 
 
 def test_signing_in_and_listing_against_the_live_app():
@@ -138,9 +175,7 @@ def test_signing_in_and_listing_against_the_live_app():
         asyncio.run(live_run(Path(folder), with_a_set=False))
 
 
-def test_every_tool_against_a_test_set_on_the_live_app():
+def test_the_reads_and_the_guarded_writes_against_a_test_set_on_the_live_app():
     needs_a_saved_sign_in()
     with tempfile.TemporaryDirectory() as folder:
-        skipped = asyncio.run(live_run(Path(folder), with_a_set=True))
-    if skipped:
-        pytest.skip(skipped)
+        asyncio.run(live_run(Path(folder), with_a_set=True))

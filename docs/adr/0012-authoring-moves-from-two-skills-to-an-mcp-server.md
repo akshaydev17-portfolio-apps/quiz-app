@@ -1,6 +1,6 @@
 # 12. Admin authoring moves from two skills to an MCP server in the plugin; both skills retire and the server serves the writing craft
 
-Status: Accepted
+Status: Accepted, amended 2026-12-22 with [the first writes](#amendment-the-first-writes-the-guide-gate-and-the-write-allowlist)
 Date: 2026-12-22
 
 ## Context
@@ -57,7 +57,8 @@ read returns the whole set, and the edit route replaces it.
   `/quiz/api/admin/sets`, `/quiz/api/admin/sets/{id}`), every one a `GET`; it refuses
   any other method or address before a session is fetched; and the one function that
   opens a connection can only make a `GET` and takes no body. A later step that adds a
-  write has to change all three, visibly. The evaluator routes under
+  write has to change all three, visibly; the amendment below is the first to do so.
+  The evaluator routes under
   `/quiz/api/admin/evaluators` handle provider API keys and are never in the allowlist.
 - **A whole set is never a tool argument or a tool result.** `get_quiz` returns a set's
   settings and an outline: per question its position, kind, the first 80 characters of
@@ -102,7 +103,9 @@ by the server in two parts:
   marks the rules that are for prose only and sends code material to the guide's own
   section, which replaces them.
 
-The tools that write quiz content will refuse until the guide has been called in the session; that is to be built with those tools (the first is `upload_quiz`, in the next server step).
+The tools that write quiz content refuse until the guide has been called in the session.
+That was to be built with those tools; the first is `upload_quiz`, and the amendment
+below records how the refusal works.
 
 ## Consequences
 
@@ -170,3 +173,183 @@ Where the craft lives, besides the guide tool chosen above:
   but the design report found it new in Claude Code (v2.1.331) and specific to that
   harness, and it was not checked against FastMCP 4.2.0; and it would still be a skill.
   A tool is something every MCP client can call.
+
+---
+
+## Amendment: the first writes, the guide gate and the write allowlist
+
+**Added:** 2026-12-22
+
+### Context
+
+The read-only step is merged and live, and so are the two backend steps the writes rest
+on: an edit commits whole or not at all, and every set has a revision that every admin
+write raises and may be checked against (ADR 0015). This is the next step of the build
+order: `upload_quiz`, `set_status` and `set_visibility`. `set_status` was not in the
+owner's first list; the design report recommended it, since the upload skill already
+publishes, and the owner approved it.
+
+All three use routes the app already has and the admin page already calls. Nothing in the
+backend changes.
+
+Four facts shape the step:
+
+- The import route makes every new set a draft, and gives it the visibility its file
+  names, or `public` when the file names none.
+- A set that is both published and public is served to anyone, signed in or not, by
+  `GET /quiz/api/public/sets/{id}`; with its `reveal_answers` on, which is the default,
+  that includes each option's `correct` flag, the explanations and the model answers.
+  So publishing a public set, or making a published set public, publishes its answer
+  key.
+- A set's status can go from draft to published or archived and between those two, and
+  never back to draft. The app has no route for that.
+- Uploading can create a topic or a subtopic, and the app has no route that removes one.
+
+### Decision
+
+**The allowlist grows by four writes and nothing else.** The client may now send, beside
+its three reads:
+
+| Method and address | For |
+|---|---|
+| `POST /quiz/api/admin/sets` | `upload_quiz` |
+| `POST /quiz/api/admin/sets/{id}/publish` | `set_status` |
+| `POST /quiz/api/admin/sets/{id}/archive` | `set_status` |
+| `POST /quiz/api/admin/sets/{id}/visibility` | `set_visibility` |
+
+The methods it can send are `GET` and `POST`. The one function that opens a connection
+makes a `GET` with no body or a `POST` with one, and refuses anything else before it
+connects. No `PUT` and no `DELETE` can leave the server, so it cannot edit a set's
+questions or delete a set, and the clone route is not in the list. A test spells the
+whole list out, so a route added to the client fails until it is named there. The
+evaluator routes are still never reachable, by any method.
+
+**`upload_quiz` takes a file's path and always makes a draft.** The file is parsed by the
+plugin's copy of the app's validator (ADR 0023) first; a file it refuses is reported with
+every error and nothing is sent, not even a sign-in. What is sent is built from what the
+validator read, field by field, so nothing else a file holds leaves the computer; a test
+holds that the app stores the same set as it would from the file itself. The new set's
+status and visibility are what the upload skill's script gives it today: a draft, with
+the file's visibility, `public` when the file names none. The tool's description says
+so, and says what a public set shows once it is published.
+
+**`upload_quiz` has no `publish` argument.** Publishing is `set_status`, a second call,
+with the revision the upload returned. The upload skill's script has a `--publish` flag
+and the design report gave the tool one; it is left out because a tool marked as only
+adding must not be able to put an answer key in front of the public, because the warning
+about that belongs in one place, and because one call that makes two writes can succeed
+at the first and fail at the second.
+
+**`set_status` and `set_visibility` need the revision the caller read, and no write goes
+unchecked.** `revision` is a required argument, a whole number and nothing that could be
+read as one. The tool reads the set first. If the set is not at that revision it stops
+there and says to read it again. Otherwise it sends the write with the revision in its
+body, and the app makes the same check inside the write (ADR 0015): a write that landed
+in between is answered with `409` and `stale_revision`, nothing is written, and the tool
+says the same thing. An app old enough to send no revision is not written to at all.
+
+**After a write the tool says what the set is now, and what a visitor who is not signed
+in can see of it.** Each of the three tools returns the set's id, name, topic, subtopic,
+status, visibility, `reveal_answers`, question count and new revision, never a
+question's text, with `signed_out_visitors_see`: nothing, the questions without the key,
+or the questions with the key. For the two tools that change a set this is exact, not a
+second read that could be of a later revision: the set was read at the revision sent and
+the write was accepted at that revision, so the set is what was read plus the one field
+the write changed. `upload_quiz` reads the new set back, which also shows the names the
+app holds for its topic and subtopic: an import that names a slug the app already has
+keeps the app's name for it. If that read fails the upload is still reported, with a
+note.
+
+**The warning about answer keys is in three places**: `set_visibility`'s description
+(making a published set public publishes its answer key when `reveal_answers` is on),
+`set_status`'s and `upload_quiz`'s, and the server's instructions, which tell the model
+to tell the person before publishing a public set or making a published one public, and
+to use a tool that changes the app only when the person asked for that change.
+
+**Annotations.** `upload_quiz` is marked as adding: it makes a new draft and alters no
+set there is. `set_status` and `set_visibility` are marked destructive: each alters a
+set that exists, one can expose an answer key, and a set never returns to draft.
+
+### The guide gate
+
+**A tool that puts quiz content into the app is refused until `quiz_authoring_guide` has
+been called in the session.** The owner chose to retire both skills and serve the craft
+from the server; this is the safeguard that came with that choice, so the guidance cannot
+be skipped by accident.
+
+- The server holds one gate (`guide.GuideGate`). Calling the guide opens it.
+- The tools it holds are named in one set, `guide.GUIDE_FIRST`: `upload_quiz`, and
+  `replace_question` and `add_question`, which are tools of a later step. A tool
+  registered under one of those names is gated by the registration itself, with nothing
+  to remember in the tool. `set_status` and `set_visibility` put no content in and are
+  not gated; nor is any read.
+- The refusal comes before anything else the tool would do: before the file is opened,
+  before a sign-in, before any request. Its message names the guide, says to call it and
+  then call the tool again, and says nothing was sent.
+- "The session" is the server process. The server runs over stdio, one process for one
+  harness session, so a new session starts a new server that has handed out no guide.
+
+### What a write does when the outcome is not known
+
+A write that gets no answer, a server error, or a success that cannot be read may or may
+not have landed. The error then says so, and says to look with `list_quizzes` and
+`get_quiz` before sending it again, because an upload sent twice makes two sets. A
+refusal the app answered (403, 404, 409, 422) says nothing of the kind: it is known that
+nothing was written.
+
+A write answered by the sign-in page is sent once more after a fresh sign-in, as a read
+is. That cannot double it: Access answers a request with no session before it reaches
+the app, and the app answers `401` before it looks at the route.
+
+### The live test
+
+It stays opt-in and for the owner to run. What it may touch is unchanged in kind: private
+drafts under the topic "MCP live test". Its guard now lets two writes through and holds
+each to that: `upload_quiz` only for a file in the run's own folder that is itself a
+private set under that topic; `set_visibility` only on such a set and only to `private`,
+which it already is. The run uploads only when the app has no test set, so runs do not
+pile sets up.
+`set_status` is refused by the guard outright and tested offline only, because either
+status ends a set's time as a draft for good. The offline suite rehearses the whole live
+run against the stand-in app.
+
+### Consequences
+
+- The server can now change the live app: it can add drafts, publish and archive sets,
+  and change who can see one, including putting an answer key in front of the public. It
+  still cannot edit a question or delete a set.
+- Uploading and publishing are two calls.
+- A session that uploads calls the guide first, about 5,000 tokens, also when the file
+  was written earlier, by someone else, or exported from the app.
+- The gate knows that the guide was returned, not that it was read or followed. A
+  harness that has summarised a long conversation may no longer hold the text while the
+  gate stays open, and a second agent that shares the server with the first passes once
+  the first has called the guide.
+- Each change of status or visibility reads the whole set once first, about 60 KB for a
+  median set, to check the revision and to report what the set is afterwards.
+- A change made on the admin page between a model's `get_quiz` and its write refuses the
+  write, and the model reads again. That includes a change it would not have undone.
+- A topic or subtopic created by an upload stays after its set is gone.
+- The plugin's version does not change in this step either, and both skills still work
+  as they did (ADR 0022).
+
+### Alternatives considered
+
+- **A `publish` argument on `upload_quiz`**, as the upload script has. Rejected above.
+- **Keeping the gate in the MCP session's own state** rather than in the process. The
+  same thing for a stdio server; it would be the right place if the server were ever
+  served over HTTP to several clients at once, and the gate would have to move then.
+- **Hiding the gated tools until the guide is called.** The framework can do it, but a
+  tool that is not listed cannot say why, and a model that cannot see `upload_quiz` has
+  no reason to call the guide to get it. A refusal with a message teaches the order.
+- **A gate that also requires `validate_quiz` on the same file.** Not needed: the upload
+  runs the same validator on the file it sends.
+- **An optional revision**, unchecked when left out, as the app's routes allow. Rejected:
+  the app keeps that for clients that predate the revision; a tool written after it has
+  no reason to write blind.
+- **Sending the write without reading first**, and leaving the check to the app alone.
+  The app's check is still what decides. But the tool could then say what the set is
+  afterwards only from a read made after the write, which can be of a later revision
+  than the one it reports.
+- **Marking `set_status` as not destructive**, since archive and publish undo each
+  other. Rejected: draft does not come back, and publishing can expose an answer key.

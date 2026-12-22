@@ -1,8 +1,10 @@
 """The live test's guard, tested offline: it refuses every set that is not a test set's,
-every file outside the test's folder, and every tool it does not know."""
+every file outside the test's folder, every write that would leave something other than
+a private draft under the test topic, and every tool it does not know."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -32,7 +34,11 @@ def folder(tmp_path) -> Path:
 
 def arguments_for(tool: str, set_id: object, folder: Path) -> dict:
     return {"get_quiz": {"set_id": set_id}, "get_question": {"set_id": set_id, "position": 1},
-            "export_quiz": {"set_id": set_id, "path": str(folder / "out.json")}}[tool]
+            "export_quiz": {"set_id": set_id, "path": str(folder / "out.json")},
+            "set_visibility": {"set_id": set_id, "visibility": "private", "revision": 1}}[tool]
+
+
+NAMES_A_SET = ["get_quiz", "get_question", "export_quiz", "set_visibility"]
 
 
 def test_only_private_drafts_under_the_test_topic_are_own_sets():
@@ -42,25 +48,27 @@ def test_only_private_drafts_under_the_test_topic_are_own_sets():
 
 def test_the_guard_knows_every_tool_the_server_has():
     """A tool added to the server and not to the guard is refused by it, not let through."""
-    from live_guard import FILE_ONLY, NO_SET_NAMED, SET_NAMED
-    assert set(NO_SET_NAMED) | set(SET_NAMED) | set(FILE_ONLY) == TOOLS
+    from live_guard import FILE_ONLY, KEEPS_PRIVATE, NEVER, NO_SET_NAMED, SET_NAMED, UPLOADS
+    groups = [set(NO_SET_NAMED), set(SET_NAMED), set(FILE_ONLY), set(UPLOADS), set(KEEPS_PRIVATE), NEVER]
+    assert set().union(*groups) == TOOLS and sum(len(group) for group in groups) == len(TOOLS)  # each in one group
 
 
 @pytest.mark.parametrize("set_id", [1, 2, 8, 10, 11, 12, 0, -7, None, "7", 7.0, True, [7]])
-@pytest.mark.parametrize("tool", ["get_quiz", "get_question", "export_quiz"])
+@pytest.mark.parametrize("tool", NAMES_A_SET)
 def test_a_set_that_is_not_a_test_set_is_refused_for_every_tool_that_names_one(tool, set_id, folder):
-    with pytest.raises(NotATestSet, match="may only read private drafts under the topic 'MCP live test'"):
+    with pytest.raises(NotATestSet, match="may only touch private drafts under the topic 'MCP live test'"):
         guarded(tool, arguments_for(tool, set_id, folder), ALLOWED, folder)
 
 
-@pytest.mark.parametrize("tool", ["get_quiz", "get_question", "export_quiz"])
+@pytest.mark.parametrize("tool", NAMES_A_SET)
 def test_a_test_set_passes(tool, folder):
     arguments = arguments_for(tool, 7, folder)
     assert guarded(tool, arguments, ALLOWED, folder) is arguments
 
 
 def test_a_tool_that_names_a_set_must_name_one(folder):
-    for tool, arguments in (("get_quiz", {}), ("get_question", {"position": 1}), ("export_quiz", {"path": str(folder / "o.json")})):
+    for tool, arguments in (("get_quiz", {}), ("get_question", {"position": 1}), ("export_quiz", {"path": str(folder / "o.json")}),
+                            ("set_visibility", {"visibility": "private", "revision": 1})):
         with pytest.raises(NotATestSet):
             guarded(tool, arguments, ALLOWED, folder)
 
@@ -81,12 +89,67 @@ def test_the_reads_that_name_no_set_pass_with_their_own_arguments_only(folder):
             guarded(tool, arguments, ALLOWED, folder)
 
 
-@pytest.mark.parametrize("tool", ["upload_quiz", "set_status", "set_visibility", "rename_quiz", "delete_quiz",
-                                  "delete_question", "replace_question", "move_quiz", "some_future_tool", ""])
+@pytest.mark.parametrize("tool", ["rename_quiz", "delete_quiz", "set_time_limit", "delete_question", "replace_question",
+                                  "add_question", "move_quiz", "some_future_tool", ""])
 def test_a_tool_the_guard_does_not_know_is_refused_whatever_it_is_given(tool, folder):
     for arguments in ({}, {"set_id": 7}, {"set_id": 7, "path": str(folder / "a.json")}):
         with pytest.raises(NotATestSet, match="does not know the tool"):
             guarded(tool, arguments, ALLOWED, folder)
+
+
+# ── the tools that write ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("arguments", [{"set_id": 7, "status": "published", "revision": 1}, {"set_id": 7, "status": "archived", "revision": 1},
+                                       {"set_id": 7}, {}])
+def test_the_live_test_never_publishes_or_archives_not_even_its_own_set(arguments, folder):
+    """Either would end the set's time as a draft for good: the app has no way back to one."""
+    with pytest.raises(NotATestSet, match="never publishes or archives a set: set_status refused"):
+        guarded("set_status", arguments, ALLOWED, folder)
+
+
+@pytest.mark.parametrize("visibility", ["public", "Public", "", None, True, ["private"]])
+def test_the_live_test_never_makes_a_set_anything_but_private(visibility, folder):
+    arguments = {"set_id": 7, "revision": 1, **({} if visibility is None else {"visibility": visibility})}
+    with pytest.raises(NotATestSet, match="keeps its sets private"):
+        guarded("set_visibility", arguments, ALLOWED, folder)
+    assert guarded("set_visibility", {"set_id": 9, "visibility": "private", "revision": 3}, ALLOWED, folder)
+
+
+def quiz_file(folder: Path, name: str, **fields) -> str:
+    payload = {"topic": {"slug": "mcp-live-test", "name": TOPIC}, "visibility": "private", "questions": [], **fields}
+    (folder / name).write_text(json.dumps(payload))
+    return str(folder / name)
+
+
+def test_an_upload_passes_only_for_a_private_set_under_the_test_topic_in_the_tests_own_folder(folder, tmp_path_factory):
+    good = quiz_file(folder, "good.json")
+    assert guarded("upload_quiz", {"path": good}, set(), folder) == {"path": good}  # needs no set to exist yet
+    public = quiz_file(folder, "public.json", visibility="public")
+    unsaid = quiz_file(folder, "unsaid.json")
+    payload = json.loads(Path(unsaid).read_text())
+    del payload["visibility"]  # a file that leaves it out uploads as public
+    Path(unsaid).write_text(json.dumps(payload))
+    elsewhere = quiz_file(folder, "elsewhere.json", topic={"slug": "rag", "name": "RAG"})
+    lower = quiz_file(folder, "lower.json", topic={"slug": "mcp-live-test", "name": TOPIC.lower()})
+    (folder / "broken.json").write_text("{not json")
+    (folder / "list.json").write_text("[1, 2]")
+    for path in (public, unsaid, elsewhere, lower, str(folder / "broken.json"), str(folder / "list.json"),
+                 str(folder / "missing.json")):
+        with pytest.raises(NotATestSet, match="uploads only a private set under the topic 'MCP live test'"):
+            guarded("upload_quiz", {"path": path}, ALLOWED, folder)
+    outside = quiz_file(tmp_path_factory.mktemp("elsewhere"), "good.json")
+    for path in (outside, "good.json", "", None):
+        with pytest.raises(NotATestSet, match="only in its own temporary folder"):
+            guarded("upload_quiz", {"path": path}, ALLOWED, folder)
+    with pytest.raises(NotATestSet, match="refused"):
+        guarded("upload_quiz", {"path": good, "publish": True}, ALLOWED, folder)
+
+
+def test_the_fixture_the_live_test_uploads_is_one_the_guard_lets_through(folder):
+    from test_live import FIXTURE
+    copy = folder / "fixture.json"
+    copy.write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+    assert guarded("upload_quiz", {"path": str(copy)}, set(), folder)
 
 
 def test_a_file_outside_the_tests_own_folder_is_refused(folder, tmp_path_factory):
