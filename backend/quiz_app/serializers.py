@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from .models import AWAITING, MARKED, SUBJECTIVE, Attempt, QuestionResult, QuizSetInfo, ReviewQuestion, TextMark, User
+from .models import Moved, TopicInfo
 from .scoring import ScoringPolicyFactory
 from .services.attempts import AttemptSession, ResultsView
 from .keycipher import MASTER_KEY_SECRET
@@ -265,6 +266,49 @@ def admin_sets(rows: list[tuple[QuizSetInfo, int]]) -> dict:
             }
             for info, attempt_count in rows
         ]
+    }
+
+
+def admin_topics(topics: list[TopicInfo]) -> dict:
+    """Every topic and its subtopics by slug and name, for choosing where a set goes.
+
+    ``set_count`` counts sets in any status; a topic's includes the sets under its
+    subtopics. A topic or subtopic with no set is listed too: its slug is taken and keeps
+    its name."""
+    return {
+        "topics": [
+            {
+                "slug": topic.slug,
+                "name": topic.name,
+                "set_count": topic.set_count,
+                "subtopics": [
+                    {"slug": sub.slug, "name": sub.name, "set_count": sub.set_count}
+                    for sub in topic.subtopics
+                ],
+            }
+            for topic in topics
+        ]
+    }
+
+
+def admin_moved(info: QuizSetInfo, moved: Moved) -> dict:
+    """A set after a move to a topic and subtopic (ADR 0018): where it is now, by name and
+    by slug, its number there, and its new revision.
+
+    The names are the app's own, which for a slug it already had are not the ones the
+    request gave. ``moved`` is false when the set was already there."""
+    return {
+        "id": info.id,
+        "name": info.name,
+        "revision": info.revision,
+        "topic": info.topic_name,
+        "topic_slug": info.topic_slug,
+        "subtopic": info.subtopic_name,   # None for a whole-topic set
+        "subtopic_slug": info.subtopic_slug,
+        "seq": info.seq,
+        "moved": moved.moved,
+        "topic_created": moved.topic_created,
+        "subtopic_created": moved.subtopic_created,
     }
 
 

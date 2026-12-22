@@ -179,8 +179,10 @@ class Api:
                 ("POST", f"/admin/sets/{sid}/publish", self._admin_publish),
                 ("POST", f"/admin/sets/{sid}/archive", self._admin_archive),
                 ("POST", f"/admin/sets/{sid}/visibility", self._admin_visibility),
+                ("POST", f"/admin/sets/{sid}/topic", self._admin_move),
                 ("POST", f"/admin/sets/{sid}/clone", self._admin_clone),
                 ("DELETE", f"/admin/sets/{sid}", self._admin_delete),
+                ("GET", "/admin/topics", self._admin_topics),
                 # The AI evaluators of written answers: admins only, checked in the services.
                 ("GET", "/admin/evaluators", self._admin_evaluators),
                 ("POST", "/admin/evaluators", self._admin_add_entry),
@@ -341,6 +343,14 @@ class Api:
         # The service checks the role before it looks at the payload.
         info = await self._authoring.set_visibility(user, int(set_id), body)
         return 200, {"id": info.id, "visibility": info.visibility, "revision": info.revision}
+
+    async def _admin_move(self, user: User, body: object, set_id: str) -> Response:
+        # To another topic and subtopic (ADR 0018). Unlike the writes above, the revision
+        # is required. The service checks the role before it looks at the payload.
+        return 200, serializers.admin_moved(*await self._authoring.move(user, int(set_id), body))
+
+    async def _admin_topics(self, user: User, body: object) -> Response:
+        return 200, serializers.admin_topics(await self._authoring.topics(user))
 
     async def _admin_clone(self, user: User, body: object, set_id: str) -> Response:
         # The copy is a new set, at revision 1; the set it was copied from is not written.

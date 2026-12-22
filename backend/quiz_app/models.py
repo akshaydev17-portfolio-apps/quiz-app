@@ -84,6 +84,38 @@ class QuizSetInfo:
 
 
 @dataclass(frozen=True)
+class Moved:
+    """What a move of a set to a topic and subtopic did (ADR 0018).
+
+    ``moved`` is False when the set was already there: it kept its number and only its
+    revision went up. ``topic_created`` and ``subtopic_created`` say whether the move made
+    a new row for a slug the app did not have; nothing ever removes such a row."""
+
+    revision: int
+    moved: bool
+    topic_created: bool
+    subtopic_created: bool
+
+
+@dataclass(frozen=True)
+class SubtopicInfo:
+    slug: str
+    name: str
+    set_count: int  # sets under it, in any status
+
+
+@dataclass(frozen=True)
+class TopicInfo:
+    """A topic as an admin sees it: listed even when no set is left under it, because its
+    slug stays taken and keeps its name."""
+
+    slug: str
+    name: str
+    set_count: int  # every set under the topic, in any status
+    subtopics: tuple[SubtopicInfo, ...]
+
+
+@dataclass(frozen=True)
 class OptionForSolver:
     id: int
     body: str

@@ -250,6 +250,7 @@ def tour(app: App) -> list:
     do("whoami")
     do("list_quizzes")
     do("list_quizzes", topic="raft", status="published")
+    do("list_topics")
     do("get_quiz", set_id=first)
     do("get_question", set_id=first, position=4)
     do("get_question", set_id=first, position=5)
@@ -268,11 +269,15 @@ def tour(app: App) -> list:
     do("validate_quiz", path=app.file("broken.json", "{not json"))
     do("validate_quiz", path=app.file("bad.json", {**synthetic(), "questions": []}))
     do("list_quizzes", status="deleted")
-    # the writes: a new private draft, made public, published, archived
+    # the writes: a new private draft, made public, published, archived, moved under another topic and subtopic
     made = do("upload_quiz", path=app.file("upload.json", synthetic(title="Uploaded by the tour")))
     hidden = do("set_visibility", set_id=made["id"], visibility="public", revision=made["revision"])
     live = do("set_status", set_id=made["id"], status="published", revision=hidden["revision"])
-    do("set_status", set_id=made["id"], status="archived", revision=live["revision"])
+    gone = do("set_status", set_id=made["id"], status="archived", revision=live["revision"])
+    raft = {"slug": "raft", "name": "Raft"}
+    moved = do("move_quiz", set_id=made["id"], topic=raft, subtopic={"slug": "logs", "name": "Log replication"},
+               revision=gone["revision"])
+    do("move_quiz", set_id=made["id"], topic=raft, subtopic=None, revision=moved["revision"])
     # and their failures: an invalid file, a revision that is behind, a set that is not there, a status there is not
     do("upload_quiz", path=app.file("bad-upload.json", {**synthetic(), "questions": []}))
     do("upload_quiz", path=app.path("missing-upload.json"))
@@ -281,4 +286,11 @@ def tour(app: App) -> list:
     do("set_status", set_id=999, status="published", revision=1)
     do("set_status", set_id=first, status="draft", revision=1)
     do("set_visibility", set_id=first, visibility="hidden", revision=1)
+    # and a move's: a revision that is behind, a set that is not there, a slug that is not one, no subtopic said
+    do("move_quiz", set_id=made["id"], topic=raft, subtopic=None, revision=moved["revision"])
+    do("move_quiz", set_id=999, topic=raft, subtopic=None, revision=1)
+    do("move_quiz", set_id=first, topic={"slug": "Not A Slug", "name": "Raft"}, subtopic=None, revision=1)
+    do("move_quiz", set_id=first, topic=raft, subtopic={"slug": "logs", "name": " "}, revision=1)
+    do("move_quiz", set_id=first, topic=raft, revision=1)
+    do("move_quiz", set_id=first, topic="raft", subtopic=None, revision=1)
     return results

@@ -161,6 +161,25 @@ class QuizValidator:
         return SetImport(topic=("", ""), subtopic=None, visibility=visibility, **fields)
 
 
+def parse_placement(payload) -> tuple[tuple[str, str], tuple[str, str] | None]:
+    """The topic and subtopic a set is moved to (ADR 0018), each as (slug, name), under
+    the rules an import holds them to.
+
+    ``subtopic`` has to be there, as an object or as ``null`` for a set that spans the
+    whole topic: a caller that leaves it out has not said where the set goes, and is not
+    taken to mean "no subtopic"."""
+    if not isinstance(payload, dict):
+        raise Invalid("request body must be a JSON object")
+    errors: list[str] = []
+    topic = _parse_named(payload.get("topic"), "topic", errors, required=True)
+    if "subtopic" not in payload:
+        errors.append("subtopic is required: an object with slug and name, or null for a set that spans the whole topic")
+    subtopic = _parse_named(payload.get("subtopic"), "subtopic", errors, required=False)
+    if errors:
+        raise Invalid("; ".join(errors))
+    return topic, subtopic
+
+
 def _optional_text(value, label: str, errors: list[str]) -> str | None:
     """Blank text is no text: whitespace-only becomes ``None``."""
     if value is None:

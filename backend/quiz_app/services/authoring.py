@@ -1,14 +1,14 @@
 """Authoring: import a set from JSON, then edit, save, publish, archive, clone or delete it,
-or set its visibility. Admins only.
+set its visibility, or move it to another topic and subtopic. Admins only.
 
 An edit replaces a set's settings and all its questions in place, whole or not at all
-(ADR 0015); it does not move the set to another topic or subtopic. Clone is how a set is
-copied before a larger revision.
+(ADR 0015); it does not move the set to another topic or subtopic, which is what a move
+is for (ADR 0018). Clone is how a set is copied before a larger revision.
 
 Every set carries a ``revision`` that each write here raises by one. A write may name
 the revision its caller read, as ``"revision"`` in its body; it is then refused with
 ``StaleRevision``, having stored nothing, when the set has been written since (ADR 0015).
-A write that names none is not checked.
+A write that names none is not checked, except a move, which has to name one.
 
 A save stores only what changed (ADR 0024). Every question carries a ``version``: the
 revision of its set at the write that last wrote or moved it. A save names each question
@@ -25,10 +25,10 @@ from dataclasses import replace
 
 from ..clock import Clock
 from ..errors import Forbidden, Invalid, NotFound, StaleRevision
-from ..models import QuizSetInfo, User
+from ..models import Moved, QuizSetInfo, TopicInfo, User
 from ..ports import QuizAuthoring
 from ..set_changes import parse_change, placed, revision_read
-from ..validation import QuestionImport, QuizValidator, SetImport, parse_visibility
+from ..validation import QuestionImport, QuizValidator, SetImport, parse_placement, parse_visibility
 
 
 def _require_admin(user: User) -> None:
@@ -76,6 +76,27 @@ class AuthoringService:
         revision = revision_read(payload)
         await self._existing(set_id)
         return await self._written(set_id, await self._repo.set_visibility(set_id, visibility, revision))
+
+    async def move(self, user: User, set_id: int, payload: object) -> tuple[QuizSetInfo, Moved]:
+        """``{"topic": {"slug", "name"}, "subtopic": {"slug", "name"} | null, "revision": n}``:
+        move the set under that topic and subtopic, each found by its slug or created
+        (ADR 0018). Any status. Returns the set as it reads afterwards and what the move did.
+
+        The revision is required here, where the other writes take it or leave it: this
+        route has no older client to keep working, so no move goes unchecked."""
+        _require_admin(user)
+        topic, subtopic = parse_placement(payload)
+        revision = revision_read(payload)
+        if revision is None:
+            raise Invalid("revision is required: the set's revision as it was last read")
+        await self._existing(set_id)
+        moved = await self._repo.move(set_id, topic, subtopic, self._clock.now_ms(), revision)
+        return await self._written(set_id, moved.revision), moved
+
+    async def topics(self, user: User) -> list[TopicInfo]:
+        """Every topic and subtopic there is, with its slug: what a move chooses from."""
+        _require_admin(user)
+        return await self._repo.topics()
 
     async def clone(self, user: User, set_id: int) -> QuizSetInfo:
         _require_admin(user)

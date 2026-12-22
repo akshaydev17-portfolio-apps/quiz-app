@@ -1,12 +1,13 @@
 """The quiz app's HTTP API (backend/quiz_app/api.py), as the calls this server makes.
 
-``ROUTES`` is everything this client can send (docs/adr/0012). Three reads: who is
-signed in, the admin's list of sets, and one set. Four writes, each a ``POST``: a new set
-imported as a draft, a set published, a set archived, and a set's visibility. ``send``
-refuses any other method or address before a session is fetched, and ``urllib_send``,
-the one function that opens a connection, makes a ``GET`` with no body or a ``POST``
-with one and nothing else. So this server cannot edit a set's questions, clone a set or
-delete one: no ``PUT`` and no ``DELETE`` can leave it. The evaluator routes under
+``ROUTES`` is everything this client can send (docs/adr/0012). Four reads: who is
+signed in, the admin's list of sets, one set, and the topics and subtopics there are.
+Five writes, each a ``POST``: a new set imported as a draft, a set published, a set
+archived, a set's visibility, and a set moved to a topic and subtopic (docs/adr/0018).
+``send`` refuses any other method or address before a session is fetched, and
+``urllib_send``, the one function that opens a connection, makes a ``GET`` with no body
+or a ``POST`` with one and nothing else. So this server cannot edit a set's questions,
+clone a set or delete one: no ``PUT`` and no ``DELETE`` can leave it. The evaluator routes under
 ``/admin/evaluators`` handle provider API keys and are not in ``ROUTES``, nor is any
 route that is not listed here; a set's id is checked to be a whole number before it goes
 into a path, so no argument can turn into another address.
@@ -48,6 +49,8 @@ ROUTES = tuple((method, re.compile(pattern)) for method, pattern in (
     ("POST", rf"/admin/sets/{_ID}/publish"),
     ("POST", rf"/admin/sets/{_ID}/archive"),
     ("POST", rf"/admin/sets/{_ID}/visibility"),
+    ("GET", r"/admin/topics"),
+    ("POST", rf"/admin/sets/{_ID}/topic"),          # move: to a topic and subtopic, found by slug or created
 ))
 #: A status ``set_status`` can give a set, and the route that gives it. The app has no way back to 'draft'.
 STATUS_ROUTES = {"published": "publish", "archived": "archive"}
@@ -226,6 +229,21 @@ def set_status(api: Api, set_id: int, status: str, revision: int) -> dict:
     if status not in STATUS_ROUTES:
         raise ApiError(0, f"{status!r} is not a status a set can be given: one of {', '.join(STATUS_ROUTES)}")
     return write(api, f"/admin/sets/{checked_id(set_id)}/{STATUS_ROUTES[status]}", {"revision": checked_revision(revision)})
+
+
+def list_topics(api: Api) -> list[dict]:
+    """Every topic with its slug, name, set count and subtopics, also one that no set is
+    under. Admins only."""
+    return call(api, "/admin/topics")["topics"]
+
+
+def move_set(api: Api, set_id: int, topic: dict, subtopic: dict | None, revision: int) -> dict:
+    """Moves a set that is still at ``revision`` under ``topic`` and ``subtopic`` (each
+    ``{slug, name}``; ``None`` for no subtopic), each found by its slug or created:
+    ``{id, name, revision, topic, topic_slug, subtopic, subtopic_slug, seq, moved,
+    topic_created, subtopic_created}``. Admins only. The app validates both."""
+    return write(api, f"/admin/sets/{checked_id(set_id)}/topic", {
+        "topic": topic, "subtopic": subtopic, "revision": checked_revision(revision)})
 
 
 def set_visibility(api: Api, set_id: int, visibility: str, revision: int) -> dict:

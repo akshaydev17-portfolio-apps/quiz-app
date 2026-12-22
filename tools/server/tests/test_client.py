@@ -1,4 +1,4 @@
-"""What goes on the wire: three reads and four writes, the addresses in ``ROUTES`` and no
+"""What goes on the wire: four reads and five writes, the addresses in ``ROUTES`` and no
 other, each naming its client and carrying the session; and the real sender (urllib)
 against a real socket, which makes a ``GET`` with no body or a ``POST`` with one and
 nothing else."""
@@ -17,19 +17,21 @@ from support import ADMIN, ORIGIN, SOLVER, App, synthetic, tour
 WRITES = ("POST", "PUT", "PATCH", "DELETE")
 #: Every write this server can send, as (method, address with a set's id filled in).
 ALLOWED_WRITES = {("POST", "/admin/sets"), ("POST", "/admin/sets/1/publish"), ("POST", "/admin/sets/1/archive"),
-                  ("POST", "/admin/sets/1/visibility")}
+                  ("POST", "/admin/sets/1/visibility"), ("POST", "/admin/sets/1/topic")}
 #: Addresses a write could be aimed at: the app's own admin routes, ones a later step will add, and near misses.
 WRITE_TARGETS = ("/me", "/admin/sets", "/admin/sets/1", "/admin/sets/1/publish", "/admin/sets/1/archive",
                  "/admin/sets/1/visibility", "/admin/sets/1/clone", "/admin/sets/1/topic", "/admin/sets/1/questions/1",
                  "/admin/topics", "/sets/1/attempts", "/admin/sets/1/publish/", "/admin/sets/abc/publish",
-                 "/admin/sets//publish", "/admin/sets/1/publish?x=1", "/admin/sets/1/visibility/../clone")
+                 "/admin/sets//publish", "/admin/sets/1/publish?x=1", "/admin/sets/1/visibility/../clone",
+                 "/admin/sets/1/topic/", "/admin/sets/1/topics", "/admin/sets/abc/topic", "/admin/sets/topic",
+                 "/admin/topics/1", "/admin/topics/rag", "/admin/sets/1/topic?x=1")
 
 
 @pytest.fixture(scope="module")
 def toured() -> App:
     app = App()
     results = tour(app)
-    assert sum(1 for r in results if not r.is_error) >= 13 and sum(1 for r in results if r.is_error) >= 17
+    assert sum(1 for r in results if not r.is_error) >= 18 and sum(1 for r in results if r.is_error) >= 23
     return app
 
 
@@ -41,13 +43,14 @@ def test_every_request_names_its_client_and_carries_the_session(toured):
         assert url.startswith(f"{ORIGIN}/quiz/api/")
 
 
-def test_a_whole_tour_of_the_tools_reads_me_and_the_sets_and_sends_only_the_four_writes(toured):
+def test_a_whole_tour_of_the_tools_reads_me_the_sets_and_the_topics_and_sends_only_the_five_writes(toured):
     sent = {(method, url[len(f"{ORIGIN}/quiz/api"):]) for method, url, _ in toured.edge.requests}
     assert {(method, path) for method, path in sent if method == "GET"} == {
-        ("GET", "/me"), ("GET", "/admin/sets"), ("GET", "/admin/sets/1"), ("GET", "/admin/sets/3"), ("GET", "/admin/sets/999")}
+        ("GET", "/me"), ("GET", "/admin/sets"), ("GET", "/admin/sets/1"), ("GET", "/admin/sets/3"), ("GET", "/admin/sets/999"),
+        ("GET", "/admin/topics")}
     assert {(method, path) for method, path in sent if method != "GET"} == {
         ("POST", "/admin/sets"), ("POST", "/admin/sets/3/visibility"), ("POST", "/admin/sets/3/publish"),
-        ("POST", "/admin/sets/3/archive")}
+        ("POST", "/admin/sets/3/archive"), ("POST", "/admin/sets/3/topic")}
     for method, _, headers in toured.edge.requests:
         named = {"user-agent", "accept", "cf-access-token"}  # no origin, and a content-type only with a body
         assert set(headers) == (named if method == "GET" else named | {"content-type"})
@@ -56,12 +59,15 @@ def test_a_whole_tour_of_the_tools_reads_me_and_the_sets_and_sends_only_the_four
 
 def test_each_write_of_the_tour_was_sent_once_with_the_revision_it_read(toured):
     """Every refused call of the tour (the guide not read, a bad file, a revision behind, a missing set,
-    a status or visibility there is not) sent no write at all."""
+    a status or visibility there is not, a place that is not one) sent no write at all."""
     assert toured.edge.bodies == [
         ("POST", "/admin/sets", synthetic(title="Uploaded by the tour")),
         ("POST", "/admin/sets/3/visibility", {"visibility": "public", "revision": 1}),
         ("POST", "/admin/sets/3/publish", {"revision": 2}),
         ("POST", "/admin/sets/3/archive", {"revision": 3}),
+        ("POST", "/admin/sets/3/topic", {"topic": {"slug": "raft", "name": "Raft"},
+                                         "subtopic": {"slug": "logs", "name": "Log replication"}, "revision": 4}),
+        ("POST", "/admin/sets/3/topic", {"topic": {"slug": "raft", "name": "Raft"}, "subtopic": None, "revision": 5}),
     ]
 
 
@@ -69,7 +75,11 @@ def test_the_tour_changed_the_set_it_made_and_no_other(toured):
     """The two seeded sets are as they were; the uploaded one is where the tour's writes left it."""
     rows = toured.edge.as_user("GET", "/admin/sets")["sets"]
     assert sorted((r["id"], r["status"], r["visibility"], r["question_count"], r["revision"]) for r in rows) == \
-        [(1, "draft", "private", 5, 1), (2, "published", "public", 3, 2), (3, "archived", "public", 5, 4)]
+        [(1, "draft", "private", 5, 1), (2, "published", "public", 3, 2), (3, "archived", "public", 5, 6)]
+    assert sorted((r["id"], r["topic"], r["subtopic"]) for r in rows) == \
+        [(1, "RAG", "Embeddings and vector space"), (2, "Raft", None), (3, "Raft", None)]
+    assert [(t["slug"], [s["slug"] for s in t["subtopics"]]) for t in toured.edge.as_user("GET", "/admin/topics")["topics"]] == \
+        [("rag", ["embeddings"]), ("raft", ["logs"])]  # the tour made one subtopic, and no topic
 
 
 def test_the_edge_refuses_pythons_own_user_agent_so_the_named_one_means_something(toured):
@@ -77,13 +87,14 @@ def test_the_edge_refuses_pythons_own_user_agent_so_the_named_one_means_somethin
     assert toured.edge.send("GET", f"{ORIGIN}/quiz/api/me", headers) == client.Response(403, b"error code: 1010")
 
 
-def test_the_route_list_is_three_reads_and_four_writes_and_the_methods_are_get_and_post():
+def test_the_route_list_is_four_reads_and_five_writes_and_the_methods_are_get_and_post():
     """The whole allowlist, spelled out: a route added to the client fails this until it is named here."""
     assert METHODS == frozenset({"GET", "POST"})
     assert [(method, pattern.pattern) for method, pattern in ROUTES] == [
         ("GET", "/me"), ("GET", "/admin/sets"), ("GET", "/admin/sets/[0-9]{1,15}"),
         ("POST", "/admin/sets"), ("POST", "/admin/sets/[0-9]{1,15}/publish"),
         ("POST", "/admin/sets/[0-9]{1,15}/archive"), ("POST", "/admin/sets/[0-9]{1,15}/visibility"),
+        ("GET", "/admin/topics"), ("POST", "/admin/sets/[0-9]{1,15}/topic"),
     ]
     assert client.STATUS_ROUTES == {"published": "publish", "archived": "archive"}
 
@@ -103,15 +114,15 @@ def test_a_read_never_carries_a_body_and_a_write_always_does(server):
 
 @pytest.mark.parametrize("method,path", [(method, path) for method in WRITES for path in WRITE_TARGETS
                                          if (method, path) not in ALLOWED_WRITES])
-def test_no_write_but_the_four_reaches_the_app_whatever_the_address(method, path):
-    """No edit (PUT), no delete, no clone, and no write at all to an address that is not one of the four."""
+def test_no_write_but_the_five_reaches_the_app_whatever_the_address(method, path):
+    """No edit (PUT), no delete, no clone, and no write at all to an address that is not one of the five."""
     app = App()
     with pytest.raises(ApiError, match="is not something this server does"):
         client.send(app.api, method, path, {"revision": 1})
     assert app.edge.requests == [] and app.cloudflared.calls == []  # refused before a session is even fetched
 
 
-def test_the_four_writes_are_exactly_what_the_list_above_lets_through():
+def test_the_five_writes_are_exactly_what_the_list_above_lets_through():
     tried = {(method, path) for method in WRITES for path in WRITE_TARGETS}
     let_through = {(m, p) for m, p in tried if any(m == method and pattern.fullmatch(p) for method, pattern in ROUTES)}
     assert let_through == ALLOWED_WRITES
@@ -123,8 +134,9 @@ def test_the_four_writes_are_exactly_what_the_list_above_lets_through():
     "/admin/sets/1/../evaluators", "/admin/sets/../evaluators", "/admin/sets/1?x=/admin/evaluators", "/admin/sets/1/",
     "/admin/sets/abc", "/admin/sets/-1", "/admin/sets/1 ", "/admin/sets/1\n", "/admin/sets/1234567890123456",
     "/admin", "/topics", "/attempts", "/sets/1", "/public/topics", "", "/",
+    "/admin/topics/", "/admin/topics/1", "/admin/topics/rag", "/admin/topic", "/admin/topics?x=1",
 ])
-def test_only_the_three_addresses_can_be_read_and_the_evaluator_keys_are_never_reached(path):
+def test_only_the_four_addresses_can_be_read_and_the_evaluator_keys_are_never_reached(path):
     app = App()
     with pytest.raises(ApiError, match="is not something this server does"):
         client.call(app.api, path)

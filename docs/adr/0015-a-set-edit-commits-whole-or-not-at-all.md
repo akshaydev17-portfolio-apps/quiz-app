@@ -204,7 +204,7 @@ Two rules for later work follow from "the revision is the version of what the ad
 reads return for a set":
 
 - A route that moves a set to another topic or subtopic, when it is built, must raise
-  the revision and take the same check.
+  the revision and take the same check. (It is built, and does both: ADR 0018.)
 - A migration that rewrites the content of existing sets, as 0006 to 0008 did, must
   raise the revision of the sets it touches.
 

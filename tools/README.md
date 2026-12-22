@@ -40,11 +40,12 @@ run them directly as `/quiz-tools:quiz-create` and `/quiz-tools:quiz-upload`.
 The plugin also carries a local MCP server, `quiz`, at [`server/`](server): authoring
 moving from the two skills to tools, a step at a time
 ([ADR 0012](../docs/adr/0012-authoring-moves-from-two-skills-to-an-mcp-server.md)). It
-reads the app as its signed-in admin, and so far changes it in three ways: it uploads a
-quiz file as a new draft, publishes or archives a set, and makes a set public or private.
-It cannot edit a question or delete a set: it sends three reads and four writes and no
-other request. It also holds the house rules for writing a quiz, which both skills hand
-over to it when they are retired at the plugin release step.
+reads the app as its signed-in admin, and so far changes it in four ways: it uploads a
+quiz file as a new draft, publishes or archives a set, makes a set public or private, and
+moves a set to another topic and subtopic. It cannot edit a question or delete a set: it
+sends four reads and five writes and no other request. It also holds the house rules for
+writing a quiz, which both skills hand over to it when they are retired at the plugin
+release step.
 
 These read:
 
@@ -57,6 +58,7 @@ These read:
 | `get_question` | one question in full, by its position |
 | `export_quiz` | writes a whole set to a new JSON file; returns the path and counts |
 | `validate_quiz` | checks a quiz JSON file with the app's own validator: counts, warnings, or every error |
+| `list_topics` | every topic and its subtopics, each with its slug, name and how many sets it holds, including one that no set is under |
 
 These change the app:
 
@@ -65,22 +67,30 @@ These change the app:
 | `upload_quiz` | uploads a quiz JSON file as a new set, after checking it with the app's own validator: an invalid file is refused before anything is sent. The new set is always a **draft**, which only admins see. Its visibility is the file's `visibility`, and **public** when the file names none. That is what the upload skill does today. Each call makes a new set. |
 | `set_status` | publishes or archives a set. Publishing an archived set brings it back; nothing makes a set a draft again. |
 | `set_visibility` | makes a set public or private, at any status. |
+| `move_quiz` | moves a set to another topic and subtopic, each named by `{slug, name}`; the subtopic may be `null` for a set that spans the whole topic. A slug the app has is that topic or subtopic, and keeps the app's name; a slug it does not have **creates one, and nothing deletes or renames it afterwards**. The set takes the next free number where it lands. Its questions, title, status and visibility do not change. |
 
-Three things to know before using them:
+Four things to know before using them:
 
 - **A set that is published and public shows its answer key to anyone.** Visitors who
   are not signed in can view such a set, and when its `reveal_answers` is on, which it is
   unless the quiz file says otherwise, they see the correct options, the explanations and
   the model answers. So publishing a public set, or making a published set public,
-  publishes its key. Each of the three tools returns `signed_out_visitors_see`, which
+  publishes its key. Each of the four tools returns `signed_out_visitors_see`, which
   says what such a visitor can see of the set afterwards.
 - **`upload_quiz` is refused until `quiz_authoring_guide` has been called in the same
   session**, so the house rules cannot be skipped by accident. A session is one run of
   the server: a new Claude Code session starts again.
-- **`set_status` and `set_visibility` need the set's `revision`**, as `get_quiz` shows
-  it. If the set has been changed since, on the admin page or by another tool, nothing
-  is changed and the answer says to read the set again
+- **`set_status`, `set_visibility` and `move_quiz` need the set's `revision`**, as
+  `get_quiz` shows it. If the set has been changed since, on the admin page or by another
+  tool, nothing is changed and the answer says to read the set again
   ([ADR 0015](../docs/adr/0015-a-set-edit-commits-whole-or-not-at-all.md)).
+- **`move_quiz` can create a topic or a subtopic for good.** Call `list_topics` first and
+  reuse a slug it shows; a slug it does not show makes a new one, and the app has no way
+  to delete or rename it. The answer says so each time (`topic_created`,
+  `subtopic_created`). The sets left behind are not renumbered, a topic left empty stays,
+  and attempts already started keep the topic, subtopic and name they were started under.
+  A published public set shows under its new topic to visitors within a minute
+  ([ADR 0018](../docs/adr/0018-a-move-takes-its-topic-and-subtopic-from-the-caller.md)).
 
 It signs in through `cloudflared`, as the graph-notes server does
 ([ADR 0013](../docs/adr/0013-the-mcp-server-signs-in-through-cloudflared.md)). The first
@@ -92,7 +102,8 @@ cloudflared access login https://akshayprabhakant.com/quiz/signin
 
 The server's instructions tell the model to call `quiz_authoring_guide` before writing or
 rewriting any quiz or question, to run `validate_quiz` before any upload, to change the
-app only when asked, and to say so before a set's answer key becomes public.
+app only when asked, to call `list_topics` before `move_quiz` and reuse a slug it shows,
+and to say so before a set's answer key becomes public.
 
 It needs `uv` and `cloudflared` on the machine. The skills below are unchanged and still
 write and upload the way they did, until the plugin release step retires both; until
@@ -114,9 +125,11 @@ The live test is opt-in and is for the owner to run, after the browser login abo
 `QUIZ_MCP_LIVE=1 uv run --frozen pytest tests/test_live.py -s`. It touches only private
 drafts under the topic "MCP live test". Its first test only reads. Its second also writes
 to the live app: when the app has no test set it uploads one private draft, titled "MCP
-live test (safe to delete)", and it sets that draft's visibility to private, which it
-already is. It never publishes or archives, and it deletes nothing, so the draft stays
-until you delete it on the admin page.
+live test (safe to delete)", it sets that draft's visibility to private, which it
+already is, and it moves that draft to the topic "MCP live test" with no subtopic, which
+is where it already is, so no topic or subtopic is made. Each of those two writes raises
+the draft's revision by one. It never publishes or archives, it moves a set nowhere else,
+and it deletes nothing, so the draft stays until you delete it on the admin page.
 
 ## Install (Claude Code)
 

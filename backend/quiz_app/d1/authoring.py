@@ -1,11 +1,12 @@
 """D1-backed authoring: create (import), edit, save (only what changed), status and
-visibility changes, clone, admin listing."""
+visibility changes, a move to another topic and subtopic, clone, and the admin's lists of
+sets and of topics."""
 
 from __future__ import annotations
 
 from ..clock import Clock
 from ..errors import Conflict, NotFound, StaleQuestions, StaleRevision
-from ..models import QuizSetInfo
+from ..models import Moved, QuizSetInfo, SubtopicInfo, TopicInfo
 from ..ports import QuizAuthoring
 from ..set_changes import SetChange
 from ..validation import QuestionImport, SetImport
@@ -100,6 +101,69 @@ _UPDATE_SET = (
 )
 
 
+# A move to another topic and subtopic (ADR 0018) is one batch of these, in this order.
+#
+# The guard, as in a delete: a move that names a revision the set has left fails here,
+# before a topic has been made or the set touched. It returns where the set was, read
+# inside the batch, so the caller can tell a move from a set that was already there.
+_MOVE_GUARD = (
+    f"UPDATE quiz_sets SET {_RAISE_REVISION}, updated_at = ? WHERE id = ? "
+    "RETURNING revision, topic_id, subtopic_id, seq"
+)
+
+# The topic and the subtopic, found by slug or made, as an import does: a slug the app
+# has keeps the name it has. Each selects from the set's own row, so a move of a set
+# deleted in the meantime makes nothing. RETURNING gives a row only when one was made.
+_MOVE_TOPIC = (
+    "INSERT INTO topics (slug, name, created_at) SELECT ?, ?, ? FROM quiz_sets WHERE id = ? "
+    "ON CONFLICT(slug) DO NOTHING RETURNING id"
+)
+_MOVE_SUBTOPIC = (
+    "INSERT INTO subtopics (topic_id, slug, name, created_at) "
+    "SELECT t.id, ?, ?, ? FROM topics t JOIN quiz_sets s ON s.id = ? WHERE t.slug = ? "
+    "ON CONFLICT(topic_id, slug) DO NOTHING RETURNING id"
+)
+
+# The move itself. Binds: the subtopic's slug (NULL for none, which matches no row and
+# so leaves subtopic_id NULL), the topic's slug, the set id.
+#
+# `seq` is decided here, in the statement that changes the group, as an edit decides it
+# (ADR 0016): the set takes one past the highest number in the group it joins, which is
+# the destination topic and subtopic with the set's own difficulty and style. Every
+# right-hand side reads the row as it was before this statement, so the CASE compares
+# where the set is with where it is going: already there, it keeps its number. The sets
+# it leaves are not renumbered.
+_MOVE_SET = (
+    "UPDATE quiz_sets SET topic_id = d.topic_id, subtopic_id = d.subtopic_id, "
+    "seq = CASE WHEN quiz_sets.topic_id = d.topic_id "
+    "AND COALESCE(quiz_sets.subtopic_id, 0) = COALESCE(d.subtopic_id, 0) THEN quiz_sets.seq "
+    "ELSE (SELECT COALESCE(MAX(g.seq), 0) + 1 FROM quiz_sets g "
+    "WHERE g.topic_id = d.topic_id AND COALESCE(g.subtopic_id, 0) = COALESCE(d.subtopic_id, 0) "
+    "AND COALESCE(g.difficulty, '') = COALESCE(quiz_sets.difficulty, '') AND g.style = quiz_sets.style) END "
+    "FROM (SELECT t.id AS topic_id, st.id AS subtopic_id FROM topics t "
+    "LEFT JOIN subtopics st ON st.topic_id = t.id AND st.slug = ? WHERE t.slug = ?) AS d "
+    "WHERE quiz_sets.id = ? RETURNING topic_id, subtopic_id, seq"
+)
+
+# Every topic and subtopic there is, with how many sets each holds in any status. The
+# rows come from topics and subtopics and the sets are counted in correlated subqueries,
+# so one that no set is under is still listed, with 0: its slug stays taken. One row per
+# topic (subtopic columns NULL) and one per subtopic.
+_TOPICS = (
+    "SELECT t.id AS topic_id, t.slug AS topic_slug, t.name AS topic_name, "
+    "NULL AS subtopic_id, NULL AS subtopic_slug, NULL AS subtopic_name, "
+    "(SELECT COUNT(*) FROM quiz_sets s WHERE s.topic_id = t.id) AS set_count, "
+    "t.position AS topic_position, 0 AS is_subtopic, 0 AS subtopic_position "
+    "FROM topics t "
+    "UNION ALL "
+    "SELECT t.id, t.slug, t.name, st.id, st.slug, st.name, "
+    "(SELECT COUNT(*) FROM quiz_sets s WHERE s.subtopic_id = st.id), "
+    "t.position, 1, st.position "
+    "FROM subtopics st JOIN topics t ON t.id = st.topic_id "
+    "ORDER BY topic_position, topic_id, is_subtopic, subtopic_position, subtopic_id"
+)
+
+
 class D1QuizAuthoring(QuizAuthoring):
     def __init__(self, db, clock: Clock):
         self._db = db
@@ -184,6 +248,65 @@ class D1QuizAuthoring(QuizAuthoring):
         if row is None:
             raise NotFound("quiz set not found")
         return row["revision"]
+
+    async def move(
+        self,
+        set_id: int,
+        topic: tuple[str, str],
+        subtopic: tuple[str, str] | None,
+        now_ms: int,
+        revision: int,
+    ) -> Moved:
+        # Safe on a set that has been played: an attempt keeps the topic and subtopic
+        # names, and the number, it started under (ADR 0005), and never reads these rows.
+        #
+        # One batch (ADR 0018): the guard, the topic and subtopic found or made, and the
+        # move commit together or not at all.
+        topic_slug, topic_name = topic
+        sub_slug, sub_name = subtopic if subtopic is not None else (None, None)
+        statements = [
+            self._db.prepare(_MOVE_GUARD).bind(revision, revision, now_ms, set_id),
+            self._db.prepare(_MOVE_TOPIC).bind(topic_slug, topic_name, now_ms, set_id),
+        ]
+        if subtopic is not None:
+            statements.append(self._db.prepare(_MOVE_SUBTOPIC).bind(sub_slug, sub_name, now_ms, set_id, topic_slug))
+        statements.append(self._db.prepare(_MOVE_SET).bind(sub_slug, topic_slug, set_id))
+        try:
+            results = await self._db.batch(statements)
+        except Exception as e:
+            if _is_stale(e, revision):
+                raise StaleRevision(revision) from None
+            # As in an edit: the number is taken in the statement that reads the group's
+            # highest, so this needs a rival write inside that statement.
+            if _SEQ_INDEX not in str(e):
+                raise
+            raise Conflict(
+                "another set already has this set's number in the topic and subtopic it is "
+                "moving to; nothing was moved, so move it again"
+            ) from None
+        was, now = results[0].results, results[-1].results
+        if not was or not now:
+            raise NotFound("quiz set not found")  # deleted in the meantime; no topic was made
+        place = ("topic_id", "subtopic_id")
+        return Moved(
+            revision=was[0]["revision"],
+            moved=[was[0][c] for c in place] != [now[0][c] for c in place],
+            topic_created=bool(results[1].results),
+            subtopic_created=subtopic is not None and bool(results[2].results),
+        )
+
+    async def topics(self) -> list[TopicInfo]:
+        rows = (await self._db.prepare(_TOPICS).all()).results
+        subtopics: dict[int, list[SubtopicInfo]] = {}
+        for row in rows:
+            if row["is_subtopic"]:
+                subtopics.setdefault(row["topic_id"], []).append(
+                    SubtopicInfo(row["subtopic_slug"], row["subtopic_name"], row["set_count"]))
+        return [
+            TopicInfo(row["topic_slug"], row["topic_name"], row["set_count"],
+                      tuple(subtopics.get(row["topic_id"], ())))
+            for row in rows if not row["is_subtopic"]
+        ]
 
     async def clone(self, set_id: int, created_by: str, now_ms: int) -> int:
         source = await self._db.prepare("SELECT * FROM quiz_sets WHERE id = ?").bind(set_id).first()

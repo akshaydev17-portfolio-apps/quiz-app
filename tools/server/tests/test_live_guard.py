@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from live_guard import TOPIC, NotATestSet, guarded, own_sets
+from live_guard import HOME, TOPIC, NotATestSet, guarded, own_sets
 from test_tools import TOOLS
 
 ALLOWED = {7, 9}
@@ -35,10 +35,11 @@ def folder(tmp_path) -> Path:
 def arguments_for(tool: str, set_id: object, folder: Path) -> dict:
     return {"get_quiz": {"set_id": set_id}, "get_question": {"set_id": set_id, "position": 1},
             "export_quiz": {"set_id": set_id, "path": str(folder / "out.json")},
-            "set_visibility": {"set_id": set_id, "visibility": "private", "revision": 1}}[tool]
+            "set_visibility": {"set_id": set_id, "visibility": "private", "revision": 1},
+            "move_quiz": {"set_id": set_id, "topic": dict(HOME), "subtopic": None, "revision": 1}}[tool]
 
 
-NAMES_A_SET = ["get_quiz", "get_question", "export_quiz", "set_visibility"]
+NAMES_A_SET = ["get_quiz", "get_question", "export_quiz", "set_visibility", "move_quiz"]
 
 
 def test_only_private_drafts_under_the_test_topic_are_own_sets():
@@ -48,8 +49,8 @@ def test_only_private_drafts_under_the_test_topic_are_own_sets():
 
 def test_the_guard_knows_every_tool_the_server_has():
     """A tool added to the server and not to the guard is refused by it, not let through."""
-    from live_guard import FILE_ONLY, KEEPS_PRIVATE, NEVER, NO_SET_NAMED, SET_NAMED, UPLOADS
-    groups = [set(NO_SET_NAMED), set(SET_NAMED), set(FILE_ONLY), set(UPLOADS), set(KEEPS_PRIVATE), NEVER]
+    from live_guard import FILE_ONLY, KEEPS_PRIVATE, NEVER, NO_SET_NAMED, SET_NAMED, STAYS_PUT, UPLOADS
+    groups = [set(NO_SET_NAMED), set(SET_NAMED), set(FILE_ONLY), set(UPLOADS), set(KEEPS_PRIVATE), set(STAYS_PUT), NEVER]
     assert set().union(*groups) == TOOLS and sum(len(group) for group in groups) == len(TOOLS)  # each in one group
 
 
@@ -68,7 +69,8 @@ def test_a_test_set_passes(tool, folder):
 
 def test_a_tool_that_names_a_set_must_name_one(folder):
     for tool, arguments in (("get_quiz", {}), ("get_question", {"position": 1}), ("export_quiz", {"path": str(folder / "o.json")}),
-                            ("set_visibility", {"visibility": "private", "revision": 1})):
+                            ("set_visibility", {"visibility": "private", "revision": 1}),
+                            ("move_quiz", {"topic": dict(HOME), "subtopic": None, "revision": 1})):
         with pytest.raises(NotATestSet):
             guarded(tool, arguments, ALLOWED, folder)
 
@@ -83,14 +85,15 @@ def test_the_reads_that_name_no_set_pass_with_their_own_arguments_only(folder):
     assert guarded("quiz_authoring_guide", {}, set(), folder) == {}
     assert guarded("list_quizzes", {}, set(), folder) == {}
     assert guarded("list_quizzes", {"topic": TOPIC, "status": "draft"}, ALLOWED, folder)
-    for tool, arguments in (("whoami", {"set_id": 1}), ("quiz_authoring_guide", {"set_id": 1}), ("list_quizzes", {"set_id": 1}), ("get_quiz", {"set_id": 7, "path": "/tmp/x"}),
+    assert guarded("list_topics", {}, set(), folder) == {}
+    for tool, arguments in (("whoami", {"set_id": 1}), ("list_topics", {"set_id": 7}), ("list_topics", {"topic": TOPIC}), ("quiz_authoring_guide", {"set_id": 1}), ("list_quizzes", {"set_id": 1}), ("get_quiz", {"set_id": 7, "path": "/tmp/x"}),
                             ("validate_quiz", {"path": str(folder / "a.json"), "set_id": 1})):
         with pytest.raises(NotATestSet, match="refused"):
             guarded(tool, arguments, ALLOWED, folder)
 
 
 @pytest.mark.parametrize("tool", ["rename_quiz", "delete_quiz", "set_time_limit", "delete_question", "replace_question",
-                                  "add_question", "move_quiz", "some_future_tool", ""])
+                                  "add_question", "move_topic", "rename_topic", "some_future_tool", ""])
 def test_a_tool_the_guard_does_not_know_is_refused_whatever_it_is_given(tool, folder):
     for arguments in ({}, {"set_id": 7}, {"set_id": 7, "path": str(folder / "a.json")}):
         with pytest.raises(NotATestSet, match="does not know the tool"):
@@ -113,6 +116,37 @@ def test_the_live_test_never_makes_a_set_anything_but_private(visibility, folder
     with pytest.raises(NotATestSet, match="keeps its sets private"):
         guarded("set_visibility", arguments, ALLOWED, folder)
     assert guarded("set_visibility", {"set_id": 9, "visibility": "private", "revision": 3}, ALLOWED, folder)
+
+
+@pytest.mark.parametrize("topic,subtopic", [
+    ({"slug": "rag", "name": "RAG"}, None),                                    # someone's real topic
+    ({"slug": "mcp-live-test-2", "name": TOPIC}, None),                        # a slug that would make a new topic
+    ({"slug": "mcp-live-test", "name": "Another name"}, None),
+    ({"slug": "mcp-live-test", "name": TOPIC, "position": 1}, None),
+    (dict(HOME), {"slug": "a-subtopic", "name": "A subtopic"}),                # would make a subtopic, for good
+    (dict(HOME), {}), (dict(HOME), False), (dict(HOME), ""), (None, None), ("mcp-live-test", None), ([dict(HOME)], None),
+])
+def test_the_live_test_moves_a_set_nowhere_but_to_the_test_topic_itself_with_no_subtopic(topic, subtopic, folder):
+    """Where the test's set already is: a move there makes no topic or subtopic, which nothing could remove."""
+    with pytest.raises(NotATestSet, match="moves a set only to the topic 'MCP live test' itself, with no subtopic"):
+        guarded("move_quiz", {"set_id": 7, "topic": topic, "subtopic": subtopic, "revision": 1}, ALLOWED, folder)
+
+
+def test_a_move_has_to_say_no_subtopic_and_name_a_test_set(folder):
+    with pytest.raises(NotATestSet, match="with no subtopic"):
+        guarded("move_quiz", {"set_id": 7, "topic": dict(HOME), "revision": 1}, ALLOWED, folder)  # subtopic left out
+    with pytest.raises(NotATestSet, match="may only touch private drafts under the topic 'MCP live test'"):
+        guarded("move_quiz", {"set_id": 1, "topic": dict(HOME), "subtopic": None, "revision": 1}, ALLOWED, folder)
+    with pytest.raises(NotATestSet, match="refused"):
+        guarded("move_quiz", {"set_id": 7, "topic": dict(HOME), "subtopic": None, "revision": 1, "create": True}, ALLOWED, folder)
+    arguments = {"set_id": 9, "topic": dict(HOME), "subtopic": None, "revision": 3}
+    assert guarded("move_quiz", arguments, ALLOWED, folder) is arguments
+
+
+def test_the_place_the_guard_lets_a_move_go_to_is_where_the_fixture_puts_its_set():
+    from test_live import FIXTURE
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    assert fixture["topic"] == HOME and fixture["subtopic"] is None
 
 
 def quiz_file(folder: Path, name: str, **fields) -> str:
