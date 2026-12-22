@@ -107,10 +107,10 @@ const adminSets = { sets: [
   { id: 4, topic: 'Distributed systems', name: 'Consensus and replication · Set 1', status: 'archived', visibility: 'public', question_count: 8, attempt_count: 3 },
 ] };
 const adminSet = {
-  id: 2, name: setIntro.name, topic: setIntro.topic, subtopic: setIntro.subtopic, status: 'published', seq: 1, question_count: 2,
+  id: 2, revision: 4, name: setIntro.name, topic: setIntro.topic, subtopic: setIntro.subtopic, status: 'published', seq: 1, question_count: 2,
   difficulty: 'medium', style: 'standard', title: null, description: setIntro.description, time_limit_minutes: 20,
   scoring_policy: 'partial', max_attempts: 3, shuffle_questions: true, shuffle_options: true, reveal_answers: true,
-  visibility: 'public',
+  visibility: 'public', question_versions: [1, 3, 1],
   questions: questions.map((q) => ({ type: 'choice', prompt: q.prompt, explanation: null, points: 1,
     options: q.options.map((o, j) => ({ body: o.body, correct: j === 0 })) })).concat([
     { type: 'subjective', prompt: written.prompt, explanation: null, model_answer: MODEL_ANSWER,
