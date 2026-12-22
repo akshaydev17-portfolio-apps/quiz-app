@@ -113,16 +113,17 @@ The tools that write quiz content will refuse until the guide has been called in
 - The server lives in the same repository as the backend, so its tests drive the
   backend's real `Api` over the SQLite stand-in in one process: the admin check, every
   route and every wire shape under test are the app's own.
-- `revision` and `attempt_count` on a set's read are added to the backend by a separate
-  step. The tools return them when the app sends them and leave them out when it does
-  not, so the server and the backend can be released in either order.
-- An export is not yet a file the app would accept back. The admin read gives a set's
-  topic and subtopic by name only, and an import needs their slugs, which no route
-  returns. `export_quiz` writes the names with a null slug and says so
-  (`upload_ready: false`, with the validator's own messages). Until a backend step
-  returns slugs, a person fills them in before uploading an export as a new set. This
-  matters to the later delete step, whose safety rests on an export that can be
-  uploaded again.
+- The backend step that adds `revision` and `attempt_count` to a set's read has landed
+  (the amendment to ADR 0015). The tools pass them on, and leave them out only when an
+  older app does not send them, so the server and the backend can be released in either
+  order.
+- An export is a file the app accepts back as a new set. An import names its topic and
+  subtopic by slug, and the admin read sends both slugs, so `export_quiz` writes them
+  and reports `upload_ready: true` when the validator finds nothing wrong. An older app
+  does not send the slugs: the file then has them null, the tool says so
+  (`upload_ready: false`, with the validator's own messages), and a person fills them in
+  before uploading. This matters to the later delete step, whose safety rests on an
+  export that can be uploaded again.
 - The craft is now where every MCP client can reach it. A harness that has summarised a
   long conversation may no longer hold the guide; the instructions' short list is what
   stays in front of the model then.

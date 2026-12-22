@@ -8,8 +8,8 @@ the whole set as a tool result.
 
 ``SETTINGS`` and ``OPTIONAL`` name every field of a set a tool passes on. Anything else
 the app sends is left out, so a field added to the app later cannot carry question text
-into an outline. ``OPTIONAL`` holds the fields the app does not send yet: they are passed
-on when present and left out when not.
+into an outline. ``OPTIONAL`` and ``LISTED_OPTIONAL`` hold the fields an older app does not
+send: they are left out only then.
 """
 
 from __future__ import annotations
@@ -90,19 +90,19 @@ def question_at(detail: dict, position: int) -> dict:
     return questions[position - 1]
 
 
-def _named(value: object) -> dict | None:
-    """A topic or subtopic for an import file. The app's admin read gives its name only, so
-    the slug is null."""
-    if value is None:
+def _named(name: object, slug: object) -> dict | None:
+    """A topic or subtopic for an import file; None when the set has none. The slug is null
+    only when an older app did not send it."""
+    if name is None:
         return None
-    return {"slug": None, "name": value}
+    return {"slug": slug, "name": name}
 
 
 def import_shape(detail: dict) -> dict:
     """``detail`` as an import file: what ``POST /admin/sets`` takes."""
     return {
-        "topic": _named(detail.get("topic")),
-        "subtopic": _named(detail.get("subtopic")),
+        "topic": _named(detail.get("topic"), detail.get("topic_slug")),
+        "subtopic": _named(detail.get("subtopic"), detail.get("subtopic_slug")),
         **{name: detail[name] for name in IMPORT_FIELDS if name in detail},
         "questions": detail.get("questions") or [],
     }

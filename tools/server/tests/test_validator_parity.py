@@ -73,7 +73,7 @@ CASES = {
 IMPORT_ONLY = {
     "no topic": ({k: v for k, v in sample_import().items() if k != "topic"}, "invalid"),
     "a topic slug with a capital letter": (sample_import(topic={"slug": "RAG", "name": "RAG"}), "invalid"),
-    "a topic with no slug, as an export has it": (sample_import(topic={"slug": None, "name": "RAG"}), "invalid"),
+    "a topic with no slug, as an export from an older app has it": (sample_import(topic={"slug": None, "name": "RAG"}), "invalid"),
     "a payload that is not an object": ([sample_import()], "invalid"),
 }
 

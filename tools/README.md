@@ -48,7 +48,7 @@ hand over to it when they are retired at the plugin release step.
 | --- | --- |
 | `quiz_authoring_guide` | how to write a quiz set: the steps, all thirteen craft rules with their checks, the critic pass, the rules for code material, the justification sidecar and the file's shape; sends nothing to the app |
 | `whoami` | who is signed in, and whether they are an admin |
-| `list_quizzes` | every set: id, name, topic, status, visibility, question and attempt counts; subtopic is returned once the backend's admin list sends it and is absent until then |
+| `list_quizzes` | every set: id, name, topic, subtopic, status, visibility, question and attempt counts; subtopic is left out only when an older app does not send it |
 | `get_quiz` | one set's settings and an outline of its questions, never their full text |
 | `get_question` | one question in full, by its position |
 | `export_quiz` | writes a whole set to a new JSON file; returns the path and counts |

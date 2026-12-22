@@ -101,6 +101,7 @@ class FakeEdge:
         self.identity_reaches_the_worker = True  # False: Access lets the request in, the Worker is told nobody
         self.requests: list[tuple[str, str, dict[str, str]]] = []
         self.extra: dict = {}             # fields a later backend adds to its admin reads
+        self.withheld: set[str] = set()   # fields an older backend does not send in them
         self._lock = threading.Lock()
 
     def as_user(self, method: str, path: str, body: dict | None = None, who: str = ADMIN, status: int | None = None):
@@ -117,6 +118,10 @@ class FakeEdge:
             self.as_user("POST", f"/admin/sets/{made['id']}/publish")
         return made["id"]
 
+    def _as_sent(self, fields: dict) -> dict:
+        """A set's fields as an app of another version would send them."""
+        return {name: value for name, value in {**fields, **self.extra}.items() if name not in self.withheld}
+
     def send(self, method: str, url: str, headers: dict[str, str]) -> Response:
         """What ``client.urllib_send`` would get back from the live app for this request."""
         headers = {name.lower(): value for name, value in headers.items()}
@@ -131,9 +136,9 @@ class FakeEdge:
             status, payload = asyncio.run(self.api.handle(method, url[len(self.origin):], None, identity))
         if status == 200 and "/admin/sets" in url:
             if "sets" in payload:
-                payload = {"sets": [{**row, **self.extra} for row in payload["sets"]]}
+                payload = {"sets": [self._as_sent(row) for row in payload["sets"]]}
             else:
-                payload = {**payload, **self.extra}
+                payload = self._as_sent(payload)
         return Response(status, b"" if payload is None else json.dumps(payload).encode())
 
 

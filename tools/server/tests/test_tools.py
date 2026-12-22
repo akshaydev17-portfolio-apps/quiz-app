@@ -89,10 +89,11 @@ def test_list_quizzes_shows_every_set_whatever_its_status_or_visibility(app):
     result = app.call("list_quizzes")
     assert (result["shown"], result["total"]) == (3, 3)
     rows = {row["id"]: row for row in result["quizzes"]}
-    assert rows[draft] == {"id": draft, "name": "Embeddings, synthetic", "topic": "RAG", "status": "draft",
+    assert rows[draft] == {"id": draft, "name": "Embeddings, synthetic", "topic": "RAG",
+                           "subtopic": "Embeddings and vector space", "status": "draft",
                            "visibility": "private", "question_count": 5, "attempt_count": 0}
-    assert rows[live] == {"id": live, "name": "Set 1", "topic": "Raft", "status": "published",
-                          "visibility": "public", "question_count": 3, "attempt_count": 1}
+    assert rows[live] == {"id": live, "name": "Set 1", "topic": "Raft", "subtopic": None,
+                          "status": "published", "visibility": "public", "question_count": 3, "attempt_count": 1}
     assert (rows[gone]["status"], rows[gone]["name"]) == ("archived", "Embeddings and vector space · Hard · Set 1")
 
 
@@ -117,7 +118,7 @@ def test_list_quizzes_filters_by_topic_name_and_by_status(app):
 
 def test_get_quiz_gives_the_settings_and_an_outline(app):
     quiz = app.call("get_quiz", set_id=app.edge.seed())
-    assert set(quiz) == SETTINGS | {"outline"}
+    assert set(quiz) == SETTINGS | {"revision", "attempt_count", "outline"}
     assert (quiz["id"], quiz["name"], quiz["topic"], quiz["subtopic"]) == (1, "Embeddings, synthetic", "RAG", "Embeddings and vector space")
     assert (quiz["status"], quiz["visibility"], quiz["time_limit_minutes"], quiz["question_count"]) == ("draft", "private", 15, 5)
     assert quiz["description"] == "A made-up set for the MCP server's tests."
@@ -163,26 +164,32 @@ def test_a_prompt_with_line_breaks_is_shown_on_one_line():
     assert quiz.excerpt(None) == ""
 
 
-# ── revision and attempt_count: sent by a later backend ────────────────────
+# ── revision, attempt_count and the list's subtopic: an older app does not send them ──
 
-def test_revision_and_attempt_count_are_left_out_while_the_backend_does_not_send_them(app):
+def test_revision_and_attempt_count_are_left_out_when_the_app_does_not_send_them(app):
     set_id = app.edge.seed()
-    assert "revision" not in app.edge.as_user("GET", f"/admin/sets/{set_id}")  # today's backend
+    app.edge.withheld = {"revision", "attempt_count"}
     quiz = app.call("get_quiz", set_id=set_id)
     assert "revision" not in quiz and "attempt_count" not in quiz
     assert "revision" not in app.call("get_question", set_id=set_id, position=1)
     assert "revision" not in app.call("export_quiz", set_id=set_id, path=app.path("out.json"))
 
 
-def test_revision_and_attempt_count_are_returned_once_the_backend_sends_them(app):
-    set_id = app.edge.seed()
-    app.edge.extra = {"revision": 7, "attempt_count": 3, "subtopic": "Embeddings and vector space"}
+def test_the_lists_subtopic_is_left_out_when_the_app_does_not_send_it(app):
+    app.edge.seed()
+    app.edge.withheld = {"subtopic"}
+    assert "subtopic" not in app.call("list_quizzes")["quizzes"][0]
+
+
+def test_revision_and_attempt_count_are_the_apps_own(app):
+    set_id = app.edge.seed(sample_import(), publish=True)
+    app.edge.as_user("POST", f"/sets/{set_id}/attempts", who=SOLVER, status=201)
+    revision = app.edge.as_user("GET", f"/admin/sets/{set_id}")["revision"]
+    assert revision > 1  # publishing raised it
     quiz = app.call("get_quiz", set_id=set_id)
-    assert (quiz["revision"], quiz["attempt_count"]) == (7, 3)
-    assert app.call("get_question", set_id=set_id, position=1)["revision"] == 7
-    assert app.call("export_quiz", set_id=set_id, path=app.path("out.json"))["revision"] == 7
-    row = app.call("list_quizzes")["quizzes"][0]
-    assert (row["attempt_count"], row["subtopic"]) == (3, "Embeddings and vector space")
+    assert (quiz["revision"], quiz["attempt_count"]) == (revision, 1)
+    assert app.call("get_question", set_id=set_id, position=1)["revision"] == revision
+    assert app.call("export_quiz", set_id=set_id, path=app.path("out.json"))["revision"] == revision
     assert "revision" not in json.loads(Path(app.path("out.json")).read_text())  # not part of an import file
 
 
@@ -231,9 +238,24 @@ def test_export_quiz_writes_the_whole_set_to_a_file_and_returns_its_path_and_cou
     assert (file["shuffle_questions"], file["shuffle_options"], file["reveal_answers"], file["max_attempts"]) == (True, True, True, None)
 
 
-def test_an_export_has_the_topic_by_name_only_and_says_what_it_needs_before_upload(app):
-    """The app's admin read gives no slugs, so the file is not an import file until they are filled in."""
-    exported = app.call("export_quiz", set_id=app.edge.seed(), path=app.path("export.json"))
+def test_an_export_is_ready_to_upload_and_imports_as_the_same_set(app):
+    set_id = app.edge.seed()
+    exported = app.call("export_quiz", set_id=set_id, path=app.path("export.json"))
+    assert exported["upload_ready"] is True and "before_upload" not in exported
+    file = json.loads(Path(exported["path"]).read_text())
+    assert file["topic"] == {"slug": "rag", "name": "RAG"}
+    assert file["subtopic"] == {"slug": "embeddings", "name": "Embeddings and vector space"}
+    assert app.call("validate_quiz", path=exported["path"])["valid"] is True
+    again = app.edge.as_user("POST", "/admin/sets", file, status=201)["id"]
+    first, second = (app.edge.as_user("GET", f"/admin/sets/{n}") for n in (set_id, again))
+    same = [name for name in first if name not in ("id", "seq")]
+    assert again != set_id and {name: first[name] for name in same} == {name: second[name] for name in same}
+
+
+def test_an_export_from_an_older_app_that_sends_no_slugs_says_what_it_needs_before_upload(app):
+    set_id = app.edge.seed()
+    app.edge.withheld = {"topic_slug", "subtopic_slug"}
+    exported = app.call("export_quiz", set_id=set_id, path=app.path("export.json"))
     file = json.loads(Path(exported["path"]).read_text())
     assert file["topic"] == {"slug": None, "name": "RAG"}
     assert file["subtopic"] == {"slug": None, "name": "Embeddings and vector space"}
@@ -243,24 +265,12 @@ def test_an_export_has_the_topic_by_name_only_and_says_what_it_needs_before_uplo
     assert app.call("validate_quiz", path=exported["path"])["errors"] == exported["before_upload"]
 
 
-def test_an_export_with_its_slugs_filled_in_imports_as_the_same_set(app):
-    set_id = app.edge.seed()
-    exported = app.call("export_quiz", set_id=set_id, path=app.path("export.json"))
-    file = json.loads(Path(exported["path"]).read_text())
-    file["topic"]["slug"], file["subtopic"]["slug"] = "rag", "embeddings"
-    assert app.call("validate_quiz", path=app.file("filled.json", file))["valid"] is True
-    again = app.edge.as_user("POST", "/admin/sets", file, status=201)["id"]
-    first, second = (app.edge.as_user("GET", f"/admin/sets/{n}") for n in (set_id, again))
-    same = [name for name in first if name not in ("id", "seq")]
-    assert again != set_id and {name: first[name] for name in same} == {name: second[name] for name in same}
-
-
 def test_an_export_of_a_set_with_no_subtopic_has_none(app):
     set_id = app.edge.seed(sample_import(topic={"slug": "raft", "name": "Raft"}, subtopic=None))
     exported = app.call("export_quiz", set_id=set_id, path=app.path("raft.json"))
     file = json.loads(Path(exported["path"]).read_text())
-    assert file["subtopic"] is None and file["topic"] == {"slug": None, "name": "Raft"}
-    assert exported["before_upload"] == ["topic slug must be lowercase letters, digits and hyphens"]
+    assert file["subtopic"] is None and file["topic"] == {"slug": "raft", "name": "Raft"}
+    assert exported["upload_ready"] is True and "before_upload" not in exported
 
 
 def test_export_quiz_never_overwrites_and_asks_the_app_for_nothing_when_the_path_is_no_good(app):

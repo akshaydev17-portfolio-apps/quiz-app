@@ -116,13 +116,15 @@ async def live_run(folder: Path, with_a_set: bool, env: dict[str, str] | None = 
         report(f"export_quiz: {exported['questions']} questions written to a file of {exported['bytes']} bytes")
 
         checked = await ok("validate_quiz", path=str(out))
-        assert checked["valid"] is exported["upload_ready"]
-        if not checked["valid"]:
+        sends_slugs = file["topic"]["slug"] is not None  # an app older than this server's own backend does not
+        assert checked["valid"] is exported["upload_ready"] is sends_slugs
+        if not sends_slugs:
             assert checked["errors"] == exported["before_upload"] and all("slug" in e for e in checked["errors"])
         copy = folder / "fixture.json"
         copy.write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
         assert (await ok("validate_quiz", path=str(copy)))["valid"] is True
-        report("validate_quiz: the export needs only its topic slugs; the fixture file is valid")
+        verdict = "is a file the app would accept" if sends_slugs else "needs only its slugs, which this older app does not send"
+        report(f"validate_quiz: the export {verdict}; the fixture file is valid")
 
         after = await ok("list_quizzes")
         assert unchanged(after) == unchanged(before), "a set changed while the live test ran"

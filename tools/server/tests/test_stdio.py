@@ -178,7 +178,7 @@ def test_stdout_is_protocol_only_while_cloudflared_signs_in_and_the_session_is_s
     exported = stdio.call("export_quiz", set_id=set_id, path=str(out))["structuredContent"]
     assert exported["questions"] == 5 and len(json.loads(out.read_text())["questions"]) == 5
     checked = stdio.call("validate_quiz", path=str(out))
-    assert checked["isError"] is False and checked["structuredContent"]["valid"] is False
+    assert checked["isError"] is False and checked["structuredContent"]["valid"] is True
     missing = stdio.call("get_quiz", set_id=404)
     assert missing["isError"] is True and "quiz set not found" in missing["content"][0]["text"]
 
@@ -240,6 +240,7 @@ def test_the_live_run_reads_its_own_test_set_and_no_other(rehearsal, edge, capfd
     assert real != mine != real_draft and set(edge.methods) == {"GET"}
     said = capfd.readouterr().out  # capfd: the stdio client hands the server a real stderr
     assert said.count("PASS |") == 9 and "nothing changed: the 3 sets are as they were" in said
+    assert "the export is a file the app would accept" in said
     assert "synthetic" not in said and "safe to delete" not in said  # counts, never a quiz's name
 
 

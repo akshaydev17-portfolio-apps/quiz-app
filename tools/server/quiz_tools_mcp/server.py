@@ -119,9 +119,9 @@ def build_server(api: Api) -> FastMCP:
             "Only the sets with this status."))] = None,
     ) -> dict:
         """Every quiz set of the app, whatever its status or visibility: per set its id, name, topic,
-        status ('draft', 'published' or 'archived'), visibility ('public' or 'private'), question_count
-        and attempt_count (how many attempts have been started on it). subtopic is returned once the backend's
-        admin list sends it and is absent until then. Admins only."""
+        subtopic (null for a whole-topic set), status ('draft', 'published' or 'archived'), visibility
+        ('public' or 'private'), question_count and attempt_count (how many attempts have been started on
+        it). subtopic is left out only when an older app does not send it. Admins only."""
         rows = client.list_sets(api)
         wanted = topic.strip().casefold() if topic and topic.strip() else None
         shown = [quiz.listed(row) for row in rows
@@ -132,11 +132,13 @@ def build_server(api: Api) -> FastMCP:
     @tool(READS)
     def get_quiz(set_id: SetId) -> dict:
         """One quiz set without its text: its settings (name, topic, subtopic, status, visibility, difficulty,
-        style, title, description, time_limit_minutes, max_attempts, the shuffle and reveal switches) and an
-        outline with one row per question: its position (from 1, in authored order), kind ('choice' or
-        'subjective'), the first 80 characters of its prompt and, for a choice question, how many options it
-        has and how many are correct. Use get_question for one question in full, export_quiz for the whole
-        set as a file. Admins only."""
+        style, title, description, time_limit_minutes, max_attempts, the shuffle and reveal switches), its
+        revision (a number that goes up each time the set changes), its attempt_count (how many attempts have
+        been started on it) and an outline with one row per question: its position (from 1, in authored
+        order), kind ('choice' or 'subjective'), the first 80 characters of its prompt and, for a choice
+        question, how many options it has and how many are correct. revision and attempt_count are left out
+        only when an older app does not send them. Use get_question for one question in full, export_quiz for
+        the whole set as a file. Admins only."""
         detail = client.read_set(api, set_id)
         return {**quiz.settings(detail), "outline": quiz.outline(detail.get("questions") or [])}
 
@@ -148,7 +150,8 @@ def build_server(api: Api) -> FastMCP:
     ) -> dict:
         """One question of a quiz set in full, with its answer key, in the shape a quiz file holds it: for a
         choice question its prompt, explanation, points and options (each with body and correct); for a
-        written ('subjective') one its prompt, explanation, model_answer and key_points. Admins only."""
+        written ('subjective') one its prompt, explanation, model_answer and key_points. With it comes the
+        set's revision, left out only when an older app does not send it. Admins only."""
         detail = client.read_set(api, set_id)
         return {"set_id": detail.get("id"), "position": position, "of": len(detail.get("questions") or []),
                 **quiz.optional(detail, ("revision",)), "question": quiz.question_at(detail, position)}
@@ -161,10 +164,11 @@ def build_server(api: Api) -> FastMCP:
             "that does, e.g. '/Users/me/quizzes/rag-embeddings.json'. An existing file is never overwritten."))],
     ) -> dict:
         """Writes a whole quiz set, every question with its answer key, to a new JSON file on this computer in
-        the shape a quiz file has, and returns the file's path and the set's counts, not its content. The
-        file is readable by this user only. Changes nothing in the app. The app tells an admin a set's topic
-        and subtopic by name only, so the file's topic and subtopic slugs are null: upload_ready says whether
-        the file would be accepted as a new set as it stands, and before_upload what it still needs. Admins only."""
+        the shape a quiz file has, and returns the file's path, the set's revision and its counts, not its
+        content. The file is readable by this user only. Changes nothing in the app. upload_ready says whether
+        the app would accept the file as a new set as it stands; when it is false, before_upload lists what the
+        file still needs. An older app does not send the revision, which is then left out, or the topic and
+        subtopic slugs, which are then null in the file and have to be filled in. Admins only."""
         quiz.new_place(path)  # a path that cannot be written is refused before the app is asked for anything
         detail = client.read_set(api, set_id)
         shape = quiz.import_shape(detail)
