@@ -5,11 +5,50 @@ server can run, so the server serves them the way graph-notes serves ``about_gra
 one read-only tool returns the whole guide, and the server's instructions, which a
 harness shows the model before any call, say to read it first and carry the rules that
 matter most (docs/adr/0012).
+
+A server cannot check that a model followed the rules, but it can see whether the model
+was given them: ``GuideGate`` refuses the tools named in ``GUIDE_FIRST``, the ones that
+put quiz content into the app, until the guide has been handed out.
 """
 
 from __future__ import annotations
 
+import threading
+
 GUIDE_TOOL = "quiz_authoring_guide"
+
+#: The tools that put quiz content into the app. Each is refused until the guide has been
+#: called. ``replace_question`` and ``add_question`` are tools of a later step, named here
+#: so that they are held to this from the moment they are registered.
+GUIDE_FIRST = frozenset({"upload_quiz", "replace_question", "add_question"})
+
+
+class GuideNotRead(Exception):
+    """A tool that writes quiz content was called before the guide; the message says what to do."""
+
+
+class GuideGate:
+    """Whether this server has handed out the guide yet.
+
+    One per server. A stdio server is one process for one harness session, so "in this
+    session" is "since this process started": a new session starts a new server, which
+    has handed out nothing. It records that the guide was returned, which is all a server
+    can know; it cannot tell whether the text is still in front of the model.
+    """
+
+    def __init__(self) -> None:
+        self._handed_out = threading.Event()  # tools run on worker threads
+
+    def handed_out(self) -> None:
+        self._handed_out.set()
+
+    def require(self, tool: str) -> None:
+        """Raises ``GuideNotRead`` when ``tool`` is one of ``GUIDE_FIRST`` and the guide has not been called."""
+        if tool in GUIDE_FIRST and not self._handed_out.is_set():
+            raise GuideNotRead(
+                f"{tool} puts quiz content into the app, and {GUIDE_TOOL} has not been called in this session. "
+                f"Call {GUIDE_TOOL} first and hold the content to it (it is the house rules every question must "
+                f"meet), then call {tool} again. Nothing was sent to the app.")
 
 #: What the model is told before any call: read the guide before writing, validate before upload.
 DIRECTIVE = (
@@ -108,7 +147,8 @@ whole set.
    question without key points, or written questions bunched at the end with shuffle off)
    is house style, so fix it too.
 7. **Hand the file over**: report the path, the audience, the settings (difficulty, time
-   limit, scoring), and how many questions are written. Done.
+   limit, scoring), and how many questions are written. Done. If the person then asks for
+   the upload, `upload_quiz` takes the file's path and adds it to the app as a draft.
 
 ## The audience
 

@@ -70,7 +70,7 @@ def test_a_failure_that_quotes_the_session_is_redacted_before_it_reaches_the_mod
     app = App()
     app.call("whoami")
 
-    def leaky(method, url, headers):
+    def leaky(method, url, headers, body=None):
         raise client.ApiError(0, f"could not send {headers}")
 
     object.__setattr__(app.api, "send", leaky)
@@ -84,7 +84,7 @@ def test_an_unexpected_crash_inside_a_tool_does_not_show_the_session(caplog, cap
     app = App()
     app.call("whoami")
 
-    def crash(method, url, headers):
+    def crash(method, url, headers, body=None):
         raise RuntimeError("the sender broke")
 
     object.__setattr__(app.api, "send", crash)

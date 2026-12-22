@@ -1,4 +1,4 @@
-"""What the live test may read: sets made for it, private drafts under one test topic.
+"""What the live test may touch: sets made for it, private drafts under one test topic.
 
 Every tool call of the live run goes through ``guarded`` first, so no id of a real quiz
 can reach the live app from the test, whatever the test's own code says, and no file is
@@ -6,18 +6,31 @@ read or written outside the test's own temporary folder. ``quiz_authoring_guide`
 nothing to the app; ``whoami`` and ``list_quizzes`` name no set. The list is how the test
 finds its own sets (``own_sets``), and the test prints counts from it, never a name.
 
-A tool the guard does not know is refused. The tools that write, when they come, reach
-the live app from a test only once this guard has been taught which sets they may touch.
+The tools that write get through only where what they leave is still a private draft
+under the test topic:
+
+- ``upload_quiz``, for a file in the test's folder that is itself a private set under
+  the test topic, so what it makes is one more such draft;
+- ``set_visibility``, on one of the test's own sets and only to ``private``, which is
+  what the set already is;
+- ``set_status`` never: it publishes or archives, and either way the set stops being a
+  draft, for good.
+
+A tool the guard does not know is refused.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 TOPIC = "MCP live test"
 NO_SET_NAMED = {"quiz_authoring_guide": set(), "whoami": set(), "list_quizzes": {"topic", "status"}}  # tool: the arguments it may be given
 SET_NAMED = {"get_quiz": {"set_id"}, "get_question": {"set_id", "position"}, "export_quiz": {"set_id", "path"}}
 FILE_ONLY = {"validate_quiz": {"path"}}
+UPLOADS = {"upload_quiz": {"path"}}
+KEEPS_PRIVATE = {"set_visibility": {"set_id", "visibility", "revision"}}
+NEVER = {"set_status"}
 
 
 class NotATestSet(AssertionError):
@@ -34,20 +47,37 @@ def own_sets(listed: dict) -> set[int]:
 def guarded(tool: str, arguments: dict, allowed: set[int], folder: Path) -> dict:
     """``arguments``, or ``NotATestSet`` unless the call names only a test set and only a
     file inside ``folder``."""
-    known = {**NO_SET_NAMED, **SET_NAMED, **FILE_ONLY}
+    if tool in NEVER:
+        raise NotATestSet(f"the live test never publishes or archives a set: {tool} refused")
+    known = {**NO_SET_NAMED, **SET_NAMED, **FILE_ONLY, **UPLOADS, **KEEPS_PRIVATE}
     if tool not in known:
         raise NotATestSet(f"the live test does not know the tool {tool!r}: refused")
     if not set(arguments) <= known[tool]:
         raise NotATestSet(f"the live test gives {tool} only {sorted(known[tool])}: {sorted(arguments)} refused")
-    if tool in SET_NAMED:
+    if "set_id" in known[tool]:
         set_id = arguments.get("set_id")
         if not isinstance(set_id, int) or isinstance(set_id, bool) or set_id not in allowed:
-            raise NotATestSet(f"the live test may only read private drafts under the topic '{TOPIC}': "
+            raise NotATestSet(f"the live test may only touch private drafts under the topic '{TOPIC}': "
                               f"{tool}(set_id={set_id!r}) refused")
+    if tool in KEEPS_PRIVATE and arguments.get("visibility") != "private":
+        raise NotATestSet(f"the live test keeps its sets private: {tool}(visibility={arguments.get('visibility')!r}) refused")
     if "path" in known[tool]:
         path = arguments.get("path")
         inside = isinstance(path, str) and Path(path).is_absolute() and Path(path).resolve().is_relative_to(folder.resolve())
         if not inside:
             raise NotATestSet(f"the live test reads and writes files only in its own temporary folder: "
                               f"{tool}(path={path!r}) refused")
+    if tool in UPLOADS and not a_private_test_set(Path(arguments["path"])):
+        raise NotATestSet(f"the live test uploads only a private set under the topic '{TOPIC}': {tool} refused")
     return arguments
+
+
+def a_private_test_set(file: Path) -> bool:
+    """Whether ``file`` is a quiz file that names the test topic and says, itself, that it is private:
+    a file that leaves visibility out would upload as public."""
+    try:
+        payload = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    topic = payload.get("topic") if isinstance(payload, dict) else None
+    return isinstance(topic, dict) and topic.get("name") == TOPIC and payload.get("visibility") == "private"
