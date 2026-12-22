@@ -1,7 +1,7 @@
 [project]
 name = "quiz-tools-mcp"
 version = "0.1.0"
-description = "A local MCP server for the quiz app: read your quiz sets as an admin, export one, validate and upload a quiz file, publish or archive a set, set its visibility and move it to another topic and subtopic."
+description = "A local MCP server for the quiz app: read your quiz sets as an admin, export one, validate and upload a quiz file, publish or archive a set, set its visibility, move it to another topic and subtopic, edit it in place and delete it."
 requires-python = ">=3.11"
 # An exact pin, as FastMCP's versioning policy asks: a minor release may break.
 dependencies = ["fastmcp==4.2.0"]

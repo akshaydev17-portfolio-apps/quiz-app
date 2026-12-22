@@ -52,10 +52,9 @@ class GuideGate:
 
 #: What the model is told before any call: read the guide before writing, validate before upload.
 DIRECTIVE = (
-    f"Before writing or rewriting any quiz or any question, call {GUIDE_TOOL} and follow it: it holds the steps, "
-    "all thirteen craft rules with their checks, the critic pass by a fresh reviewer, the rules for code material "
-    "and the justification sidecar. Before any upload, run validate_quiz on the file and fix it until it is valid "
-    "with no warnings."
+    f"Before writing or rewriting any quiz or any question, call {GUIDE_TOOL} and follow it: it holds the steps "
+    "and every craft rule with its check. Before any upload, run validate_quiz on the file and fix it until it is "
+    "valid with no warnings."
 )
 
 #: The rules that matter most, short enough to be in front of the model always. The guide's

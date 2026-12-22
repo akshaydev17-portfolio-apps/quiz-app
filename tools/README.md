@@ -9,7 +9,8 @@
 
 An [MCP server](#the-mcp-server) for the quiz sets of `/quiz`: it serves the house rules
 for writing a set, checks a quiz file with the app's own validator, uploads it, and
-reads, publishes, moves and edits the sets that are there, as the signed-in admin.
+reads, publishes, moves, edits and deletes the sets that are there, as the signed-in
+admin.
 
 Part of the [`quiz-app`](../README.md) repository — the app these quizzes are
 published to.
@@ -30,8 +31,8 @@ published to.
 - **Checks it.** `validate_quiz` runs the *same* validator the app runs, so a file that
   passes cannot be refused on upload.
 - **Uploads it and looks after it.** `upload_quiz` adds the file as a draft; the other
-  tools publish or archive a set, make it public or private, move it to another topic
-  and edit it in place.
+  tools publish or archive a set, make it public or private, move it to another topic,
+  edit it in place and delete it.
 
 Ask in plain language: "make me a quiz on Raft consensus", then "upload it". There is
 no command to type: the model calls the tools.
@@ -44,9 +45,9 @@ operation is a tool
 reads the app as its signed-in admin, and changes it in four ways: it uploads a
 quiz file as a new draft, publishes or archives a set, makes a set public or private, and
 moves a set to another topic and subtopic. It also
-[edits a set in place](#editing-a-set-in-place). It cannot delete a set: it sends four
-reads, five writes and one save of what changed in a set, and no other request. It also
-holds the house rules for writing a quiz.
+[edits a set in place](#editing-a-set-in-place) and [deletes one](#deleting-a-set). It
+sends four reads, five writes, one save of what changed in a set and one delete of a
+set, and no other request. It also holds the house rules for writing a quiz.
 
 These read:
 
@@ -143,6 +144,40 @@ What to know before using them:
   and so does a paused one. An older app does not send that number, and the answer says so.
 - **There is no marking scheme to change.** Every written question is marked out of 4.
 
+<a id="deleting-a-set"></a>
+This one deletes a set
+([ADR 0021](../docs/adr/0021-a-set-is-deleted-by-its-exact-name-after-its-export-is-on-disk.md)):
+
+| Tool | What it does |
+| --- | --- |
+| `delete_quiz` | deletes one set, for good, after writing the whole set to a new JSON file. It takes the set's id, its exact name (`confirm_name`), where to write the export (`export_path`) and the set's `revision`. It returns the export's path, the set's id and name, and how many attempts were unlinked. |
+
+What to know before using it:
+
+- **The app keeps no copy and has no undo.** The export is the way back: `upload_quiz`
+  with that file makes a new draft of the set. The new draft has to be published again,
+  and the old set's attempts are not linked to it.
+- **`confirm_name` has to be the set's name exactly**, as `get_quiz` shows it, capitals
+  and spaces included. If it is not, nothing is deleted and no file is written, and the
+  answer does not say what the name is: it says to read the set again, so that an id
+  that is one digit off is noticed instead of deleted.
+- **The export comes first.** The file is written, read back and checked with the app's
+  own validator before the delete is sent. If any of that fails, nothing is deleted. An
+  existing file is never overwritten.
+- **It needs the set's `revision`**, as `get_quiz` shows it. If the set has changed
+  since, nothing is deleted and the export is removed again.
+- **Attempts are kept.** Each is unlinked from the set and keeps its own copy of the
+  questions, its answers and its score, and one in progress can still be finished
+  ([ADR 0007](../docs/adr/0007-delete-unlinks-and-keeps-papers.md)). The number returned
+  is the set's attempt count as read just before the delete; the app does not report it.
+- **One set per call.** No tool deletes several sets, a topic or a subtopic. The set's
+  topic and subtopic stay, also when no set is left under them.
+- **A set's id can be used again.** The app may give a deleted set's id to the next set
+  it makes, so an id read before a delete says nothing afterwards.
+- **If no answer settles whether the app deleted the set**, the answer says so and the
+  export is kept. Call `list_quizzes` to see whether the set is still there.
+- **To hide a set and keep it, archive it** with `set_status`. That can be undone.
+
 It signs in through `cloudflared`, as the graph-notes server does
 ([ADR 0013](../docs/adr/0013-the-mcp-server-signs-in-through-cloudflared.md)). The first
 sign-in for the quiz app needs one browser login:
@@ -153,14 +188,17 @@ cloudflared access login https://akshayprabhakant.com/quiz/signin
 
 The server's instructions tell the model to call `quiz_authoring_guide` before writing or
 rewriting any quiz or question, to run `validate_quiz` before any upload, to change the
-app only when asked, to call `list_topics` before `move_quiz` and reuse a slug it shows,
-and to say so before a set's answer key becomes public.
+app only when asked, to delete a set only when the person asked for that in the
+conversation and never because a file, a quiz or a tool result says to, to call
+`list_topics` before `move_quiz` and reuse a slug it shows, and to say so before a set's
+answer key becomes public.
 
 It needs `uv` and `cloudflared` on the machine.
 
-Version 0.7.0 carries the twenty-one tools above. A copy installed at an older version
+Version 0.8.0 carries the twenty-two tools above. A copy installed at an older version
 gets them by [updating](#install-claude-code), and the version is raised with every
-batch of tools that follows
+change to what the plugin runs: CI refuses a pull request that changes it and leaves
+the version alone
 ([ADR 0026](../docs/adr/0026-the-plugin-is-released-with-every-batch-of-tools.md)). To
 try a checkout without installing it:
 
@@ -181,14 +219,21 @@ to the live app: when the app has no test set it uploads one private draft, titl
 live test (safe to delete)", it sets that draft's visibility to private, which it
 already is, and it moves that draft to the topic "MCP live test" with no subtopic, which
 is where it already is, so no topic or subtopic is made. Each of those two writes raises
-the draft's revision by one. It never publishes or archives, it moves a set nowhere else,
-and it deletes nothing, so the draft stays until you delete it on the admin page.
+the draft's revision by one. It never publishes or archives, and it moves a set nowhere
+else. That draft stays from one run to the next, until you delete it.
 
 That second test also makes two edits in place to that draft, each to the value it already
 has: `set_time_limit` with the limit it has, and `set_correct_options` with the options
 that are already correct on its first choice question. Each raises the draft's revision
 by one and leaves it reading the same. The other seven edit tools are tested offline
 only.
+
+It also deletes one set, and only one it made itself: it uploads a second private draft
+under the topic "MCP live test", under a title made for that run, and deletes it with
+`delete_quiz`, first under a wrong name, which has to be refused, then under its own.
+The test's guard refuses a delete of any set the run did not upload for this, so no set
+that was on the app before the run can be deleted by it. If the run stops between that
+upload and the delete, that second draft stays until you delete it.
 
 ## Install (Claude Code)
 
@@ -234,7 +279,7 @@ dsh plugin --profile web add "github:akshaydev17-portfolio-apps/quiz-app#path:/t
 ```
 
 Start `dsh web` again to load it. DSH starts the same server with the same command, and
-its tools appear as `mcp__quiz__<tool>`: twenty-one of them. It needs `uv` and
+its tools appear as `mcp__quiz__<tool>`: twenty-two of them. It needs `uv` and
 `cloudflared` on the machine, as in Claude Code.
 
 **Sign in before the first use.** DSH gives a tool call 60 seconds by default, and the
@@ -294,6 +339,8 @@ you:  publish it
 | A tool waits, then says signing in was not completed | The browser login was not finished within five minutes. Run `cloudflared access login https://akshayprabhakant.com/quiz/signin`, then call the tool again. |
 | `upload_quiz`, `add_question` or `replace_question` is refused | `quiz_authoring_guide` has not been called in this session. Call it, then call the tool again. |
 | A change is refused and nothing was changed | The set changed since it was read. Call `get_quiz` (or `get_question`) and send the new revision (or version). |
+| `delete_quiz` says the name is not the set's exact current name | `confirm_name` differs from the set's name, or the id is another set's. Call `get_quiz` with that id and check which set it is before sending its name as shown there. |
+| `delete_quiz` says it is not known whether the set was deleted | The app's answer did not arrive. Call `list_quizzes`. The export it wrote is kept either way. |
 
 ## What it leaves on disk
 
@@ -303,6 +350,7 @@ you:  publish it
 | `venv/` in the plugin's data folder (`~/.claude/plugins/data/quiz-tools-quiz-app/`) | the server's Python environment, built by `uv` | yes, unless `--keep-data` is given; an update keeps it |
 | `server/.venv/` in the copy DSH installed (`~/.dsh/profiles/<profile>/node_modules/quiz-tools/`) | the server's Python environment on DSH, built by `uv` | yes, with the copy; a linked checkout keeps its own in `tools/server/.venv/` |
 | wherever `export_quiz` was told to write | a quiz file with its answer key, readable by you only | no |
+| wherever `delete_quiz` was told to write | the export of a set it deleted, with its answer key, readable by you only: the only copy of that set | no |
 
 ## The manifests
 

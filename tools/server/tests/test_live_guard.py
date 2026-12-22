@@ -1,6 +1,7 @@
 """The live test's guard, tested offline: it refuses every set that is not a test set's,
 every file outside the test's folder, every write that would leave something other than
-a private draft under the test topic, and every tool it does not know."""
+a private draft under the test topic, every delete of a set the run did not upload in
+order to delete it, and every tool it does not know."""
 
 from __future__ import annotations
 
@@ -52,10 +53,10 @@ def test_only_private_drafts_under_the_test_topic_are_own_sets():
 
 def test_the_guard_knows_every_tool_the_server_has():
     """A tool added to the server and not to the guard is refused by it, not let through."""
-    from live_guard import (EDITS_OWN, FILE_ONLY, KEEPS_PRIVATE, NEVER, NO_SET_NAMED, OFFLINE_ONLY, SET_NAMED, STAYS_PUT,
-                            UPLOADS)
+    from live_guard import (DELETES_OWN, EDITS_OWN, FILE_ONLY, KEEPS_PRIVATE, NEVER, NO_SET_NAMED, OFFLINE_ONLY, SET_NAMED,
+                            STAYS_PUT, UPLOADS)
     groups = [set(NO_SET_NAMED), set(SET_NAMED), set(FILE_ONLY), set(UPLOADS), set(KEEPS_PRIVATE), set(STAYS_PUT), NEVER,
-              set(EDITS_OWN), OFFLINE_ONLY]
+              set(EDITS_OWN), OFFLINE_ONLY, set(DELETES_OWN)]
     assert set().union(*groups) == TOOLS and sum(len(group) for group in groups) == len(TOOLS)  # each in one group
 
 
@@ -99,7 +100,7 @@ def test_the_reads_that_name_no_set_pass_with_their_own_arguments_only(folder):
             guarded(tool, arguments, ALLOWED, folder)
 
 
-@pytest.mark.parametrize("tool", ["delete_quiz", "move_topic", "rename_topic", "some_future_tool", ""])
+@pytest.mark.parametrize("tool", ["delete_topic", "delete_quizzes", "move_topic", "rename_topic", "some_future_tool", ""])
 def test_a_tool_the_guard_does_not_know_is_refused_whatever_it_is_given(tool, folder):
     for arguments in ({}, {"set_id": 7}, {"set_id": 7, "path": str(folder / "a.json")}):
         with pytest.raises(NotATestSet, match="does not know the tool"):
@@ -121,6 +122,55 @@ def test_the_two_edits_the_live_run_makes_take_their_own_arguments_only(folder):
                             ("set_correct_options", {"set_id": 7, "position": 1, "version": 1, "correct": [1], "question": {}})):
         with pytest.raises(NotATestSet, match="refused"):
             guarded(tool, arguments, ALLOWED, folder)
+
+
+# ── the delete ─────────────────────────────────────────────────────────────
+
+def a_delete(folder: Path, **changed) -> dict:
+    return {"set_id": 9, "confirm_name": "MCP live test (safe to delete)", "export_path": str(folder / "deleted.json"),
+            "revision": 1, **changed}
+
+
+def test_a_delete_passes_only_for_a_set_this_run_uploaded_in_order_to_delete_it(folder):
+    arguments = a_delete(folder)
+    assert guarded("delete_quiz", arguments, ALLOWED, folder, disposable={9}) is arguments
+    for disposable in (set(), frozenset(), {7}, {1}):  # 9 is a test set, but not one this run made to delete
+        with pytest.raises(NotATestSet, match="deletes only a set this run uploaded in order to delete it"):
+            guarded("delete_quiz", a_delete(folder), ALLOWED, folder, disposable=disposable)
+    with pytest.raises(NotATestSet, match="deletes only a set this run uploaded in order to delete it"):
+        guarded("delete_quiz", a_delete(folder), ALLOWED, folder)  # and with nothing said, no set is one
+
+
+@pytest.mark.parametrize("set_id", [1, 2, 8, 10, 11, 12, 0, -9, None, "9", 9.5, True, [9]])
+def test_a_delete_of_a_set_that_is_not_a_private_draft_under_the_test_topic_is_refused_whatever_the_run_says_it_made(set_id, folder):
+    """Both hold at once: the set is one of the test's own, as the app's list shows it, and this run made it."""
+    disposable = {set_id} if isinstance(set_id, (int, str)) else {9}
+    with pytest.raises(NotATestSet, match="may only touch private drafts under the topic 'MCP live test'"):
+        guarded("delete_quiz", a_delete(folder, set_id=set_id), ALLOWED, folder, disposable=disposable)
+
+
+def test_a_deletes_export_is_written_only_in_the_tests_own_folder_and_it_takes_its_own_arguments_only(folder, tmp_path_factory):
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    for path in (str(elsewhere / "deleted.json"), str(folder / ".." / "deleted.json"), "deleted.json", "~/deleted.json", "", None):
+        with pytest.raises(NotATestSet, match="only in its own temporary folder"):
+            guarded("delete_quiz", a_delete(folder, export_path=path), ALLOWED, folder, disposable={9})
+    for arguments in (a_delete(folder, force=True), a_delete(folder, path=str(folder / "x.json")), a_delete(folder, set_ids=[7, 9])):
+        with pytest.raises(NotATestSet, match="refused"):
+            guarded("delete_quiz", arguments, ALLOWED, folder, disposable={9})
+    for missing in ("set_id", "export_path"):
+        arguments = a_delete(folder)
+        del arguments[missing]
+        with pytest.raises(NotATestSet):
+            guarded("delete_quiz", arguments, ALLOWED, folder, disposable={9})
+
+
+def test_no_other_tool_is_let_through_by_what_the_run_made_to_delete(folder):
+    """``disposable`` widens nothing: a set in it that is not a test set stays out of reach of every tool."""
+    for tool in NAMES_A_SET:
+        with pytest.raises(NotATestSet, match="may only touch private drafts under the topic 'MCP live test'"):
+            guarded(tool, arguments_for(tool, 1, folder), ALLOWED, folder, disposable={1})
+    with pytest.raises(NotATestSet, match="never publishes or archives"):
+        guarded("set_status", {"set_id": 9, "status": "archived", "revision": 1}, ALLOWED, folder, disposable={9})
 
 
 # ── the tools that write ───────────────────────────────────────────────────

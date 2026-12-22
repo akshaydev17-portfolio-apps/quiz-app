@@ -3,24 +3,28 @@
 ``ROUTES`` is everything this client can send (docs/adr/0012). Four reads: who is
 signed in, the admin's list of sets, one set, and the topics and subtopics there are.
 Five writes that are each a ``POST``: a new set imported as a draft, a set published, a set
-archived, a set's visibility, and a set moved to a topic and subtopic (docs/adr/0018). And
-one ``PATCH``, the save of what changed in a set (docs/adr/0024), which the functions
-here send in four shapes and no other: a title or a time limit, one question replaced,
-one question added at the end, one question deleted (docs/adr/0025). ``send`` refuses any
-other method or address before a session is fetched, and ``urllib_send``, the one
-function that opens a connection, makes a ``GET`` with no body or a ``POST`` or ``PATCH``
-with one and nothing else. So this server cannot replace a whole set, clone a set or
-delete one: no ``PUT`` and no ``DELETE`` can leave it. The evaluator routes under
+archived, a set's visibility, and a set moved to a topic and subtopic (docs/adr/0018). One
+``PATCH``, the save of what changed in a set (docs/adr/0024), which the functions here
+send in four shapes and no other: a title or a time limit, one question replaced, one
+question added at the end, one question deleted (docs/adr/0025). And one ``DELETE``, of
+one set by its id (docs/adr/0021), which ``delete_set`` alone sends, with the revision
+its caller read as the whole of its body. ``send`` refuses any other method or address
+before a session is fetched, and ``urllib_send``, the one function that opens a
+connection, makes a ``GET`` with no body or a ``POST``, ``PATCH`` or ``DELETE`` with one
+and nothing else. So this server cannot replace a whole set or clone one: no ``PUT`` can
+leave it, and the only thing it can delete is a set. The evaluator routes under
 ``/admin/evaluators`` handle provider API keys and are not in ``ROUTES``, nor is any
-route that is not listed here; a set's id is checked to be a whole number before it goes
-into a path, so no argument can turn into another address.
+route that is not listed here: the ``DELETE`` that removes an evaluator or a key is not
+the one listed. A set's id is checked to be a whole number before it goes into a path,
+so no argument can turn into another address.
 
 A write that changes a set names the revision its caller read (docs/adr/0015); the app
 answers 409 with ``code`` ``stale_revision``, having written nothing, when the set has
 been written since. A save of one question names the version read for that question
 instead (docs/adr/0024), and is answered 409 with ``code`` ``stale_questions``, having
 written nothing, when that question has been written or moved since. ``ApiError.code``
-carries either.
+carries either. A delete names the revision as every other change to a set does, and is
+answered 204 with no body when the set is gone.
 
 What a client that is not a browser has to send, found against the live app
 (docs/adr/0013):
@@ -45,7 +49,7 @@ from .session import Session
 
 USER_AGENT = "quiz-tools-mcp/0.1"
 TIMEOUT_SECONDS = 30
-METHODS = frozenset({"GET", "POST", "PATCH"})
+METHODS = frozenset({"GET", "POST", "PATCH", "DELETE"})
 _ID = r"[0-9]{1,15}"  # a set's id, as the app's own router reads one
 ROUTES = tuple((method, re.compile(pattern)) for method, pattern in (
     ("GET", r"/me"),
@@ -58,6 +62,7 @@ ROUTES = tuple((method, re.compile(pattern)) for method, pattern in (
     ("POST", rf"/admin/sets/{_ID}/visibility"),
     ("GET", r"/admin/topics"),
     ("POST", rf"/admin/sets/{_ID}/topic"),          # move: to a topic and subtopic, found by slug or created
+    ("DELETE", rf"/admin/sets/{_ID}"),               # delete: one set, for good; its attempts stay, unlinked
 ))
 #: A status ``set_status`` can give a set, and the route that gives it. The app has no way back to 'draft'.
 STATUS_ROUTES = {"published": "publish", "archived": "archive"}
@@ -69,6 +74,9 @@ SETTINGS_SAVED = ("title", "time_limit_minutes")
 #: Said when a write got no answer that settles whether the app took it.
 UNSURE = ("It is not known whether the app received this. Before sending it again, call list_quizzes (and get_quiz "
           "for a set) to see what the app holds now: an upload sent twice makes two sets.")
+#: Said when a delete got no answer that settles whether the set is gone.
+UNSURE_DELETED = ("It is not known whether the app deleted the set. Call list_quizzes to see whether it is still "
+                  "there before doing anything else with it.")
 
 
 NO_BODY = "a GET carries no body and a write always carries one: nothing was sent"
@@ -96,6 +104,15 @@ class NoAnswer(ApiError):
     """A request was sent and no answer came back, or none that could be read in full."""
 
 
+class NotKnown(ApiError):
+    """A delete was sent and nothing that came back settles whether the set is gone."""
+
+
+class Missing(ApiError):
+    """The app itself answered a delete with its 404 for a set: the set was not there. Not the
+    404 it gives an address it does not know, and not one from in front of the app."""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None  # a redirect is Access's sign-in page: report it, never follow it
@@ -105,11 +122,11 @@ _opener = urllib.request.build_opener(_NoRedirect)
 
 
 def urllib_send(method: str, url: str, headers: dict[str, str], body: bytes | None = None) -> Response:
-    """One ``GET`` with no body, or one ``POST`` or ``PATCH`` with one; no redirects followed.
-    Raises ``ApiError(0)`` for anything else, before a connection is opened, and
+    """One ``GET`` with no body, or one ``POST``, ``PATCH`` or ``DELETE`` with one; no redirects
+    followed. Raises ``ApiError(0)`` for anything else, before a connection is opened, and
     ``NoAnswer`` when there is no answer or it cannot be read in full."""
     if method not in METHODS:
-        raise ApiError(0, f"{method} is not something this server sends: only GET, POST and PATCH")
+        raise ApiError(0, f"{method} is not something this server sends: only GET, POST, PATCH and DELETE")
     if (method == "GET") != (body is None):
         raise ApiError(0, NO_BODY)
     request = urllib.request.Request(url, data=body, method=method, headers=headers)
@@ -200,9 +217,10 @@ def write(api: Api, path: str, body: dict, method: str = "POST") -> dict:
     """The JSON the app answers ``method path`` with (a ``POST`` unless told a ``PATCH``).
     Raises ``ApiError`` for anything but success. When the failure does not settle whether
     the app took the write (no answer, a server error, a success that cannot be read), the
-    error says so and what to check."""
-    if method == "GET":
-        raise ApiError(0, "a write is never a GET: nothing was sent")
+    error says so and what to check. A delete does not go through here: ``delete_set``
+    sends it, so nothing that builds a body for a write can aim one at a set."""
+    if method not in ("POST", "PATCH"):
+        raise ApiError(0, f"a write from here is a POST or a PATCH, never a {method}: nothing was sent")
     try:
         return answer_of(send(api, method, path, body))
     except ApiError as failure:
@@ -343,3 +361,41 @@ def delete_question(api: Api, set_id: int, position: int, revision: int) -> dict
     """Deletes the question at ``position`` (from 1) of a set that is still at ``revision``;
     the questions after it move up by one."""
     return save(api, set_id, {"revision": checked_revision(revision), "delete": [checked_position(position)]})
+
+
+#: What the app answers, with 404, to an address it does not know; a set that is not there is "quiz set not found".
+NO_SUCH_ADDRESS = "not found"
+
+
+def _is_an_object(body: bytes) -> bool:
+    try:
+        return isinstance(json.loads(body), dict)
+    except ValueError:
+        return False
+
+
+def delete_set(api: Api, set_id: int, revision: int) -> None:
+    """Deletes a set that is still at ``revision``, for good (docs/adr/0021): its questions
+    and options go with it, and the attempts started on it stay, unlinked from it
+    (docs/adr/0007). Admins only. The body is the revision and nothing else, so no
+    argument of a tool becomes a field of it. The app answers 204 with no body.
+
+    Raises ``ApiError`` when the app refused, having deleted nothing: 409 with ``code``
+    ``stale_revision`` when the set has been written since. Raises ``Missing`` when the app
+    says the set is not there, which a set deleted a moment earlier by someone else is too.
+    Raises ``NotKnown`` when what came back does not settle it (no answer, a server error,
+    a success that is not the app's 204)."""
+    path = f"/admin/sets/{checked_id(set_id)}"
+    try:
+        response = send(api, "DELETE", path, {"revision": checked_revision(revision)})
+        if response.status == 204:
+            return
+        answer_of(response)  # a refusal, or something that is not JSON, raises here
+    except ApiError as failure:
+        if isinstance(failure, NoAnswer) or failure.status >= 500 or 200 <= failure.status < 300:
+            raise NotKnown(failure.status, f"{failure.message}. {UNSURE_DELETED}", failure.code) from None
+        if failure.status == 404 and failure.message != NO_SUCH_ADDRESS and _is_an_object(response.body):
+            raise Missing(failure.status, failure.message, failure.code) from None
+        raise
+    raise NotKnown(response.status, f"the app answered HTTP {response.status} where it answers a delete with 204. "
+                                    f"{UNSURE_DELETED}")
