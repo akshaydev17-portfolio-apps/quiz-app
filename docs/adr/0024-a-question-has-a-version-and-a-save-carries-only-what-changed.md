@@ -98,6 +98,7 @@ revision). Refusals:
 | save with `add` | the set's revision | +1 | the added questions take the new revision; the rest keep theirs |
 | whole-set edit (`PUT`) | the set's revision, if sent | +1 | every question takes the new revision |
 | publish, archive, visibility | the set's revision, if sent | +1 | none change |
+| move to a topic and subtopic (ADR 0018) | the set's revision, which it requires | +1 | none change |
 
 The rule in one sentence: **a per-question save is checked only against the versions of
 the questions it names, raises the set's revision by one, and stamps that revision on the

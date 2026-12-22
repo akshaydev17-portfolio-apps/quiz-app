@@ -2,7 +2,8 @@
 
 The repository and the service over SqliteD1, then the two routes through the API:
 what a move creates and reuses, the number the set takes, what it leaves behind, the
-revision it has to name, and that an attempt keeps the names it was started under.
+revision it has to name, what it does to the questions' versions (none of them changes),
+and that an attempt keeps the names it was started under.
 
 Run:  python3 test/test_move.py
 """
@@ -18,7 +19,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(BACKEND / "test"))
 
-from helpers import fresh_db, sample_import  # noqa: E402
+from helpers import FlakyConnection, fresh_db, sample_import  # noqa: E402
 from test_api import ADMIN as ADMIN_ID, ALICE, BOB, ApiCase  # noqa: E402
 
 from quiz_app.clock import FakeClock  # noqa: E402
@@ -42,27 +43,6 @@ LOGS = {"slug": "logs", "name": "Log replication"}
 def to(topic: dict, subtopic: dict | None, revision: int | None = 1) -> dict:
     """A move's body. ``revision=None`` leaves the revision out."""
     return {"topic": topic, "subtopic": subtopic, **({} if revision is None else {"revision": revision})}
-
-
-class _FlakyConnection(sqlite3.Connection):
-    """Raises on the Nth statement after ``arm(n)``: the database failing part-way.
-    Transaction control is not counted, so N walks the statements the repository sends."""
-
-    _fail_at: int | None = None
-    _seen = 0
-
-    def arm(self, fail_at: int) -> None:
-        self._fail_at, self._seen = fail_at, 0
-
-    def disarm(self) -> None:
-        self._fail_at = None
-
-    def execute(self, sql, *args):
-        if self._fail_at is not None and sql.split(None, 1)[0].upper() not in ("BEGIN", "COMMIT", "ROLLBACK"):
-            self._seen += 1
-            if self._seen == self._fail_at:
-                raise RuntimeError(f"simulated database failure on statement {self._fail_at}")
-        return super().execute(sql, *args)
 
 
 async def everything(db) -> dict:
@@ -531,7 +511,7 @@ class AtomicMoveTest(unittest.IsolatedAsyncioTestCase):
         fail_at = 0
         while True:
             fail_at += 1
-            conn = sqlite3.connect(":memory:", factory=_FlakyConnection)
+            conn = sqlite3.connect(":memory:", factory=FlakyConnection)
             self.addCleanup(conn.close)
             db = fresh_db(conn)
             await D1UserRepository(db, clock).get_or_create(ADMIN.email)
@@ -743,6 +723,92 @@ class AttemptsKeepTheirNamesTest(ApiCase):
         await self.ok("POST", f"/admin/sets/{sid}/topic", to(RAFT, None, revision=2), ADMIN_ID)
 
         self.assertEqual((await self.ok("GET", f"/admin/sets/{sid}", ident=ADMIN_ID))["attempt_count"], 1)
+
+
+class QuestionVersionsTest(ApiCase):
+    """A move is a change to the whole quiz (ADR 0024): it is checked against the set's
+    revision and raises it, and it writes no question, so no question's version changes."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.sid = (await self.ok("POST", "/admin/sets", sample_import(), ADMIN_ID, 201))["id"]
+        self.path = f"/admin/sets/{self.sid}"
+
+    async def read(self) -> dict:
+        return await self.ok("GET", self.path, ident=ADMIN_ID)
+
+    def edit_of(self, read: dict, position: int, prompt: str) -> dict:
+        """A save of one question as ``read`` showed it, with a new prompt."""
+        return {"questions": [{"position": position, "version": read["question_versions"][position - 1],
+                               "question": {**read["questions"][position - 1], "prompt": prompt}}]}
+
+    async def test_a_move_changes_no_questions_version(self):
+        first = await self.read()
+        await self.ok("PATCH", self.path, self.edit_of(first, 2, "Second, reworded"), ADMIN_ID)  # set at 2, question 2 at 2
+        before = await self.read()
+        self.assertEqual((before["revision"], before["question_versions"]), (2, [1, 2, 1]))
+        rows = (await self.db.prepare("SELECT * FROM questions ORDER BY id").all()).results
+
+        moved = await self.ok("POST", f"{self.path}/topic", to(RAFT, LOGS, revision=2), ADMIN_ID)
+
+        after = await self.read()
+        self.assertEqual((moved["revision"], after["revision"], after["topic"]), (3, 3, "Raft"))
+        self.assertEqual(after["question_versions"], [1, 2, 1])  # none took the new revision
+        self.assertEqual(after["questions"], before["questions"])
+        self.assertEqual((await self.db.prepare("SELECT * FROM questions ORDER BY id").all()).results, rows)
+
+    async def test_a_move_to_the_same_place_changes_no_version_either(self):
+        await self.ok("POST", f"{self.path}/topic", to(RAG, EMBEDDINGS), ADMIN_ID)
+
+        after = await self.read()
+        self.assertEqual((after["revision"], after["question_versions"]), (2, [1, 1, 1]))
+
+    async def test_a_question_save_read_before_a_move_still_lands_after_it(self):
+        """The question was not written or moved within its set, so its version is the one read."""
+        read = await self.read()
+        await self.ok("POST", f"{self.path}/topic", to(RAFT, LOGS), ADMIN_ID)  # set at 2
+
+        saved = await self.ok("PATCH", self.path, self.edit_of(read, 3, "Third, reworded"), ADMIN_ID)
+
+        self.assertEqual((saved["revision"], saved["questions"]), (3, [{"position": 3, "version": 3}]))
+        after = await self.read()
+        self.assertEqual((after["topic"], after["subtopic"], after["seq"]), ("Raft", "Log replication", 1))  # the move stands
+        self.assertEqual((after["questions"][2]["prompt"], after["question_versions"]), ("Third, reworded", [1, 1, 3]))
+
+    async def test_a_move_read_before_a_question_save_is_refused_and_makes_no_topic(self):
+        """A per-question save raises the set's revision, so a whole-quiz change from an older read is stale."""
+        read = await self.read()
+        await self.ok("PATCH", self.path, self.edit_of(read, 1, "First, reworded"), ADMIN_ID)  # set at 2
+        before = await everything(self.db)
+
+        status, body = await self.call("POST", f"{self.path}/topic", to(RAFT, LOGS, revision=read["revision"]), ADMIN_ID)
+
+        self.assertEqual((status, body["code"]), (409, "stale_revision"))
+        self.assertEqual(await everything(self.db), before)
+        again = await self.read()
+        moved = await self.ok("POST", f"{self.path}/topic", to(RAFT, LOGS, revision=again["revision"]), ADMIN_ID)
+        self.assertEqual((moved["revision"], (await self.read())["question_versions"]), (3, [2, 1, 1]))
+
+    async def test_a_whole_quiz_change_read_before_a_move_is_refused(self):
+        read = await self.read()
+        await self.ok("POST", f"{self.path}/topic", to(RAFT, LOGS), ADMIN_ID)  # set at 2
+        before = await everything(self.db)
+
+        for body in ({"revision": read["revision"], "settings": {"title": "Renamed from an older read"}},
+                     {"revision": read["revision"], "delete": [1]},
+                     {"revision": read["revision"], "add": [{"question": read["questions"][0]}]}):
+            status, answer = await self.call("PATCH", self.path, body, ADMIN_ID)
+            self.assertEqual((status, answer["code"]), (409, "stale_revision"), body)
+
+        self.assertEqual(await everything(self.db), before)
+
+    async def test_a_whole_set_edit_after_a_move_restamps_the_questions_and_keeps_the_topic(self):
+        await self.ok("POST", f"{self.path}/topic", to(RAFT, LOGS), ADMIN_ID)  # set at 2
+
+        await self.ok("PUT", self.path, sample_import(revision=2), ADMIN_ID)  # names RAG; an edit moves no set
+
+        after = await self.read()
+        self.assertEqual((after["revision"], after["question_versions"], after["topic"]), (3, [3, 3, 3], "Raft"))
 
 
 if __name__ == "__main__":

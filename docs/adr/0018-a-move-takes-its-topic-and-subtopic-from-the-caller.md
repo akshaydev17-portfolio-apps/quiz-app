@@ -81,6 +81,15 @@ Facts this decision rests on, each read in the code:
 - **It changes where the set is and nothing else of it.** Questions, options, title,
   settings, status and visibility are not written. The set's derived name changes
   with its subtopic and number when it has no typed title.
+- **No question's version changes.** In ADR 0024's terms a move is a change to the
+  whole quiz, like publish, archive and visibility: it is checked against the set's
+  revision and raises it, and it writes no question and moves none within the set, so
+  each question keeps the version it had. Three things follow. A save of one question
+  that was read before a move still lands after it, because it names the question's
+  version and no revision. A move read before anyone's save of a question is refused,
+  because that save raised the set's revision. And a change to the whole quiz (its
+  settings, a question added or deleted, a whole-set edit) read before a move is
+  refused by the revision, as it is after any other write.
 
 The answer is `200` with
 `{id, name, revision, topic, topic_slug, subtopic, subtopic_slug, seq, moved,
@@ -196,15 +205,15 @@ visibility; it writes no other set; it writes no attempt.
 - **The editor on the admin page cannot move a set.** No web UI is built for this. An
   editor open on a set when it is moved is refused its save by the revision check and
   told the set has changed.
-- No migration. Nothing in the schema changes.
+- No migration. Nothing in the schema changes, and nothing is written to `questions`.
 
 ### What has been measured, and where
 
 | Where | What was run | Result |
 |---|---|---|
-| SQLite stand-in (`backend/test/test_move.py`, in CI) | A move to a new and to an existing topic; a new and an existing subtopic; no subtopic, both ways; the same subtopic slug under another topic; numbering with gaps and per difficulty and style; the sets left behind; an emptied topic; the same place; a stale and an ahead revision; two moves with one revision; no revision; every malformed body; a solver and no identity; a missing set and a set deleted first; a failure at each statement of the batch; the number clash, forced by a trigger; attempts open and finished; the solver and public catalogues; the topics read | 51 tests pass. Every refused or failed move leaves every row of every table as it was, new topic included |
+| SQLite stand-in (`backend/test/test_move.py`, in CI) | A move to a new and to an existing topic; a new and an existing subtopic; no subtopic, both ways; the same subtopic slug under another topic; numbering with gaps and per difficulty and style; the sets left behind; an emptied topic; the same place; a stale and an ahead revision; two moves with one revision; no revision; every malformed body; a solver and no identity; a missing set and a set deleted first; a failure at each statement of the batch; the number clash, forced by a trigger; attempts open and finished; the solver and public catalogues; the topics read; the questions' versions across a move, and a move against a save of one question in both orders | 57 tests pass. Every refused or failed move leaves every row of every table as it was, new topic included |
 | The MCP tools over the real API on the same stand-in (`tools/server/tests`, in CI) | `list_topics` and `move_quiz` through a real MCP client session and over stdio: the same cases as seen by a model, what is sent, what is refused before any request, a write landing between the tool's read and its move, an older app, the allowlist, the live test's guard and a rehearsal of the live run | 519 pass; the 2 skipped are the live tests |
-| Local D1 in `workerd`, through the real Python Worker (`pywrangler dev`, wrangler 4.176.2, by hand, not in CI) | Migrations 0001 to 0010 on a new database; the topics read; a move to a new topic and subtopic, to existing ones, to no subtopic, to the same place and into a group with a gap; a stale move naming a new topic; 8 moves of one set sent at once with one revision, each naming a different new topic; an attempt open across a move; the missing revision, missing subtopic and missing set; the number clash forced by a trigger | All 19 checks pass. Exactly one of the 8 moved and 7 got `409`, and only the winner's topic exists; the stale move and the clash created no topic; the clash is `409` with the set unchanged; one move is about 6 ms |
+| Local D1 in `workerd`, through the real Python Worker (`pywrangler dev`, wrangler 4.176.2, by hand, not in CI) | Migrations 0001 to 0011 on a new database; the topics read; a move to a new topic and subtopic, to existing ones, to no subtopic, to the same place and into a group with a gap; a stale move naming a new topic; 8 moves of one set sent at once with one revision, each naming a different new topic; an attempt open across a move; the missing revision, missing subtopic and missing set; the questions' versions across a move, a save of one question read before a move, and a move read before that save; and, before migration 0011 was merged in, the number clash forced by a trigger | All 22 checks pass. Exactly one of the 8 moved and 7 got `409`, and only the winner's topic exists; the stale move and the clash created no topic; the clash is `409` with the set unchanged; one move is about 7 ms |
 | Production D1 | Nothing | Not run. Nothing was written to the live app. That it behaves the same rests on local D1 being the same SQLite engine behind the same binding, and on the batch semantics ADR 0015 already relies on |
 
 There is one SQL implementation of the repositories, the D1 one, run against the
