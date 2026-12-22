@@ -29,4 +29,4 @@ or *Open questions*).
 | 0023 | One validator: the backend's, with one copy in the plugin held to it by one test | 2026-12-22 | Accepted (amended 2026-12-22 by 0014: the skills' scripts are gone) |
 | 0024 | A question has a version, and a save carries only what changed: two editors of different questions both save | 2026-12-22 | Accepted |
 | 0025 | The edit tools send the one save route in four shapes; a question edit is checked by its version, and a new question waits for the guide | 2026-12-22 | Accepted |
-| 0026 | The plugin is released with every batch of tools: its version rises in the change that adds them | 2026-12-22 | Accepted (amended 2026-12-22 by 0014: 0.7.0 removes the skills; and by 0021: CI checks the version is raised) |
+| 0026 | The plugin is released with every batch of tools: its version rises in the change that adds them | 2026-12-22 | Accepted (amended 2026-12-22 by 0014: 0.7.0 removes the skills) |

@@ -1,6 +1,6 @@
 # 26. The plugin is released with every batch of tools: its version rises in the change that adds them
 
-Status: Accepted (amended 2026-12-22 by [ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md): 0.7.0 is the release that removes the skills; and by [ADR 0021](0021-a-set-is-deleted-by-its-exact-name-after-its-export-is-on-disk.md): CI checks that the version is raised)
+Status: Accepted (amended 2026-12-22 by [ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md): 0.7.0 is the release that removes the skills)
 Date: 2026-12-22
 
 This is the part [ADR 0022](0022-the-plugin-stays-in-quiz-apps-marketplace-and-serves-claude-code.md)
@@ -79,16 +79,9 @@ released the same way, so that an installed plugin picks the tools up on update.
   commands are run by hand on each machine.
 - Two changes to the tools that are open at once both edit the same version lines. The
   second to merge takes the next number.
-- Nothing refused a change to the tools that left the version alone: the rule was this
-  record and the README. Since 0.8.0 a check does. In a pull request, CI compares the
-  checkout with the tip of the branch it merges into
-  (`.github/scripts/plugin_version_check.py`). When a file under `tools/` differs,
-  other than its tests, its documents and its pictures, the version has to be higher
-  than that branch's, or the run fails and says which four files to raise. It runs in
-  pull requests only: a push straight to `main` is not checked. It compares with the
-  branch as it was when the run started, so of two pull requests that both raise the
-  version to the same number, the second is caught only when its run starts after the
-  first has merged.
+- Nothing refuses a change to the tools that leaves the version alone: the rule is this
+  record and the README. A check that compares the version with `main`'s whenever
+  `tools/` changes would enforce it, and is not built.
 - The `quiz` server still reports its own package's version, 0.1.0, to a harness. The
   plugin's version is read with `claude plugin list`, not from the server.
 - A push to `main` also runs the app's two deploy jobs, so a release of the plugin

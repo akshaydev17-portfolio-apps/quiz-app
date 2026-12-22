@@ -185,9 +185,7 @@ deleted by it.
 ### Release
 
 This is quiz-tools 0.8.0, with twenty-two tools
-([ADR 0026](0026-the-plugin-is-released-with-every-batch-of-tools.md)). The same change
-adds the check ADR 0026 left unbuilt: in a pull request, CI refuses a change to what an
-installed plugin runs that does not raise the plugin's version.
+([ADR 0026](0026-the-plugin-is-released-with-every-batch-of-tools.md)).
 
 ## What is verified, and what is not
 

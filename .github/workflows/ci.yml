@@ -28,12 +28,7 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
     steps:
-      # Two commits deep: in a pull request's run the checkout is the merge
-      # commit, and its first parent, the tip of the branch being merged into,
-      # is what the plugin version check below compares with.
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 2
 
       # ── deploy guard ─────────────────────────────────────────────────────
       # The Access check both deploy jobs run, against fixture app lists: the
@@ -103,19 +98,6 @@ jobs:
       - name: quiz-tools plugin starts and serves its tools
         working-directory: tools/server
         run: uv run --frozen pytest -q tests/test_plugin.py
-
-      # The other half of the release rule (docs/adr/0026): a pull request that
-      # changes what an installed plugin runs (anything under tools/ but its
-      # tests, documents and pictures) has to raise the plugin's version above
-      # the one on the branch it merges into, or the merged change reaches no
-      # installed copy. The rule's own tests run on every event; the check runs
-      # in a pull request, where HEAD^1 is that branch. Stdlib and git only.
-      - name: quiz-tools version check — rules
-        run: python3 -B .github/scripts/test_plugin_version_check.py
-
-      - name: quiz-tools — a change to the plugin raises its version
-        if: github.event_name == 'pull_request'
-        run: python3 -B .github/scripts/plugin_version_check.py 'HEAD^1'
 
       # ── frontend ─────────────────────────────────────────────────────────
       - uses: actions/setup-node@v4

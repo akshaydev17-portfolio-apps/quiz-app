@@ -197,8 +197,7 @@ It needs `uv` and `cloudflared` on the machine.
 
 Version 0.8.0 carries the twenty-two tools above. A copy installed at an older version
 gets them by [updating](#install-claude-code), and the version is raised with every
-change to what the plugin runs: CI refuses a pull request that changes it and leaves
-the version alone
+change to what the plugin runs
 ([ADR 0026](../docs/adr/0026-the-plugin-is-released-with-every-batch-of-tools.md)). To
 try a checkout without installing it:
 
