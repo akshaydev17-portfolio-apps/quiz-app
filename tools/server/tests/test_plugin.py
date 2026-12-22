@@ -177,14 +177,28 @@ export const Config = {};
 export function apply() {}
 """
 # Loads the entry module as DSH does, applies it to a context that only records, and prints what it mounted.
+# The mount stays pending until it is released, as DSH's does until the client has listed the server's tools,
+# and ``ready_before_mount`` says whether the entry was done before that.
 RECORDS_WHAT_IS_MOUNTED = """
 import { pathToFileURL } from "node:url";
 const entry = await import(pathToFileURL(process.argv[1]).href);
 const mounted = [];
-entry.apply({ plugin: (plugin, config) => mounted.push({ plugin: plugin.name, config }) });
-console.log(JSON.stringify({ name: entry.name, inject: entry.inject, mounted }));
+let release;
+const listed = new Promise((resolve) => { release = resolve; });
+let ready = false;
+const applied = Promise.resolve(entry.apply({
+  plugin: (plugin, config) => {
+    mounted.push({ plugin: plugin.name, config });
+    return listed;
+  },
+})).then(() => { ready = true; });
+await new Promise((resolve) => setImmediate(resolve));  // every promise that can settle by now has
+const ready_before_mount = ready;
+release();
+await applied;
+console.log(JSON.stringify({ name: entry.name, inject: entry.inject, mounted, ready_before_mount }));
 """
-#: A machine without Node skips the two tests that load the entry module; CI never does, so there a missing Node fails.
+#: A machine without Node skips the tests that load the entry module; CI never does, so there a missing Node fails.
 needs_node = pytest.mark.skipif(shutil.which("node") is None and not os.environ.get("CI"),
                                 reason="needs node, which is what DSH loads the plugin's entry module with")
 
@@ -235,6 +249,13 @@ def test_the_dsh_entry_mounts_the_quiz_server_alone_with_the_command_in_mcp_json
     assert entry["mounted"] == [{"plugin": "mcp-client", "config": {
         "transport": "stdio", "serverName": "quiz", "command": quiz["command"],
         "args": [arg.replace("${CLAUDE_PLUGIN_ROOT}", str(installed)) for arg in quiz["args"]]}}]  # and no skill provider
+
+
+@needs_node
+def test_the_dsh_entry_is_ready_only_once_the_quiz_server_is_mounted(tmp_path):
+    """DSH starts a one-shot run's only turn as soon as its plugins are ready, so an entry that is ready
+    before its MCP client has listed the tools leaves that turn without them, and without an error."""
+    assert dsh_entry(installed_copy(tmp_path).resolve())["ready_before_mount"] is False
 
 
 @needs_node

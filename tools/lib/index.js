@@ -17,12 +17,13 @@ const McpClient = {
   apply: mcpApply,
 };
 
-export function apply(ctx) {
+export async function apply(ctx) {
   // This module lives in <pkg>/lib and the server in <pkg>/server, so DSH starts the
   // same server, with the same command, that .mcp.json starts for Claude Code.
   const serverDir = join(dirname(fileURLToPath(import.meta.url)), "..", "server");
 
-  ctx.plugin(McpClient, {
+  // Awaited, so DSH starts no turn before the server's tools are listed: a one-shot run has only one.
+  await ctx.plugin(McpClient, {
     transport: "stdio",
     serverName: "quiz",
     command: "uv",
