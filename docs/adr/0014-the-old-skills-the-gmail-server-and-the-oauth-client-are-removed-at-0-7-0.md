@@ -38,12 +38,11 @@ were two ways to log in, one of which read a mailbox.
 - **The server does not change.** The `quiz` entry of `.mcp.json` is as it was, and the
   tools are the same twenty-one. The guide and the validator were already the server's
   own copies, inside `tools/server/`, and nothing removed was read by them.
-- **The DSH package mounts nothing.** The two skills were all it served
-  ([ADR 0022](0022-the-plugin-stays-in-quiz-apps-marketplace-and-serves-claude-code.md)),
-  so its skill provider (`lib/index.js`, `cordis.patch.yml`) is removed with them.
-  `tools/plugin.json`, `tools/package.json` and its lock file stay as carriers of the
-  version, which ADR 0026 holds equal in four files, and no longer name a module to
-  load. Serving the server to DSH is still deferred, as ADR 0022 left it.
+- **The DSH package serves the server where it served the skills.** The two skills were
+  all it mounted. Its entry module (`lib/index.js`) no longer mounts a skill provider:
+  it mounts the quiz MCP server, with the command `.mcp.json` gives Claude Code. That
+  decision, and the owner's words for it, are the amendment to
+  [ADR 0022](0022-the-plugin-stays-in-quiz-apps-marketplace-and-serves-claude-code.md#amendment-dsh-is-served-the-same-server).
 - **ADR 0008 is superseded.** Nothing reads a mailbox any more. Its principle, that a
   login proves the person and not the machine, and that no shared service token is
   used, is kept by [ADR 0013](0013-the-mcp-server-signs-in-through-cloudflared.md).
@@ -92,8 +91,8 @@ the OAuth client, withdraw the grant, delete the files.
   holds a Google client.
 - An older version's copy of the plugin, if Claude Code still has one under
   `~/.claude/plugins/cache/quiz-app/quiz-tools/<version>/`.
-- On DSH: remove `quiz-tools` from any profile it was added to, and the Gmail MCP server
-  from that profile when nothing else there uses it.
+- On DSH: remove the Gmail MCP server from the profile it was declared in, when nothing
+  else there uses it. `quiz-tools` itself stays in the profile: it now brings the tools.
 - The Google OAuth client: delete it where it was made, Google Cloud console, *APIs &
   Services*, *Credentials*, *OAuth 2.0 Client IDs*, the Desktop client of the quiz
   plugin's project. It is in this public repository's history (in
@@ -112,14 +111,13 @@ the OAuth client, withdraw the grant, delete the files.
   for scripts. Checking a file now needs the server: there is no script to run by hand.
 - No login happens with nobody at the keyboard. ADR 0013 accepted that for the server;
   it now holds for every upload.
-- A DSH session gets nothing from this package, where it had the two skills.
+- A DSH session gets the twenty-one tools from this package, where it had the two
+  skills (the amendment to ADR 0022).
 - A copy installed before 0.7.0 keeps its skills and keeps working until that machine
   updates, or until the OAuth client is deleted, when its Gmail login stops. So the
   owner's machines are updated first.
 - Updating removes nothing from a home folder: the Gmail token, the cached Access
   cookie, the browser profile and the Playwright environment stay until deleted by hand.
-- `tools/plugin.json`, `tools/package.json` and the lock file now do nothing but repeat
-  the version.
 
 ## Alternatives considered
 
@@ -127,11 +125,10 @@ the OAuth client, withdraw the grant, delete the files.
   Rejected by the owner: the tools already did everything the skills did.
 - **Keeping one trimmed skill for the craft.** Rejected by the owner in ADR 0012: the
   guide tool serves it.
-- **Deleting the DSH manifest, `package.json` and its lock file as well.** They load
-  nothing now, and nothing but the README's version badge and the version test reads
-  them. Not taken in this change: ADR 0026 names them as carriers of the version, and
-  whether the plugin is to serve DSH again is ADR 0022's open question. Deleting them
-  is one small change once that is decided.
+- **Deleting the DSH manifest, `package.json`, its lock file and the entry module**,
+  since the skills were all they served. Rejected by the owner: "dont delete the dsh
+  files, modify them na so that the plugin can be installed for dsh as well". They now
+  serve the server (the amendment to ADR 0022).
 - **Rewriting the history to take the OAuth client out.** Rejected: the repository is
   public and copies are installed, so the client is already out; only deleting it at
   Google retires it.

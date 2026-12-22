@@ -87,7 +87,7 @@ released the same way, so that an installed plugin picks the tools up on update.
   deploys the Workers again from unchanged code.
 - The DSH mount reads the plugin from a checkout and serves the skills only (ADR 0022).
   It sees the new number after `git pull`, and still has no quiz tools. Since 0.7.0 it
-  serves nothing ([ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md)).
+  serves the quiz MCP server and no skill (the amendment to [ADR 0022](0022-the-plugin-stays-in-quiz-apps-marketplace-and-serves-claude-code.md)).
 
 ## Alternatives considered
 

@@ -1,12 +1,36 @@
 {
   "name": "quiz-tools",
   "version": "0.7.0",
-  "description": "Tools for the quiz app: an MCP server (quiz) that reads, validates, uploads, publishes, moves and edits quiz sets as the signed-in admin, and serves the house rules for writing one. Installed as a Claude Code plugin; not published to npm.",
+  "description": "Tools for the quiz app: an MCP server (quiz) that reads, validates, uploads, publishes, moves and edits quiz sets as the signed-in admin, and serves the house rules for writing one.",
+  "type": "module",
   "license": "MIT",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "server",
+    "assets",
+    "plugin.json",
+    ".claude-plugin/plugin.json",
+    ".mcp.json",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": ">=0.1.0-rc.6"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/akshaydev17-portfolio-apps/quiz-app.git",
     "directory": "tools"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
   },
   "keywords": [
     "quiz",
@@ -14,5 +38,8 @@
     "authoring",
     "upload",
     "mcp"
-  ]
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh-mcp-client": "^0.1.5-rc.2"
+  }
 }

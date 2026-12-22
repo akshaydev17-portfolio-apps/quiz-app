@@ -268,9 +268,10 @@ you:  publish it
 ## The manifests
 
 Claude Code reads two files: `.claude-plugin/plugin.json`, which names the plugin and
-its version, and `.mcp.json`, which starts the quiz MCP server. `plugin.json`,
-`package.json` and its lock file carry the same version and load nothing; a test holds
-the four numbers equal.
+its version, and `.mcp.json`, which starts the quiz MCP server. DSH reads `plugin.json`
+and `package.json`, whose `cordis.patch.yml` inserts `lib/index.js`: that module mounts
+the same server, with the same command, through DSH's MCP client. The manifests and the
+lock file carry one version, and a test holds the four numbers equal.
 
 ## Licence
 

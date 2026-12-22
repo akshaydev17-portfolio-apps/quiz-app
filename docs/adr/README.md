@@ -25,7 +25,7 @@ or *Open questions*).
 | 0015 | A set edit commits whole or not at all, and a write that read an older revision is refused | 2026-12-22 | Accepted (amended 2026-12-22: the revision guard) |
 | 0016 | A set that changes group takes the next number there; the sets it leaves are not renumbered | 2026-12-22 | Accepted |
 | 0018 | A move takes its topic and subtopic from the caller, creates what is missing, and renumbers only the set it moves | 2026-12-22 | Accepted |
-| 0022 | The plugin stays in quiz-app's own marketplace and serves Claude Code first | 2026-12-22 | Accepted (amended 2026-12-22 by 0014: the DSH package mounts nothing) |
+| 0022 | The plugin stays in quiz-app's own marketplace and serves Claude Code first | 2026-12-22 | Accepted (amended 2026-12-22: DSH is served the same server) |
 | 0023 | One validator: the backend's, with one copy in the plugin held to it by one test | 2026-12-22 | Accepted (amended 2026-12-22 by 0014: the skills' scripts are gone) |
 | 0024 | A question has a version, and a save carries only what changed: two editors of different questions both save | 2026-12-22 | Accepted |
 | 0025 | The edit tools send the one save route in four shapes; a question edit is checked by its version, and a new question waits for the guide | 2026-12-22 | Accepted |
