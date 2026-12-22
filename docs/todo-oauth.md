@@ -40,7 +40,9 @@ Parked mid-discussion. Only "Decided" is settled; the rest is open.
       HTML-only body) and quota errors; we shed `npx`/`node`, the MCP, and the restart
       step. Full removal also means `gmail_auth.py` runs the loopback consent + PKCE
       token exchange itself instead of shelling out to `npx … auth`.
-- [ ] **Option 4 — the endgame: remove Gmail from the plugin.** Upload authenticates
+- [ ] **Option 4 — the endgame: remove Gmail from the plugin.** *Not taken: Gmail goes
+      with the upload skill, and the MCP server signs in through `cloudflared` instead
+      ([ADR 0013](adr/0013-the-mcp-server-signs-in-through-cloudflared.md)).* Upload authenticates
       with a token the app issues to a signed-in account. Removes the client, the
       consent screen, the 100-user cap, the 7-day expiry, the reader, the Playwright
       bootstrap and the restart wart — while keeping per-human identity, because the
