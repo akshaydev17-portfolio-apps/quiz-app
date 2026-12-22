@@ -123,7 +123,7 @@ The two alternatives are under *Alternatives rejected*.
 
 Every topic and subtopic, in display order (`position`, then the order they were
 made), **including one no set is under**, with a count of 0. Counts are of sets in any
-status. `set_count` on a topic includes the sets under its subtopics. It is
+status. `set_count` on a topic includes the sets under its subtopics. This route is
 the first read that returns slugs for every topic, and the only one that shows an empty
 topic, which is what a caller needs to reuse a slug instead of making a near-duplicate.
 
