@@ -43,8 +43,9 @@ moving from the two skills to tools, a step at a time
 reads the app as its signed-in admin, and so far changes it in four ways: it uploads a
 quiz file as a new draft, publishes or archives a set, makes a set public or private, and
 moves a set to another topic and subtopic. It cannot edit a question or delete a set: it
-sends four reads and five writes and no other request. It also holds the house rules for writing a quiz, which both skills hand
-over to it when they are retired at the plugin release step.
+sends four reads and five writes and no other request. It also holds the house rules for
+writing a quiz, which both skills hand over to it when they are retired at the plugin
+release step.
 
 These read:
 

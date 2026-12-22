@@ -60,7 +60,6 @@ Revision = Annotated[int, Field(ge=1, strict=True, description=(
     "that goes up each time the set changes. If the set is no longer at it, nothing is changed."))]
 
 
-
 class Place(BaseModel):
     """A topic or a subtopic, as a quiz file names one: found by its slug, or created with this name."""
 
