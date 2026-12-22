@@ -74,6 +74,9 @@ claude plugin install quiz-tools@quiz-app --scope user
 # Claude Code, updating a copy that is already installed
 claude plugin marketplace update quiz-app
 claude plugin update quiz-tools@quiz-app
+
+# DSH (DeepSeek Harness)
+dsh plugin --profile web add "github:akshaydev17-portfolio-apps/quiz-app#path:/tools"
 ```
 
 It signs in through `cloudflared`, with a person at the browser, and needs `uv` and

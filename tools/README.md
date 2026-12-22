@@ -15,7 +15,8 @@ Part of the [`quiz-app`](../README.md) repository — the app these quizzes are
 published to.
 
 [**The MCP server**](#the-mcp-server) |
-[**Install**](#install-claude-code) |
+[**Install (Claude Code)**](#install-claude-code) |
+[**Install (DSH)**](#install-dsh) |
 [**Usage**](#usage) |
 [**Troubleshooting**](#troubleshooting) |
 [**What it leaves on disk**](#what-it-leaves-on-disk)
@@ -223,6 +224,43 @@ shows it failed on that first start, reconnect it once. The first tool that reac
 app opens the Cloudflare Access sign-in in your browser through `cloudflared` and waits
 up to five minutes for it; `quiz_authoring_guide` and `validate_quiz` need no sign-in.
 
+## Install (DSH)
+
+DSH (DeepSeek Harness) installs a plugin with pnpm, inside the profile's folder, so the
+plugin comes straight from this repository. Nothing is published to npm.
+
+```sh
+dsh plugin --profile web add "github:akshaydev17-portfolio-apps/quiz-app#path:/tools"
+```
+
+Start `dsh web` again to load it. DSH starts the same server with the same command, and
+its tools appear as `mcp__quiz__<tool>`: twenty-one of them. It needs `uv` and
+`cloudflared` on the machine, as in Claude Code.
+
+**Sign in before the first use.** DSH gives a tool call 60 seconds by default, and the
+first sign-in opens a browser and can take longer than that. Do it once ahead of time:
+
+```sh
+cloudflared access login https://akshayprabhakant.com/quiz/signin
+```
+
+**Getting a new version, or removing it**, by the package's name:
+
+```sh
+dsh plugin --profile web update quiz-tools
+dsh plugin --profile web remove quiz-tools
+```
+
+An update that brings a new version replaces the installed copy, and `uv` builds the
+server's Python environment again on the next start.
+
+**From a checkout**, give the folder's full path. DSH links it, so it follows the
+checkout:
+
+```sh
+dsh plugin --profile web add "$PWD/tools"
+```
+
 ## Usage
 
 ```
@@ -241,7 +279,7 @@ you:  publish it
 
 | | Provisioned |
 | --- | --- |
-| Quiz MCP server definition (`.mcp.json`) | yes |
+| Quiz MCP server definition (`.mcp.json` for Claude Code, `lib/index.js` for DSH) | yes |
 | The server's Python environment | yes, built by `uv` on first start |
 | `uv`, `cloudflared` | **no** — the two prerequisites |
 | The sign-in | a person at the browser, through `cloudflared` |
@@ -263,6 +301,7 @@ you:  publish it
 | --- | --- | --- |
 | `~/.cloudflared/` | the quiz MCP server's sign-in, saved by `cloudflared` | no |
 | `venv/` in the plugin's data folder (`~/.claude/plugins/data/quiz-tools-quiz-app/`) | the server's Python environment, built by `uv` | yes, unless `--keep-data` is given; an update keeps it |
+| `server/.venv/` in the copy DSH installed (`~/.dsh/profiles/<profile>/node_modules/quiz-tools/`) | the server's Python environment on DSH, built by `uv` | yes, with the copy; a linked checkout keeps its own in `tools/server/.venv/` |
 | wherever `export_quiz` was told to write | a quiz file with its answer key, readable by you only | no |
 
 ## The manifests

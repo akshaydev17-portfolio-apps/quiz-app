@@ -102,7 +102,14 @@ mounts its MCP server through DSH's MCP client, `@deepseek-ai/dsh-mcp-client`.
 - **`package.json` is a DSH package again**: `main` and `exports` name the entry module,
   `dsh.bundle.patch` names `cordis.patch.yml`, which inserts it, and `files` lists what
   a copy carries, the server included. The DSH client is a peer dependency, as in
-  graph-notes: DSH supplies it. The lock file names this package alone.
+  graph-notes, with the range `>=0.1.5-rc.2`: DSH supplies its own copy and installs no
+  peer beside it, and a linked folder does not load without the declaration.
+  `engines.dsh` is what DSH's own compatibility check reads. The lock file names this
+  package alone.
+- **It installs from this repository, with no npm publish.** `dsh plugin --profile
+  <name>` forwards to pnpm in the profile's folder, and pnpm takes a git address with a
+  folder: `github:akshaydev17-portfolio-apps/quiz-app#path:/tools`. The repository is
+  public, so no credentials are needed.
 - **Nothing is published to npm**, as before.
 
 ### Consequences
@@ -113,10 +120,16 @@ mounts its MCP server through DSH's MCP client, `@deepseek-ai/dsh-mcp-client`.
   folder. The entry module passes no `UV_PROJECT_ENVIRONMENT`, as graph-notes passes
   none; `.mcp.json` passes one for Claude Code, which gives a plugin a data folder.
 - The sign-in is the same: `cloudflared`, with a person at the browser (ADR 0013).
-- Not verified here: DSH is not installed on the machine this was written on, so the
-  entry module has been loaded by Node against a stand-in and never by DSH itself. The
-  peer range `^0.1.5-rc.2` is graph-notes' and has not been tried against the DSH
-  release in use.
+- DSH gives a tool call 60 seconds by default, and the server waits up to five minutes
+  for a first browser sign-in, so a slow first sign-in fails that call on DSH. The
+  README tells DSH users to sign in with `cloudflared` ahead of time.
+- Verified by running DSH 0.3.0-rc.4 from a scratch install with its own home, with no
+  sign-in: installed from a local folder (linked) and from a scratch git remote of the
+  branch with `#path:/tools` (copied), each booted with `--no-open`, started the server
+  with the command above and registered twenty-one `mcp__quiz__` tools; `update` and
+  `remove` by the package's name both worked.
+- Not run: a model session calling a tool, which needs a DeepSeek sign-in; the
+  `cloudflared` sign-in from inside DSH; and anything but macOS.
 
 ### Alternatives considered
 
@@ -124,8 +137,10 @@ mounts its MCP server through DSH's MCP client, `@deepseek-ai/dsh-mcp-client`.
 - **Keeping them only as carriers of the version.** That is what they were for the
   length of one review, and they then did nothing.
 - **Pinning DSH's packages in the lock file**, which is what `npm install` writes for a
-  peer dependency: 119 packages. Rejected: nothing here installs them, DSH brings its
-  own, and the pins would only go stale.
+  peer dependency: 119 packages. Rejected: nothing here installs them, DSH installs
+  with pnpm and brings its own, and the pins would only go stale.
+- **Publishing the package to npm**, which is how the skills package's other plugins
+  reach DSH. Not needed: the git address installs it.
 - **Passing `UV_PROJECT_ENVIRONMENT`** from the entry module, to keep the environment
   out of the package's folder. Not taken: graph-notes does not, and no folder that DSH
   keeps for a plugin across an update is known here.
