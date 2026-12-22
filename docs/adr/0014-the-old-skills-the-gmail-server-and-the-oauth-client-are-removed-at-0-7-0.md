@@ -63,8 +63,44 @@ were two ways to log in, one of which read a mailbox.
 - **What only the owner can do, in this order:** update each machine to 0.7.0; delete
   the OAuth client in the Google Cloud console (*APIs & Services → Credentials*), which
   is what retires it; withdraw the Gmail grant in the Google account that gave it; and
-  delete what the old flow left in the home folder. `tools/README.md` lists each path
-  under "After updating to 0.7.0".
+  delete what the old flow left in the home folder. The section below lists
+  each piece.
+
+## What the owner cleans up, on each machine that used a version before 0.7.0
+
+Nothing here is used by 0.7.0. The order is the one above: update each machine, delete
+the OAuth client, withdraw the grant, delete the files.
+
+- `~/.gmail-mcp/credentials.json`: the Gmail token, a Google refresh token that can read
+  the mailbox.
+- `~/.gmail-mcp/gcp-oauth.keys.json`: a copy of the plugin's Google client, written by
+  versions 0.3.0 to 0.3.2.
+- `~/.gmail-quiz/credentials.json` and `~/.gmail-quiz/gcp-oauth.keys.json`: the same two
+  files, where versions before 0.3.0 wrote them and a DSH install may have kept them.
+- `~/.quiz/session.json`: a Cloudflare Access cookie for the quiz app, valid about 24
+  hours after it was written.
+- `~/.quiz/access-browser/`: the browser profile the login step drove.
+- `~/.quiz/venv/`: the Playwright virtualenv, or the folder `QUIZ_VENV` named.
+- The Gmail grant itself, withdrawn in the Google account that gave it, at
+  <https://myaccount.google.com/connections>, because deleting the token file does not
+  withdraw it.
+- Playwright's Chromium, in Playwright's own cache (`~/Library/Caches/ms-playwright/` on
+  macOS, `~/.cache/ms-playwright/` on Linux), only when nothing else on the machine uses
+  Playwright.
+- A `client.json` left beside the old script in a checkout
+  (`tools/skills/quiz-upload/scripts/client.json`), which git still ignores and which
+  holds a Google client.
+- An older version's copy of the plugin, if Claude Code still has one under
+  `~/.claude/plugins/cache/quiz-app/quiz-tools/<version>/`.
+- On DSH: remove `quiz-tools` from any profile it was added to, and the Gmail MCP server
+  from that profile when nothing else there uses it.
+- The Google OAuth client: delete it where it was made, Google Cloud console, *APIs &
+  Services*, *Credentials*, *OAuth 2.0 Client IDs*, the Desktop client of the quiz
+  plugin's project. It is in this public repository's history (in
+  `tools/gcp-oauth.keys.json` since 0.3.3, and as constants in the sign-in script at
+  0.3.2) and in every copy installed before 0.7.0, so removing the file retired nothing.
+  A copy still on an older version loses its Gmail login when the client is deleted, so
+  the owner's machines are updated first.
 
 ## Consequences
 

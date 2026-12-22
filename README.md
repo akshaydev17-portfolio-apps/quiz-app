@@ -77,13 +77,10 @@ claude plugin update quiz-tools@quiz-app
 ```
 
 It signs in through `cloudflared`, with a person at the browser, and needs `uv` and
-`cloudflared` on the machine. It cannot yet delete a set. Since version 0.7.0 the tools
-are all the plugin carries: the two skills it began with (`quiz-create`, `quiz-upload`)
-and the Gmail login they used were removed
-([ADR 0014](docs/adr/0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md)).
+`cloudflared` on the machine. It cannot yet delete a set.
 
-**Full instructions — install, every tool, sign-in, what to clean up after updating
-from an older version, troubleshooting, what it leaves on disk — are in
+**Full instructions — install, every tool, sign-in, troubleshooting, what it leaves on
+disk — are in
 [`tools/README.md`](tools/README.md).**
 
 ## Repo layout

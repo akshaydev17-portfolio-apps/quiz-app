@@ -73,10 +73,11 @@ def test_the_plugin_starts_the_server_with_uv_from_its_own_folder():
 
 
 def shipped() -> list[str]:
-    """Every file of the plugin as it is installed, by its path from the plugin's folder."""
-    made = {".venv", "__pycache__", ".pytest_cache", "node_modules"}  # the names BUILT leaves out
-    return sorted(path.relative_to(PLUGIN).as_posix() for path in PLUGIN.rglob("*")
-                  if path.is_file() and not made & set(path.relative_to(PLUGIN).parts))
+    """Every file git tracks in the plugin, which is what a release carries, by its path from the
+    plugin's folder. A file git ignores in a checkout is not one of them."""
+    listed = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z", "--", "tools"],
+                            capture_output=True, text=True, check=True, timeout=60).stdout
+    return [Path(file).relative_to("tools").as_posix() for file in listed.split("\0") if file]
 
 
 def test_the_quiz_server_is_the_only_server_the_plugin_declares():
@@ -85,16 +86,15 @@ def test_the_quiz_server_is_the_only_server_the_plugin_declares():
     assert set(MANIFEST) == {"mcpServers"} and set(MANIFEST["mcpServers"]) == {"quiz"}
     manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
     assert "mcpServers" not in manifest
-    # Nothing is started with npx or node, so neither is a prerequisite again.
-    assert not {"npx", "node", "gmail"} & set(re.findall(r"[a-z]+", (PLUGIN / ".mcp.json").read_text().lower()))
 
 
 def test_the_plugin_ships_no_skill_and_nothing_of_the_old_upload_flow():
     """The two skills, their scripts and the Google OAuth client went at 0.7.0 (docs/adr/0014):
     the tools are the only way to write, check and upload a quiz. This fails if one comes back."""
-    for folder in ("skills", "lib"):  # lib held the module that mounted the skills on DSH
-        assert not (PLUGIN / folder).exists(), f"tools/{folder} is back"
     files = shipped()
+    assert ".mcp.json" in files
+    # lib held the module that mounted the skills on DSH
+    assert not [file for file in files if Path(file).parts[0] in ("skills", "lib")], files
     names = {Path(file).name.lower() for file in files}
     assert not names & {"skill.md", "gcp-oauth.keys.json", "client.json", "credentials.json", "cordis.patch.yml"}, files
     assert not [file for file in files if "gmail" in file.lower() or file.lower().endswith(".keys.json")], files

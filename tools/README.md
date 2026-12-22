@@ -17,7 +17,6 @@ published to.
 [**The MCP server**](#the-mcp-server) |
 [**Install**](#install-claude-code) |
 [**Usage**](#usage) |
-[**After updating to 0.7.0**](#after-updating-to-070) |
 [**Troubleshooting**](#troubleshooting) |
 [**What it leaves on disk**](#what-it-leaves-on-disk)
 
@@ -156,16 +155,11 @@ rewriting any quiz or question, to run `validate_quiz` before any upload, to cha
 app only when asked, to call `list_topics` before `move_quiz` and reuse a slug it shows,
 and to say so before a set's answer key becomes public.
 
-It needs `uv` and `cloudflared` on the machine. Nothing in the plugin is started with
-`node` or `npx` any more.
+It needs `uv` and `cloudflared` on the machine.
 
-Version 0.7.0 carries the twenty-one tools above and nothing else. The two skills
-(`quiz-create`, `quiz-upload`), the Gmail MCP server and the Google OAuth client that
-earlier versions carried were removed in it
-([ADR 0014](../docs/adr/0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md));
-[what to clean up after updating](#after-updating-to-070) is below. A copy installed at
-an older version gets the tools by [updating](#install-claude-code), and the version is
-raised with every batch of tools that follows
+Version 0.7.0 carries the twenty-one tools above. A copy installed at an older version
+gets them by [updating](#install-claude-code), and the version is raised with every
+batch of tools that follows
 ([ADR 0026](../docs/adr/0026-the-plugin-is-released-with-every-batch-of-tools.md)). To
 try a checkout without installing it:
 
@@ -220,7 +214,7 @@ have:
 
 ```sh
 claude plugin list                            # quiz-tools@quiz-app and its version
-claude plugin details quiz-tools@quiz-app     # what it loaded: the quiz MCP server, and no skill
+claude plugin details quiz-tools@quiz-app     # what it loaded: the quiz MCP server
 ```
 
 In a session, `/mcp` shows the `quiz` server and how many tools it serves. Its first
@@ -252,62 +246,6 @@ you:  publish it
 | `uv`, `cloudflared` | **no** — the two prerequisites |
 | The sign-in | a person at the browser, through `cloudflared` |
 
-## After updating to 0.7.0
-
-Versions up to 0.6.0 also carried two skills, a Gmail MCP server and a Google OAuth
-client, for an upload that logged in by reading the login code out of a mailbox. 0.7.0
-removed them. Updating the plugin does not remove what they left on a machine that used
-them. None of it is used any more, and all of it can be deleted:
-
-| Path | What the old upload flow kept there |
-| --- | --- |
-| `~/.gmail-mcp/credentials.json` | your Gmail token: a Google refresh token that can read the mailbox |
-| `~/.gmail-mcp/gcp-oauth.keys.json` | a copy of the plugin's Google client, written by versions 0.3.0 to 0.3.2 |
-| `~/.gmail-quiz/credentials.json`, `~/.gmail-quiz/gcp-oauth.keys.json` | the same two files, where versions before 0.3.0 wrote them and a DSH install may have kept them |
-| `~/.quiz/session.json` | a Cloudflare Access cookie for the quiz app, valid for about 24 h after it was written |
-| `~/.quiz/access-browser/` | the browser profile the login step drove |
-| `~/.quiz/venv/` | the Playwright virtualenv (or the folder `QUIZ_VENV` named) |
-
-Four more things, each only if it applies:
-
-- **The Gmail grant itself.** Deleting the token file does not withdraw the consent
-  given to the client. Withdraw it in the Google account that approved it, at
-  <https://myaccount.google.com/connections> (*Security → Your connections to
-  third-party apps and services*): remove the quiz plugin's client there.
-- **Playwright's Chromium.** The old flow downloaded it to Playwright's own cache,
-  `~/Library/Caches/ms-playwright/` on macOS and `~/.cache/ms-playwright/` on Linux.
-  Other tools on the machine that use Playwright share that folder, so delete it only
-  when nothing else does.
-- **A `client.json` beside the old script in a checkout**
-  (`tools/skills/quiz-upload/scripts/client.json`), if one was ever put there to
-  override the client. It is still ignored by git, and it holds a Google client.
-- **An older version's copy of the plugin**, if Claude Code still has one under
-  `~/.claude/plugins/cache/quiz-app/quiz-tools/<version>/` after the update. It holds
-  the old scripts and the keys file, and nothing reads it once the plugin is at 0.7.0.
-
-On DSH the package now mounts nothing: its skill provider went with the skills, and the
-quiz MCP server is served to Claude Code only
-([ADR 0022](../docs/adr/0022-the-plugin-stays-in-quiz-apps-marketplace-and-serves-claude-code.md)).
-Remove `quiz-tools` from any DSH profile it was added to, and the Gmail MCP server from
-that profile when nothing else there uses it.
-
-Nothing else changes: the quiz MCP server's own sign-in in `~/.cloudflared/` and its
-environment in the plugin's data folder are still in use.
-
-<details>
-<summary>For the plugin's publisher: the Google OAuth client</summary>
-
-The client that shipped inside the plugin, in `gcp-oauth.keys.json`, is gone from the
-tree. It stays in this public repository's history (in that file since 0.3.3, and as
-two constants in the upload skill's `gmail_auth.py` at 0.3.2) and in every copy
-installed before 0.7.0.
-Removing the files retires nothing. What retires it is deleting the client where it was
-made: Google Cloud console → *APIs & Services → Credentials → OAuth 2.0 Client IDs* →
-the Desktop client of the quiz plugin's project → Delete. An install still on an older
-version loses its Gmail login from that moment, so update your own machines first.
-
-</details>
-
 ## Troubleshooting
 
 | Symptom | Cause and fix |
@@ -318,7 +256,6 @@ version loses its Gmail login from that moment, so update your own machines firs
 | A tool waits, then says signing in was not completed | The browser login was not finished within five minutes. Run `cloudflared access login https://akshayprabhakant.com/quiz/signin`, then call the tool again. |
 | `upload_quiz`, `add_question` or `replace_question` is refused | `quiz_authoring_guide` has not been called in this session. Call it, then call the tool again. |
 | A change is refused and nothing was changed | The set changed since it was read. Call `get_quiz` (or `get_question`) and send the new revision (or version). |
-| `/quiz-tools:quiz-create` or `/quiz-tools:quiz-upload` is not found | Both skills were removed in 0.7.0. Ask in plain language; the tools do the same work. |
 
 ## What it leaves on disk
 
@@ -328,15 +265,12 @@ version loses its Gmail login from that moment, so update your own machines firs
 | `venv/` in the plugin's data folder (`~/.claude/plugins/data/quiz-tools-quiz-app/`) | the server's Python environment, built by `uv` | yes, unless `--keep-data` is given; an update keeps it |
 | wherever `export_quiz` was told to write | a quiz file with its answer key, readable by you only | no |
 
-What versions before 0.7.0 left is listed under
-[After updating to 0.7.0](#after-updating-to-070).
-
 ## The manifests
 
 Claude Code reads two files: `.claude-plugin/plugin.json`, which names the plugin and
-its version, and `.mcp.json`, which starts the quiz MCP server. `plugin.json` and
-`package.json`, with its lock file, were the DSH package that served the two skills.
-They carry the same version and now load nothing; a test holds the four numbers equal.
+its version, and `.mcp.json`, which starts the quiz MCP server. `plugin.json`,
+`package.json` and its lock file carry the same version and load nothing; a test holds
+the four numbers equal.
 
 ## Licence
 
