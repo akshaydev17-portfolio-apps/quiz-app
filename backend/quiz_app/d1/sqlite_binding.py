@@ -7,7 +7,8 @@ what ships. It models the slice of the D1 API the repositories use:
 * ``db.prepare(sql).bind(*params)`` gives a statement with async ``first()``
   (a ``dict`` or ``None``), ``all()`` (an object with ``.results``, a list of
   ``dict``) and ``run()``.
-* ``db.batch(statements)`` runs the statements in a single transaction.
+* ``db.batch(statements)`` runs the statements in a single transaction and gives one
+  result per statement, each with ``.results`` (the rows it returned, if any).
 
 Differences worth knowing: ``sqlite3.IntegrityError`` propagates unchanged, and
 ``PRAGMA foreign_keys = ON`` is set on connect, matching D1's default.
@@ -73,8 +74,7 @@ class SqliteD1:
         self._conn.execute("BEGIN")
         try:
             for statement in statements:
-                statement._execute()
-                results.append(SimpleNamespace(success=True))
+                results.append(SimpleNamespace(success=True, results=statement._execute()))
         except BaseException:
             self._conn.execute("ROLLBACK")
             raise

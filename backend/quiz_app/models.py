@@ -67,6 +67,9 @@ class QuizSetInfo:
     question_count: int
     subjective_count: int  # of question_count, how many are subjective (marked by the evaluator)
     visibility: str  # 'public' | 'private'; see migrations/0004_visibility.sql
+    topic_slug: str
+    subtopic_slug: str | None
+    revision: int  # raised by one on every admin write to the set; see migrations/0010_set_revision.sql
 
     @property
     def name(self) -> str:

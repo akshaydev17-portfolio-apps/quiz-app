@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
-import { getAdminSet, getMe, isSessionExpired, signOut, updateAdminSet } from '../../../lib/api';
+import { getAdminSet, getMe, isSessionExpired, isStaleRevision, signOut, updateAdminSet } from '../../../lib/api';
 import { MARKING_SHORT, maxMarks, WRITTEN_MARKS } from '../../../lib/score';
 import { clearReauthFlag } from '../../../lib/session';
 import type { AdminQuestion, Me, QuestionKind, Visibility } from '../../../lib/types';
@@ -60,6 +60,12 @@ const KIND_CHOICES: { value: QuestionKind; label: string; hint: string }[] = [
 ];
 
 const message = (err: unknown) => (err instanceof Error ? err.message : 'Something went wrong');
+
+/** Shown when the set was saved from somewhere else while this page had it open. */
+const CHANGED_ELSEWHERE =
+  'This set was changed somewhere else after you opened it, so nothing here was saved. ' +
+  'Saving again from this page will be refused too. Copy out anything you want to keep, ' +
+  'reload the page to get the current version, then make your changes again.';
 const blankOptions = (): QOption[] => [
   { body: '', correct: true },
   { body: '', correct: false },
@@ -143,6 +149,9 @@ function Editor() {
   const [name, setName] = useState('');
   const [meta, setMeta] = useState<Meta>({ topic: '', subtopic: null, status: 'draft' });
   const [draft, setDraft] = useState<Draft | null>(null);
+  /* The revision this page read. Sent back with the save, so a set that was written
+     in the meantime is not overwritten by what is on screen here. */
+  const [revision, setRevision] = useState<number | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [expired, setExpired] = useState(false);
@@ -162,6 +171,7 @@ function Editor() {
         clearReauthFlag();
         setName(d.name);
         setMeta({ topic: d.topic, subtopic: d.subtopic, status: d.status });
+        setRevision(d.revision);
         setDraft({
           title: d.title ?? '',
           description: d.description ?? '',
@@ -260,10 +270,12 @@ function Editor() {
         reveal_answers: draft.reveal_answers,
         visibility: draft.visibility,
         questions: live.map(payloadOf),
+        revision,
       });
       router.push('/admin');
     } catch (err) {
       if (isSessionExpired(err)) setExpired(true);
+      else if (isStaleRevision(err)) setError(CHANGED_ELSEWHERE);
       else setError(message(err));
       setBusy(false);
       setConfirmDelete(false);

@@ -21,7 +21,7 @@ from quiz_app.auth import Identity  # noqa: E402
 from quiz_app.clock import FakeClock  # noqa: E402
 from quiz_app.d1.authoring import D1QuizAuthoring  # noqa: E402
 from quiz_app.d1.users import D1UserRepository  # noqa: E402
-from quiz_app.errors import Conflict, Forbidden, Invalid, NotFound  # noqa: E402
+from quiz_app.errors import Conflict, Forbidden, Invalid, NotFound, StaleRevision  # noqa: E402
 from quiz_app.models import User  # noqa: E402
 from quiz_app.services.authoring import AuthoringService  # noqa: E402
 from quiz_app.services.users import UserService  # noqa: E402
@@ -322,7 +322,7 @@ class DeleteTest(AuthoringCase):
 class UpdateTest(AuthoringCase):
     async def test_detail_returns_questions_with_correctness(self):
         info = await self.service.import_set(ADMIN, sample_import())
-        detail, questions = await self.service.detail(ADMIN, info.id)
+        detail, questions, _ = await self.service.detail(ADMIN, info.id)
         self.assertEqual(detail.id, info.id)
         self.assertEqual(len(questions), 3)
         self.assertEqual(len(questions[0].options), 4)
@@ -341,7 +341,7 @@ class UpdateTest(AuthoringCase):
         self.assertEqual(updated.difficulty, "hard")
         self.assertEqual(updated.time_limit_minutes, 5)
         self.assertEqual(updated.question_count, 1)
-        _, questions = await self.service.detail(ADMIN, info.id)
+        _, questions, _ = await self.service.detail(ADMIN, info.id)
         self.assertEqual(questions[0].prompt, "New prompt")
         self.assertEqual(len(questions[0].options), 2)
 
@@ -361,7 +361,7 @@ class UpdateTest(AuthoringCase):
         updated = await self.service.update(ADMIN, info.id, edited)
 
         self.assertEqual(updated.difficulty, "hard")
-        _, questions = await self.service.detail(ADMIN, info.id)
+        _, questions, _ = await self.service.detail(ADMIN, info.id)
         self.assertEqual(questions[0].prompt, "Fixed typo")
 
     async def test_update_validates_the_payload(self):
@@ -483,7 +483,7 @@ class AtomicUpdateTest(AuthoringCase):
         info = await self.service.import_set(ADMIN, sample_import())
         await self.service.update(ADMIN, info.id, sample_import(**EDIT))
 
-        updated, questions = await self.service.detail(ADMIN, info.id)
+        updated, questions, _ = await self.service.detail(ADMIN, info.id)
         self.assertEqual((updated.title, updated.difficulty, updated.time_limit_minutes, updated.visibility),
                          ("Edited title", "hard", 5, "private"))
         self.assertEqual([(q.kind, q.prompt) for q in questions],
@@ -507,15 +507,16 @@ class AtomicUpdateTest(AuthoringCase):
         info = await self.service.import_set(ADMIN, sample_import())
         await self.repo.delete(info.id)
         # The service checks the set exists, then writes: a delete can land in between.
-        await self.repo.update(info.id, QuizValidator.parse_update(sample_import(**EDIT)), START)
+        with self.assertRaises(NotFound):
+            await self.repo.update(info.id, QuizValidator.parse_update(sample_import(**EDIT)), START)
         self.assertEqual((await self.rows("SELECT COUNT(*) AS n FROM questions"))[0]["n"], 0)
         self.assertEqual((await self.rows("SELECT COUNT(*) AS n FROM options"))[0]["n"], 0)
 
     async def test_an_edit_that_loses_the_race_with_a_delete_is_not_found(self):
         class DeletedJustBeforeTheWrite(D1QuizAuthoring):
-            async def update(self, set_id, imp, now_ms):
+            async def update(self, set_id, imp, now_ms, revision=None):
                 await self.delete(set_id)
-                await super().update(set_id, imp, now_ms)
+                return await super().update(set_id, imp, now_ms, revision)
 
         info = await self.service.import_set(ADMIN, sample_import())
         service = AuthoringService(DeletedJustBeforeTheWrite(self.db, self.clock), self.clock)
@@ -626,6 +627,309 @@ class GroupChangeTest(AuthoringCase):
         self.assertIn("number", caught.exception.message)
         self.assertEqual(await _stored(self.db, info.id), before)
         self.assertEqual((await self.rows("SELECT COUNT(*) AS n FROM quiz_sets"))[0]["n"], 1)
+
+
+ONE_QUESTION = [{"prompt": "The second editor's question", "options": [
+    {"body": "a", "correct": True}, {"body": "b", "correct": False},
+]}]
+
+
+class LostUpdateTest(AuthoringCase):
+    """Two editors read the same set and each writes it back (ADR 0015, the revision guard)."""
+
+    async def test_the_second_of_two_editors_who_read_the_same_set_is_refused(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        # Both open the set and read the same revision.
+        first, _, _ = await self.service.detail(ADMIN, info.id)
+        second, _, _ = await self.service.detail(ADMIN, info.id)
+        self.assertEqual(first.revision, second.revision)
+
+        await self.service.update(ADMIN, info.id, sample_import(title="The first editor's title", revision=first.revision))
+        saved = await _stored(self.db, info.id)
+
+        # The second editor never saw that title. Writing its own copy back would undo it.
+        with self.assertRaises(Conflict) as caught:
+            await self.service.update(
+                ADMIN, info.id, sample_import(revision=second.revision, questions=ONE_QUESTION))
+
+        self.assertIsInstance(caught.exception, StaleRevision)
+        self.assertIn("nothing was saved", caught.exception.message)
+        self.assertEqual(await _stored(self.db, info.id), saved)
+        self.assertEqual((await self.repo.get(info.id)).title, "The first editor's title")
+
+    async def test_the_refused_editor_gets_through_once_it_has_read_the_set_again(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        await self.service.update(ADMIN, info.id, sample_import(title="Theirs", revision=info.revision))
+        with self.assertRaises(StaleRevision):
+            await self.service.update(ADMIN, info.id, sample_import(title="Mine", revision=info.revision))
+
+        current, _, _ = await self.service.detail(ADMIN, info.id)
+        saved = await self.service.update(ADMIN, info.id, sample_import(title="Mine", revision=current.revision))
+
+        self.assertEqual((saved.title, saved.revision), ("Mine", current.revision + 1))
+
+    async def test_two_writers_with_the_same_revision_cannot_both_get_past_the_check(self):
+        # Straight at the repository, as two requests that have both already passed
+        # every check the service makes: the guard is in the write, so there is no gap
+        # between checking and writing for the second one to slip through.
+        info = await self.service.import_set(ADMIN, sample_import())
+        first = QuizValidator.parse_update(sample_import(title="First"))
+        second = QuizValidator.parse_update(sample_import(title="Second", questions=ONE_QUESTION))
+
+        self.assertEqual(await self.repo.update(info.id, first, START, info.revision), info.revision + 1)
+        saved = await _stored(self.db, info.id)
+        with self.assertRaises(StaleRevision):
+            await self.repo.update(info.id, second, START, info.revision)
+
+        self.assertEqual(await _stored(self.db, info.id), saved)
+
+    async def test_the_guard_is_the_first_statement_of_the_edit_so_a_stale_one_touches_nothing(self):
+        conn = sqlite3.connect(":memory:", factory=_FlakyConnection)
+        self.addCleanup(conn.close)
+        db = fresh_db(conn)
+        await D1UserRepository(db, self.clock).get_or_create(ADMIN.email)
+        repo = D1QuizAuthoring(db, self.clock)
+        set_id = await repo.create_set(QuizValidator.parse(sample_import()), ADMIN.email, START)
+        before = await _stored(db, set_id)
+
+        # Were the batch to get as far as its second statement, this would raise
+        # RuntimeError instead: the stale revision has to stop it at the first.
+        conn.arm(2)
+        with self.assertRaises(StaleRevision):
+            await repo.update(set_id, QuizValidator.parse_update(sample_import(**EDIT)), START, 7)
+        conn.disarm()
+
+        self.assertEqual(await _stored(db, set_id), before)
+
+    async def test_an_edit_that_fails_part_way_leaves_the_revision_where_it_was(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        imp = QuizValidator.parse_update(sample_import(title="Edited title"))
+        bad = imp.questions[1].options + (("x", 2),)  # violates the CHECK on is_correct
+        imp = replace(imp, questions=(imp.questions[0], replace(imp.questions[1], options=bad), imp.questions[2]))
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            await self.repo.update(info.id, imp, START, info.revision)
+
+        # The set row's write, and with it the raise, was rolled back with the rest, so
+        # the same revision is still the one to send.
+        self.assertEqual((await self.repo.get(info.id)).revision, info.revision)
+        saved = await self.service.update(ADMIN, info.id, sample_import(title="Again", revision=info.revision))
+        self.assertEqual(saved.title, "Again")
+
+    async def test_a_read_that_an_edit_lands_in_the_middle_of_cannot_be_written_back(self):
+        # The detail is two reads: the set row, then the questions. A write that lands
+        # between them must leave the caller with a revision its next write is refused
+        # for, never one that lets it overwrite the write it did not see.
+        class EditedBetweenTheTwoReads(D1QuizAuthoring):
+            rival = None
+
+            async def questions(self, set_id):
+                if self.rival is not None:
+                    rival, self.rival = self.rival, None
+                    await self.update(set_id, rival, START)
+                return await super().questions(set_id)
+
+        repo = EditedBetweenTheTwoReads(self.db, self.clock)
+        service = AuthoringService(repo, self.clock)
+        info = await service.import_set(ADMIN, sample_import())
+        repo.rival = QuizValidator.parse_update(sample_import(title="Landed mid-read", questions=ONE_QUESTION))
+
+        read, questions, _ = await service.detail(ADMIN, info.id)
+
+        self.assertEqual(len(questions), 1)  # the caller holds the rival's questions
+        saved = await _stored(self.db, info.id)
+        with self.assertRaises(StaleRevision):
+            await service.update(ADMIN, info.id, sample_import(revision=read.revision))
+        self.assertEqual(await _stored(self.db, info.id), saved)
+
+
+class RevisionTest(AuthoringCase):
+    """What raises a set's revision, what a write reports, and where the check applies."""
+
+    async def revision(self, set_id: int) -> int:
+        return (await self.repo.get(set_id)).revision
+
+    async def test_a_new_set_starts_at_1_and_every_write_raises_it_by_one(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        self.assertEqual(info.revision, 1)
+
+        seen = [
+            (await self.service.update(ADMIN, info.id, sample_import(title="T"))).revision,
+            (await self.service.publish(ADMIN, info.id)).revision,
+            (await self.service.archive(ADMIN, info.id)).revision,
+            (await self.service.set_visibility(ADMIN, info.id, {"visibility": "private"})).revision,
+        ]
+
+        self.assertEqual(seen, [2, 3, 4, 5])
+        self.assertEqual(await self.revision(info.id), 5)
+
+    async def test_a_write_that_changes_nothing_still_raises_it(self):
+        # Simpler to state and to rely on: every accepted write is a new revision. An
+        # edit with the same content still replaces every question and option row.
+        info = await self.service.import_set(ADMIN, sample_import())
+        await self.service.publish(ADMIN, info.id)
+        self.assertEqual((await self.service.publish(ADMIN, info.id)).revision, 3)
+        self.assertEqual((await self.service.set_visibility(ADMIN, info.id, {"visibility": "public"})).revision, 4)
+        self.assertEqual((await self.service.update(ADMIN, info.id, sample_import())).revision, 5)
+
+    async def test_each_write_stamps_the_time_it_was_made(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        self.clock.advance(5000)
+        await self.service.publish(ADMIN, info.id)
+        self.assertEqual((await self.rows("SELECT updated_at FROM quiz_sets"))[0]["updated_at"], START + 5000)
+
+    async def test_a_clone_starts_at_1_and_leaves_its_source_where_it_was(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        await self.service.publish(ADMIN, info.id)
+        clone = await self.service.clone(ADMIN, info.id)
+        self.assertEqual((clone.revision, await self.revision(info.id)), (1, 2))
+
+    async def test_writes_to_one_set_leave_every_other_sets_revision_alone(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        other = await self.service.import_set(ADMIN, sample_import())
+        await self.service.update(ADMIN, info.id, sample_import(**EDIT))
+        await self.service.publish(ADMIN, info.id)
+        self.assertEqual(await self.revision(other.id), 1)
+
+    async def test_an_attempt_does_not_raise_it(self):
+        # The revision is the version of what an author wrote. Taking the quiz changes
+        # the attempt count beside it and nothing of the set.
+        info = await self.service.import_set(ADMIN, sample_import())
+        await self.users.get_or_create(SOLVER.email)
+        await self.db.prepare(
+            "INSERT INTO attempts (id, set_id, user_email, topic_name, started_at) VALUES ('att-1', ?, ?, 'Topic', ?)"
+        ).bind(info.id, SOLVER.email, START).run()
+
+        read, _, attempt_count = await self.service.detail(ADMIN, info.id)
+
+        self.assertEqual((read.revision, attempt_count), (1, 1))
+
+    async def test_a_write_reports_the_revision_it_made_not_one_read_back_later(self):
+        # A second write lands after this one commits and before the service reads the
+        # set back. Told that later revision, the caller would hold it beside content it
+        # never saw, and its next write would undo the second one.
+        class WrittenAgainStraightAfter(D1QuizAuthoring):
+            async def update(self, set_id, imp, now_ms, revision=None):
+                made = await super().update(set_id, imp, now_ms, revision)
+                await self.set_status(set_id, "published")
+                return made
+
+            async def set_visibility(self, set_id, visibility, revision=None):
+                made = await super().set_visibility(set_id, visibility, revision)
+                await self.set_status(set_id, "published")
+                return made
+
+        service = AuthoringService(WrittenAgainStraightAfter(self.db, self.clock), self.clock)
+        info = await service.import_set(ADMIN, sample_import())
+
+        self.assertEqual((await service.update(ADMIN, info.id, sample_import(title="T"))).revision, 2)
+        self.assertEqual(await self.revision(info.id), 3)
+        self.assertEqual((await service.set_visibility(ADMIN, info.id, {"visibility": "private"})).revision, 4)
+        self.assertEqual(await self.revision(info.id), 5)
+
+    async def test_publish_archive_and_visibility_check_the_revision_they_are_sent(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        await self.service.update(ADMIN, info.id, sample_import(title="Edited since"))  # now at 2
+        before = await _stored(self.db, info.id)
+        stale = {"revision": info.revision}
+
+        with self.assertRaises(StaleRevision):
+            await self.service.publish(ADMIN, info.id, stale)
+        with self.assertRaises(StaleRevision):
+            await self.service.archive(ADMIN, info.id, stale)
+        with self.assertRaises(StaleRevision):
+            await self.service.set_visibility(ADMIN, info.id, {"visibility": "private", **stale})
+        self.assertEqual(await _stored(self.db, info.id), before)
+
+        self.assertEqual((await self.service.publish(ADMIN, info.id, {"revision": 2})).status, "published")
+        self.assertEqual((await self.service.set_visibility(ADMIN, info.id, {"visibility": "private", "revision": 3})).visibility, "private")
+        self.assertEqual((await self.service.archive(ADMIN, info.id, {"revision": 4})).revision, 5)
+
+    async def test_a_delete_checks_the_revision_it_is_sent(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        await self.service.update(ADMIN, info.id, sample_import(title="Edited since"))
+        before = await _stored(self.db, info.id)
+
+        with self.assertRaises(StaleRevision):
+            await self.service.delete(ADMIN, info.id, {"revision": info.revision})
+        self.assertEqual(await _stored(self.db, info.id), before)  # not even its revision moved
+
+        await self.service.delete(ADMIN, info.id, {"revision": 2})
+        self.assertIsNone(await self.repo.get(info.id))
+        self.assertEqual((await self.rows("SELECT COUNT(*) AS n FROM questions"))[0]["n"], 0)
+
+    async def test_a_write_that_sends_no_revision_is_not_checked(self):
+        # What the admin page and the upload script sent before the revision existed.
+        info = await self.service.import_set(ADMIN, sample_import())
+        await self.service.update(ADMIN, info.id, sample_import(title="One"))
+        await self.service.update(ADMIN, info.id, sample_import(title="Two"))
+        await self.service.publish(ADMIN, info.id)
+        await self.service.publish(ADMIN, info.id, {})
+        await self.service.set_visibility(ADMIN, info.id, {"visibility": "private"})
+        await self.service.update(ADMIN, info.id, sample_import(title="Three", revision=None))
+        self.assertEqual(((await self.repo.get(info.id)).title, await self.revision(info.id)), ("Three", 7))
+        await self.service.delete(ADMIN, info.id)
+        self.assertIsNone(await self.repo.get(info.id))
+
+    async def test_a_revision_must_be_a_positive_whole_number(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        before = await _stored(self.db, info.id)
+        for bad in (0, -1, "1", 1.0, True, [1], {"n": 1}):
+            with self.subTest(revision=bad):
+                with self.assertRaises(Invalid) as caught:
+                    await self.service.update(ADMIN, info.id, sample_import(revision=bad))
+                self.assertIn("revision", caught.exception.message)
+                with self.assertRaises(Invalid):
+                    await self.service.publish(ADMIN, info.id, {"revision": bad})
+                with self.assertRaises(Invalid):
+                    await self.service.set_visibility(ADMIN, info.id, {"visibility": "private", "revision": bad})
+                with self.assertRaises(Invalid):
+                    await self.service.delete(ADMIN, info.id, {"revision": bad})
+        self.assertEqual(await _stored(self.db, info.id), before)
+
+    async def test_a_revision_ahead_of_the_set_is_stale_too(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        with self.assertRaises(StaleRevision):
+            await self.service.update(ADMIN, info.id, sample_import(revision=99))
+
+    async def test_a_solver_is_refused_before_the_revision_is_looked_at(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        for call in (
+            self.service.publish(SOLVER, info.id, {"revision": "bad"}),
+            self.service.delete(SOLVER, info.id, {"revision": 99}),
+            self.service.update(SOLVER, info.id, sample_import(revision=99)),
+        ):
+            with self.assertRaises(Forbidden):
+                await call
+
+    async def test_a_missing_set_is_not_found_whatever_revision_is_sent(self):
+        for call in (
+            self.service.publish(ADMIN, 999, {"revision": 1}),
+            self.service.set_visibility(ADMIN, 999, {"visibility": "private", "revision": 1}),
+            self.service.delete(ADMIN, 999, {"revision": 1}),
+            self.service.update(ADMIN, 999, sample_import(revision=1)),
+        ):
+            with self.assertRaises(NotFound):
+                await call
+
+    async def test_a_status_change_that_loses_the_race_with_a_delete_is_not_found(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        await self.repo.delete(info.id)
+        with self.assertRaises(NotFound):
+            await self.repo.set_status(info.id, "published", 1)
+        with self.assertRaises(NotFound):
+            await self.repo.set_visibility(info.id, "private")
+
+    async def test_the_admin_reads_carry_the_revision_and_the_slugs(self):
+        info = await self.service.import_set(ADMIN, sample_import())
+        whole = await self.service.import_set(ADMIN, sample_import(subtopic=None))
+        await self.service.publish(ADMIN, info.id)
+
+        read, _, _ = await self.service.detail(ADMIN, info.id)
+        self.assertEqual((read.revision, read.topic_slug, read.subtopic_slug), (2, "rag", "embeddings"))
+        read, _, _ = await self.service.detail(ADMIN, whole.id)
+        self.assertEqual((read.revision, read.topic_slug, read.subtopic_slug), (1, "rag", None))
+        self.assertEqual({i.id: i.revision for i, _ in await self.service.list_all(ADMIN)}, {info.id: 2, whole.id: 1})
 
 
 class UserServiceTest(AuthoringCase):

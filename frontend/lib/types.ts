@@ -89,11 +89,16 @@ export type History = { attempts: { id: string; set_id: number | null; name: str
 /** Who may see a published set: public = anyone may View it and solvers may take it; private = admins only. */
 export type Visibility = 'public' | 'private';
 
-export type AdminSets = { sets: { id: number; topic: string; name: string; status: 'draft' | 'published' | 'archived';
-  visibility: Visibility; question_count: number; attempt_count: number }[] };
+export type AdminSets = { sets: { id: number; topic: string; subtopic: string | null; name: string;
+  status: 'draft' | 'published' | 'archived';
+  visibility: Visibility; question_count: number; attempt_count: number; revision: number }[] };
 
 export type AdminSetDetail = {
-  id: number; name: string; topic: string; subtopic: string | null;
+  id: number; name: string;
+  /** Goes up by one on every admin write to the set. A save sends back the one it read. */
+  revision: number;
+  attempt_count: number;
+  topic: string; topic_slug: string; subtopic: string | null; subtopic_slug: string | null;
   status: 'draft' | 'published' | 'archived'; seq: number; question_count: number;
   difficulty: 'easy' | 'medium' | 'hard' | null; style: 'standard' | 'scenario';
   title: string | null; description: string | null;
@@ -113,9 +118,10 @@ export type AdminQuestion =
 
 // Small route responses the contract table gives inline.
 export type SubmitResult = { attempt_id: string; status: AttemptSession['attempt']['status'] };
-export type ImportResult = { id: number; name: string };
-export type SetStatusResult = { id: number; status: AdminSets['sets'][number]['status'] };
-export type SetVisibilityResult = { id: number; visibility: Visibility };
+// Each admin write answers with the revision it raised the set to (a new set starts at 1).
+export type ImportResult = { id: number; name: string; revision: number };
+export type SetStatusResult = { id: number; status: AdminSets['sets'][number]['status']; revision: number };
+export type SetVisibilityResult = { id: number; visibility: Visibility; revision: number };
 
 // The signed-out reads (GET /quiz/api/public/*): published, public sets only; nothing of any person.
 /** A card as anyone may see it: SetCard without the reader's own last score and open attempt. */

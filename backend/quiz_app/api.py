@@ -211,7 +211,7 @@ class Api:
                 if match and route_method == method.upper():
                     return await handler(user, body, *match.groups())
         except QuizError as e:
-            return _status_of(e), {"error": e.message}
+            return _status_of(e), {"error": e.message, **({"code": e.code} if e.code else {})}
         return 404, {"error": "not found"}
 
     async def _handle_public(self, method: str, local: str) -> Response:
@@ -303,35 +303,40 @@ class Api:
     async def _admin_import(self, user: User, body: object) -> Response:
         # The service checks the role before it looks at the payload.
         info = await self._authoring.import_set(user, body)
-        return 201, {"id": info.id, "name": info.name}
+        return 201, {"id": info.id, "name": info.name, "revision": info.revision}
 
     async def _admin_get_set(self, user: User, body: object, set_id: str) -> Response:
-        info, questions = await self._authoring.detail(user, int(set_id))
-        return 200, serializers.admin_set_detail(info, questions)
+        return 200, serializers.admin_set_detail(*await self._authoring.detail(user, int(set_id)))
+
+    # Each write below answers with the set's new ``revision``. Each takes the revision
+    # its caller read as ``"revision"`` in the body, and answers 409 with
+    # ``"code": "stale_revision"``, having written nothing, when the set has been written
+    # since. Sending none skips the check (ADR 0015).
 
     async def _admin_update(self, user: User, body: object, set_id: str) -> Response:
         info = await self._authoring.update(user, int(set_id), body)
-        return 200, {"id": info.id, "name": info.name}
+        return 200, {"id": info.id, "name": info.name, "revision": info.revision}
 
     async def _admin_publish(self, user: User, body: object, set_id: str) -> Response:
-        info = await self._authoring.publish(user, int(set_id))
-        return 200, {"id": info.id, "status": info.status}
+        info = await self._authoring.publish(user, int(set_id), body)
+        return 200, {"id": info.id, "status": info.status, "revision": info.revision}
 
     async def _admin_archive(self, user: User, body: object, set_id: str) -> Response:
-        info = await self._authoring.archive(user, int(set_id))
-        return 200, {"id": info.id, "status": info.status}
+        info = await self._authoring.archive(user, int(set_id), body)
+        return 200, {"id": info.id, "status": info.status, "revision": info.revision}
 
     async def _admin_visibility(self, user: User, body: object, set_id: str) -> Response:
         # The service checks the role before it looks at the payload.
         info = await self._authoring.set_visibility(user, int(set_id), body)
-        return 200, {"id": info.id, "visibility": info.visibility}
+        return 200, {"id": info.id, "visibility": info.visibility, "revision": info.revision}
 
     async def _admin_clone(self, user: User, body: object, set_id: str) -> Response:
+        # The copy is a new set, at revision 1; the set it was copied from is not written.
         info = await self._authoring.clone(user, int(set_id))
-        return 200, {"id": info.id, "status": info.status}
+        return 200, {"id": info.id, "status": info.status, "revision": info.revision}
 
     async def _admin_delete(self, user: User, body: object, set_id: str) -> Response:
-        await self._authoring.delete(user, int(set_id))
+        await self._authoring.delete(user, int(set_id), body)
         return 204, None
 
     # -- admin: evaluators ---------------------------------------------------
