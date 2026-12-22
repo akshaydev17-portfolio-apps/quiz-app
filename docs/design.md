@@ -110,6 +110,7 @@ topics(id, slug UNIQUE, name, description, position, created_at)       RAG, Harn
   │             reveal_answers,
   │             max_attempts NULL=unlimited,
   │             status[draft|published|archived], visibility[public|private],
+  │             revision (starts at 1, +1 on every admin write to the set),
   │             created_by, …)
   │     └─< questions(id, set_id, position, prompt(md), explanation(md), points,
   │                       kind[choice|subjective], model_answer(md) NULL)
@@ -165,6 +166,12 @@ its own paper at start, the three actions no longer conflict:
   solver resumes into the quiz they started. An edit replaces the set's settings
   and all its questions in one D1 batch, so it is stored whole or not at all: a
   failure part-way leaves the set, published or not, exactly as it was (ADR 0015).
+- **Two editors of one set** do not overwrite each other. Every set has a
+  `revision` that each admin write raises by one. The admin reads return it, and
+  a write that sends back the revision it read is refused with `409`, having
+  stored nothing, when the set has been written since. The check is made by the
+  write itself, so of two writes that read the same revision only one can land.
+  A write that sends no revision is not checked (ADR 0015, the revision guard).
 - **Archiving** hides a set from solvers and changes nothing for attempts
   already on it; unarchiving is the same one-click status flip back.
 - **Deleting** removes the catalogue — the set, its questions and options —
@@ -237,10 +244,13 @@ attempt's existence isn't revealed.
 | `POST /attempts/{id}/submit` | grade now (idempotent: a second call returns the same result) |
 | `GET  /attempts/{id}/results` | 409 while in progress. Review view after. |
 | `GET  /attempts` | your history |
-| `POST /admin/sets` | import a set from JSON (admin) |
-| `POST /admin/sets/{id}/publish` · `/archive` · `/clone` | lifecycle (admin) |
-| `GET  /admin/sets/{id}` · `PUT /admin/sets/{id}` | the editor (admin): read a set with its answer key · replace its settings and all its questions, whole or not at all (ADR 0015). The topic and subtopic are not editable here. A change of difficulty or style renumbers the set in its new group (ADR 0016); `409` if that number is taken all the same, with nothing saved. |
+| `GET  /admin/sets` | every set in any status (admin): id, topic and subtopic names, derived name, status, visibility, question and attempt counts, `revision` |
+| `POST /admin/sets` | import a set from JSON (admin); answers `{id, name, revision}`, and a new set is at revision 1 |
+| `POST /admin/sets/{id}/publish` · `/archive` · `/clone` | lifecycle (admin). Publish and archive raise the set's revision; a clone is a new set at revision 1 and leaves its source unwritten. |
+| `GET  /admin/sets/{id}` · `PUT /admin/sets/{id}` | the editor (admin): read a set with its answer key, its `revision`, its `attempt_count` and its topic and subtopic by name and by slug (`topic_slug`, `subtopic_slug`) · replace its settings and all its questions, whole or not at all (ADR 0015). The topic and subtopic are not editable here. A change of difficulty or style renumbers the set in its new group (ADR 0016); `409` if that number is taken all the same, with nothing saved. |
+| `DELETE /admin/sets/{id}` | delete the set; its attempts stay, unlinked (admin, ADR 0007) |
 | `POST /admin/sets/{id}/visibility` | body `{"visibility": "public" \| "private"}` (admin). Also settable on import and in the editor's `PUT /admin/sets/{id}`, where leaving it out keeps the current one. |
+| every write to an existing set: `PUT`, `/publish`, `/archive`, `/visibility`, `DELETE` | takes an optional `"revision"` in its JSON body: the one the caller read. If the set is no longer at it the answer is `409` with `{"error": …, "code": "stale_revision"}` and nothing is written. Left out, the write is not checked. Each of these except `DELETE` answers with the set's new `revision` (ADR 0015). |
 | `GET  /admin/sets/{id}/attempts` | who took it, scores (admin) |
 
 The `/public/*` routes are for the signed-out View. They are matched before the
@@ -449,7 +459,7 @@ The quiz must look like part of the same site as `my-github-io/index.html` and
 | `/quiz/play?attempt=` | The quiz itself (below). |
 | `/quiz/results?attempt=` | Score, with an *Unanswered* count of every question left blank (a written one too: it scores 0, never less), then a per-question review (if `reveal_answers`): each option marked *your pick ✓*, *your pick ✗*, *missed*. A subjective question is tagged *AI-marked · 3/4* (or *Awaiting evaluation*, *Flagged for review · 0/4*, *Blank · 0/4*; *Not marked* on an attempt started before marking) and shows the typed answer, the evaluator's feedback, then its model answer; while any answer awaits, the score is labelled provisional. Explanation underneath. Header says **"Time's up — auto-submitted"** when expired. |
 | `/quiz/history` | Your attempts. |
-| `/quiz/admin` | (phase 2) import, publish, attempts table. Each set's visibility shows under its status, with an eye toggle among the actions; the editor has the same choice. |
+| `/quiz/admin` | (phase 2) import, publish, attempts table. Each set's visibility shows under its status, with an eye toggle among the actions; the editor has the same choice. The editor saves with the revision it read; if the set was changed elsewhere in the meantime it says so and saves nothing (ADR 0015). |
 | `/quiz/admin/evaluators` | Admin only: the keys (provider, label, last four characters, status: ready, out of credit, refused or unreadable; **Check now**; Replace; Remove; an optional read-only billing credential for Bedrock or Azure), the ordered "Provider · key · model" entries that mark written answers, each with its spend this month, an optional monthly cap ("$X left of cap") and the provider's own budget figure where it has one; the awaiting and flagged counts; **Re-run awaiting evaluations**. |
 | `/quiz/view?id=` | **View**, for anyone: the results layout with every score removed. A subjective question is tagged *Written*. Correct options marked *correct*, a subjective question's model answer and explanations shown (all only if `reveal_answers`). Stats are questions, minutes and correct options. Signed out, its foot repeats *Sign up · coming soon*. |
 | `/quiz/signin` | A protected page whose only job is to be reached: Access signs the reader in on the way, then it returns them to `/quiz`. |

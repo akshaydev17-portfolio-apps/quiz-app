@@ -255,24 +255,34 @@ def admin_sets(rows: list[tuple[QuizSetInfo, int]]) -> dict:
             {
                 "id": info.id,
                 "topic": info.topic_name,
+                "subtopic": info.subtopic_name,   # None for a whole-topic set
                 "name": info.name,
                 "status": info.status,
                 "visibility": info.visibility,
                 "question_count": info.question_count,
                 "attempt_count": attempt_count,
+                "revision": info.revision,
             }
             for info, attempt_count in rows
         ]
     }
 
 
-def admin_set_detail(info: QuizSetInfo, questions: list[QuestionImport]) -> dict:
-    """Everything the editor needs: set props plus questions with their answer key."""
+def admin_set_detail(info: QuizSetInfo, questions: list[QuestionImport], attempt_count: int) -> dict:
+    """Everything the editor needs: set props plus questions with their answer key.
+
+    ``revision`` is what a write sends back to say which version it read. The slugs are
+    here because an import names its topic and subtopic by slug: with them, what this
+    returns can be written out as a file that imports again."""
     return {
         "id": info.id,
         "name": info.name,
+        "revision": info.revision,
+        "attempt_count": attempt_count,
         "topic": info.topic_name,
+        "topic_slug": info.topic_slug,
         "subtopic": info.subtopic_name,
+        "subtopic_slug": info.subtopic_slug,
         "status": info.status,
         "seq": info.seq,
         "question_count": info.question_count,

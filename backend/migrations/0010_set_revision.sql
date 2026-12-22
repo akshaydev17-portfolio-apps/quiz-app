@@ -1,0 +1,16 @@
+-- Revision: a number on each set that goes up by one on every admin write to it.
+--
+-- An editor (the admin page, or an authoring tool) reads a set, changes it and writes
+-- the whole set back. Without this, two editors who read the same set overwrote each
+-- other silently. The admin reads now return `revision`; a write may send the one it
+-- read, and is refused, with nothing written, when the set has moved on (ADR 0015).
+--
+-- Additive, one statement. Every set that exists already reads as revision 1, and so
+-- does every new one. SQLite adds a column with a constant default by changing the
+-- table's definition only: no row of quiz_sets is rewritten, and no other table is
+-- touched. NOT NULL is what the guard leans on: a stale write sets the column to NULL,
+-- which the database refuses, so the whole write is rolled back.
+--
+-- A Worker that does not know this column keeps working against it: it names its
+-- columns on every insert, so new sets take the default.
+ALTER TABLE quiz_sets ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;

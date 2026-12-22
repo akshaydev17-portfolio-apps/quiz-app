@@ -98,6 +98,9 @@ class AuthAndMeTest(ApiCase):
             ("POST", f"/admin/sets/{sid}/publish", None),
             ("POST", f"/admin/sets/{sid}/archive", None),
             ("POST", f"/admin/sets/{sid}/clone", None),
+            ("GET", f"/admin/sets/{sid}", None),
+            ("PUT", f"/admin/sets/{sid}", sample_import(revision=1)),
+            ("DELETE", f"/admin/sets/{sid}", {"revision": 1}),
         ]
         for method, path, body in calls:
             status, payload = await self.call(method, path, body, ALICE)
@@ -157,17 +160,18 @@ class AdminTest(ApiCase):
         self.assertEqual(
             listed["sets"],
             [{
-                "id": made["id"], "topic": "RAG", "name": made["name"], "status": "draft",
-                "visibility": "public", "question_count": 3, "attempt_count": 0,
+                "id": made["id"], "topic": "RAG", "subtopic": "Embeddings and vector space",
+                "name": made["name"], "status": "draft", "visibility": "public",
+                "question_count": 3, "attempt_count": 0, "revision": 1,
             }],
         )
         self.assertEqual(await self.ok("POST", f"/admin/sets/{made['id']}/publish", ident=ADMIN),
-                         {"id": made["id"], "status": "published"})
+                         {"id": made["id"], "status": "published", "revision": 2})
         clone = await self.ok("POST", f"/admin/sets/{made['id']}/clone", ident=ADMIN)
-        self.assertEqual(clone["status"], "draft")
+        self.assertEqual((clone["status"], clone["revision"]), ("draft", 1))
         self.assertNotEqual(clone["id"], made["id"])
         self.assertEqual(await self.ok("POST", f"/admin/sets/{made['id']}/archive", ident=ADMIN),
-                         {"id": made["id"], "status": "archived"})
+                         {"id": made["id"], "status": "archived", "revision": 3})
 
     async def test_missing_set_404(self):
         for action in ("publish", "archive", "clone"):
@@ -179,8 +183,9 @@ class AdminTest(ApiCase):
 
         edited = await self.ok("PUT", f"/admin/sets/{plain['id']}", sample_import(difficulty="hard"), ADMIN)
 
-        # The same response shape as before: the id and the (re-derived) name.
-        self.assertEqual(edited, {"id": plain["id"], "name": "Embeddings and vector space · Hard · Set 2"})
+        # The id, the (re-derived) name, and the revision the edit raised the set to.
+        self.assertEqual(
+            edited, {"id": plain["id"], "name": "Embeddings and vector space · Hard · Set 2", "revision": 2})
 
     async def test_edit_whose_number_is_still_taken_is_409_and_changes_nothing(self):
         made = await self.ok("POST", "/admin/sets", sample_import(), ADMIN, 201)
@@ -201,6 +206,185 @@ class AdminTest(ApiCase):
         self.assertEqual(list(body), ["error"])
         self.assertIn("nothing was saved", body["error"])
         self.assertEqual(await self.ok("GET", f"/admin/sets/{made['id']}", ident=ADMIN), before)
+
+
+#: The settings an edit sends back, as the admin editor picks them out of what it read.
+EDITABLE = ("title", "description", "difficulty", "style", "scoring_policy", "time_limit_minutes",
+            "max_attempts", "shuffle_questions", "shuffle_options", "reveal_answers", "visibility")
+
+
+class RevisionTest(ApiCase):
+    """The revision on the wire: where the admin routes return it, how a write sends it
+    back, and what a stale one gets (ADR 0015)."""
+
+    async def made(self, **overrides) -> dict:
+        return await self.ok("POST", "/admin/sets", sample_import(**overrides), ADMIN, 201)
+
+    async def detail(self, sid: int) -> dict:
+        return await self.ok("GET", f"/admin/sets/{sid}", ident=ADMIN)
+
+    def edit_of(self, detail: dict, **changes) -> dict:
+        """What an editor that read ``detail`` sends to save it, with ``changes``."""
+        return {**{k: detail[k] for k in EDITABLE}, "questions": detail["questions"],
+                "revision": detail["revision"], **changes}
+
+    async def test_the_detail_adds_the_revision_the_attempt_count_and_the_slugs(self):
+        sid = await self.publish()
+        await self.start(sid)
+        await self.start(sid, BOB)
+
+        detail = await self.detail(sid)
+
+        self.assertEqual(
+            {k: detail[k] for k in ("revision", "attempt_count", "topic", "topic_slug", "subtopic", "subtopic_slug")},
+            {"revision": 2, "attempt_count": 2, "topic": "RAG", "topic_slug": "rag",
+             "subtopic": "Embeddings and vector space", "subtopic_slug": "embeddings"},
+        )
+        # Every field the editor read before is still there, under the same name.
+        self.assertLessEqual(
+            {"id", "name", "topic", "subtopic", "status", "seq", "question_count", "difficulty", "style",
+             "title", "description", "time_limit_minutes", "scoring_policy", "max_attempts",
+             "shuffle_questions", "shuffle_options", "reveal_answers", "visibility", "questions"},
+            set(detail),
+        )
+
+    async def test_a_whole_topic_set_has_no_subtopic_and_no_subtopic_slug(self):
+        made = await self.made(subtopic=None)
+        detail = await self.detail(made["id"])
+        self.assertEqual((detail["subtopic"], detail["subtopic_slug"], detail["topic_slug"]), (None, None, "rag"))
+        [listed] = (await self.ok("GET", "/admin/sets", ident=ADMIN))["sets"]
+        self.assertIsNone(listed["subtopic"])
+
+    async def test_the_list_gives_each_sets_subtopic_and_revision(self):
+        first = await self.made()
+        second = await self.made(subtopic={"slug": "chunking", "name": "Chunking"})
+        await self.ok("POST", f"/admin/sets/{first['id']}/publish", None, ADMIN)
+
+        listed = {s["id"]: s for s in (await self.ok("GET", "/admin/sets", ident=ADMIN))["sets"]}
+
+        self.assertEqual((listed[first["id"]]["subtopic"], listed[first["id"]]["revision"]),
+                         ("Embeddings and vector space", 2))
+        self.assertEqual((listed[second["id"]]["subtopic"], listed[second["id"]]["revision"]), ("Chunking", 1))
+
+    async def test_what_the_detail_returns_can_be_imported_again_as_written(self):
+        made = await self.made(title="Original", difficulty="hard")
+        detail = await self.detail(made["id"])
+
+        # An export: the detail, with the topic and subtopic named as an import names them.
+        exported = {
+            **{k: detail[k] for k in EDITABLE}, "questions": detail["questions"],
+            "topic": {"slug": detail["topic_slug"], "name": detail["topic"]},
+            "subtopic": {"slug": detail["subtopic_slug"], "name": detail["subtopic"]},
+        }
+        again = await self.ok("POST", "/admin/sets", exported, ADMIN, 201)
+
+        copy = await self.detail(again["id"])
+        same = EDITABLE + ("questions", "topic", "topic_slug", "subtopic", "subtopic_slug")
+        self.assertEqual({k: copy[k] for k in same}, {k: detail[k] for k in same})
+        self.assertEqual((await self.db.prepare("SELECT COUNT(*) AS n FROM topics").first())["n"], 1)
+        self.assertEqual((await self.db.prepare("SELECT COUNT(*) AS n FROM subtopics").first())["n"], 1)
+
+    async def test_every_write_answers_with_the_new_revision(self):
+        made = await self.made()
+        sid = made["id"]
+        self.assertEqual(made["revision"], 1)
+        seen = [
+            (await self.ok("PUT", f"/admin/sets/{sid}", sample_import(title="T"), ADMIN))["revision"],
+            (await self.ok("POST", f"/admin/sets/{sid}/publish", None, ADMIN))["revision"],
+            (await self.ok("POST", f"/admin/sets/{sid}/visibility", {"visibility": "private"}, ADMIN))["revision"],
+            (await self.ok("POST", f"/admin/sets/{sid}/archive", {}, ADMIN))["revision"],
+        ]
+        self.assertEqual(seen, [2, 3, 4, 5])
+        self.assertEqual((await self.detail(sid))["revision"], 5)
+
+    async def test_an_edit_from_a_stale_read_is_409_and_changes_nothing(self):
+        made = await self.made()
+        path = f"/admin/sets/{made['id']}"
+        first, second = await self.detail(made["id"]), await self.detail(made["id"])
+
+        await self.ok("PUT", path, self.edit_of(first, title="The first editor's title"), ADMIN)
+        saved = await self.detail(made["id"])
+        status, body = await self.call("PUT", path, self.edit_of(second, questions=second["questions"][:1]), ADMIN)
+
+        self.assertEqual(status, 409, body)
+        self.assertEqual(sorted(body), ["code", "error"])
+        self.assertEqual(body["code"], "stale_revision")
+        self.assertIn("nothing was saved", body["error"])
+        self.assertEqual(await self.detail(made["id"]), saved)
+        self.assertEqual((saved["title"], len(saved["questions"])), ("The first editor's title", 3))
+
+    async def test_an_edit_that_sends_no_revision_still_saves(self):
+        # The admin page and the upload script as they were before the revision existed.
+        made = await self.made()
+        path = f"/admin/sets/{made['id']}"
+        old = {k: v for k, v in self.edit_of(await self.detail(made["id"])).items() if k != "revision"}
+
+        await self.ok("PUT", path, {**old, "title": "One"}, ADMIN)
+        got = await self.ok("PUT", path, {**old, "title": "Two"}, ADMIN)
+
+        self.assertEqual((got["revision"], (await self.detail(made["id"]))["title"]), (3, "Two"))
+
+    async def test_the_other_writes_take_the_revision_in_their_body(self):
+        made = await self.made()
+        sid = made["id"]
+        await self.ok("PUT", f"/admin/sets/{sid}", sample_import(title="Edited since"), ADMIN)  # now at 2
+        before = await self.detail(sid)
+        stale = [
+            ("POST", f"/admin/sets/{sid}/publish", {"revision": 1}),
+            ("POST", f"/admin/sets/{sid}/archive", {"revision": 1}),
+            ("POST", f"/admin/sets/{sid}/visibility", {"visibility": "private", "revision": 1}),
+            ("DELETE", f"/admin/sets/{sid}", {"revision": 1}),
+        ]
+        for method, path, body in stale:
+            status, payload = await self.call(method, path, body, ADMIN)
+            self.assertEqual((status, payload.get("code")), (409, "stale_revision"), path)
+        self.assertEqual(await self.detail(sid), before)
+
+        self.assertEqual(await self.ok("POST", f"/admin/sets/{sid}/publish", {"revision": 2}, ADMIN),
+                         {"id": sid, "status": "published", "revision": 3})
+        await self.ok("DELETE", f"/admin/sets/{sid}", {"revision": 3}, ADMIN, 204)
+        self.assertEqual((await self.call("GET", f"/admin/sets/{sid}", None, ADMIN))[0], 404)
+
+    async def test_a_delete_with_no_body_is_not_checked(self):
+        made = await self.made()
+        await self.ok("PUT", f"/admin/sets/{made['id']}", sample_import(title="Edited since"), ADMIN)
+        await self.ok("DELETE", f"/admin/sets/{made['id']}", None, ADMIN, 204)
+        self.assertEqual((await self.ok("GET", "/admin/sets", ident=ADMIN))["sets"], [])
+
+    async def test_a_revision_that_is_not_a_positive_whole_number_is_422(self):
+        made = await self.made()
+        sid = made["id"]
+        for bad in (0, -3, "1", 1.5, True):
+            for method, path, body in (
+                ("PUT", f"/admin/sets/{sid}", sample_import(revision=bad)),
+                ("POST", f"/admin/sets/{sid}/publish", {"revision": bad}),
+                ("POST", f"/admin/sets/{sid}/visibility", {"visibility": "private", "revision": bad}),
+                ("DELETE", f"/admin/sets/{sid}", {"revision": bad}),
+            ):
+                got = await self.call(method, path, body, ADMIN)
+                self.assertEqual(got, (422, {"error": "revision must be a positive whole number"}), (path, bad))
+        self.assertEqual((await self.detail(sid))["revision"], 1)
+
+    async def test_a_body_that_is_not_an_object_is_422_not_an_unchecked_write(self):
+        # A caller that meant to send a revision and sent broken JSON must not be let
+        # through as if it had sent none.
+        made = await self.made()
+        sid = made["id"]
+        for body in (MALFORMED, [1], "1", 1):
+            for method, path in (("POST", f"/admin/sets/{sid}/publish"), ("POST", f"/admin/sets/{sid}/archive"),
+                                 ("DELETE", f"/admin/sets/{sid}"), ("PUT", f"/admin/sets/{sid}")):
+                status, payload = await self.call(method, path, body, ADMIN)
+                self.assertEqual(status, 422, (method, path, body, payload))
+        detail = await self.detail(sid)
+        self.assertEqual((detail["revision"], detail["status"]), (1, "draft"))
+
+    async def test_taking_a_quiz_does_not_raise_its_revision(self):
+        sid = await self.publish()
+        before = (await self.detail(sid))["revision"]
+        aid = (await self.start(sid))["attempt"]["id"]
+        await self.ok("POST", f"/attempts/{aid}/submit")
+        after = await self.detail(sid)
+        self.assertEqual((after["revision"], after["attempt_count"]), (before, 1))
 
 
 class FlowTest(ApiCase):
