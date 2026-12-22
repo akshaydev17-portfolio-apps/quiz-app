@@ -109,9 +109,9 @@ export type AdminSetDetail = {
   questions: AdminQuestion[];
   /**
    * Each question's version, in the questions' order: a save sends a changed question back
-   * with the one read here. Absent only from a server older than per-question saves.
+   * with the one read here.
    */
-  question_versions?: number[];
+  question_versions: number[];
 };
 /** A question in its import shape, so the editor can send it straight back. */
 export type AdminQuestion =

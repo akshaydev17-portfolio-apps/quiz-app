@@ -5,7 +5,6 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
 import {
   getAdminSet, getMe, isSessionExpired, isStaleRevision, saveAdminSetChanges, signOut, staleQuestionsOf,
-  updateAdminSet,
 } from '../../../lib/api';
 import { MARKING_SHORT, maxMarks, WRITTEN_MARKS } from '../../../lib/score';
 import { clearReauthFlag } from '../../../lib/session';
@@ -54,6 +53,11 @@ type Draft = {
   reveal_answers: boolean;
   visibility: Visibility;
   questions: QDraft[];
+  /**
+   * The set as the page read it: its revision, sent back with a change to the whole set,
+   * and its own fields then, so that a save sends only the ones changed here.
+   */
+  origin: { revision: number; settings: SettingsPayload };
 };
 type Meta = { topic: string; subtopic: string | null; status: string };
 
@@ -143,17 +147,15 @@ function payloadOf(q: QDraft): QuestionPayload {
 
 /**
  * The question at `position` (from 1) as the page first holds it, remembering the version
- * it was read at and what it would send unchanged. Without a version (a server from before
- * per-question saves) it has no origin, and the page saves the whole set as it used to.
+ * it was read at and what it would send unchanged.
  */
-function readQuestion(q: AdminQuestion, position: number, version: number | undefined): QDraft {
+function readQuestion(q: AdminQuestion, position: number, version: number): QDraft {
   const draft = draftOf(q);
-  if (version === undefined) return draft;
   return { ...draft, origin: { position, version, saved: fingerprint(payloadOf(draft)) } };
 }
 
 /** The set's own fields as a save sends them. */
-function settingsOf(draft: Draft): SettingsPayload {
+function settingsOf(draft: Omit<Draft, 'origin'>): SettingsPayload {
   return {
     title: draft.title.trim() || null,
     description: draft.description.trim() || null,
@@ -200,12 +202,6 @@ function Editor() {
   const [name, setName] = useState('');
   const [meta, setMeta] = useState<Meta>({ topic: '', subtopic: null, status: 'draft' });
   const [draft, setDraft] = useState<Draft | null>(null);
-  /* The revision this page read. Sent back with the save, so a set that was written
-     in the meantime is not overwritten by what is on screen here. */
-  const [revision, setRevision] = useState<number | undefined>(undefined);
-  /* The set's own fields as this page read them, to send only the ones changed here; null
-     when the server sent no question versions, and the page saves the whole set instead. */
-  const [savedSettings, setSavedSettings] = useState<SettingsPayload | null>(null);
   /* The questions (by position from 1) the last save was refused for: changed elsewhere. */
   const [staleAt, setStaleAt] = useState<number[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -227,9 +223,7 @@ function Editor() {
         clearReauthFlag();
         setName(d.name);
         setMeta({ topic: d.topic, subtopic: d.subtopic, status: d.status });
-        setRevision(d.revision);
-        const versions = d.question_versions;
-        const read: Draft = {
+        const read = {
           title: d.title ?? '',
           description: d.description ?? '',
           difficulty: d.difficulty ?? '',
@@ -241,10 +235,9 @@ function Editor() {
           shuffle_options: d.shuffle_options,
           reveal_answers: d.reveal_answers,
           visibility: d.visibility,
-          questions: d.questions.map((q, i) => readQuestion(q, i + 1, versions?.[i])),
+          questions: d.questions.map((q, i) => readQuestion(q, i + 1, d.question_versions[i])),
         };
-        setSavedSettings(versions ? settingsOf(read) : null);
-        setDraft(read);
+        setDraft({ ...read, origin: { revision: d.revision, settings: settingsOf(read) } });
       },
       (err) => {
         if (isSessionExpired(err)) setExpired(true);
@@ -317,19 +310,15 @@ function Editor() {
     setError(null);
     setStaleAt([]);
     try {
-      if (savedSettings && revision !== undefined) {
-        /* Only what was changed here: each changed question with the version this page
-           read for it, so someone else's save to another question is not in the way. */
-        const changes = changesOf(
-          revision,
-          savedSettings,
-          settingsOf(draft),
-          draft.questions.map((q) => ({ origin: q.origin, removed: q.removed, payload: payloadOf(q) })),
-        );
-        if (changes) await saveAdminSetChanges(id, changes);
-      } else {
-        await updateAdminSet(id, { ...settingsOf(draft), questions: live.map(payloadOf), revision });
-      }
+      /* Only what was changed here: each changed question with the version this page
+         read for it, so someone else's save to another question is not in the way. */
+      const changes = changesOf(
+        draft.origin.revision,
+        draft.origin.settings,
+        settingsOf(draft),
+        draft.questions.map((q) => ({ origin: q.origin, removed: q.removed, payload: payloadOf(q) })),
+      );
+      if (changes) await saveAdminSetChanges(id, changes);
       router.push('/admin');
     } catch (err) {
       const stale = staleQuestionsOf(err);

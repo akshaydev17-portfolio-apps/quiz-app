@@ -505,20 +505,20 @@ class DeleteTest(SaveCase):
 
 
 class AddTest(SaveCase):
-    async def test_an_add_goes_at_the_end_unless_it_names_a_place(self):
+    async def test_adds_go_at_the_end_in_the_order_listed(self):
         sid = await self.made(questions=ten()[:3])
 
         answer = await self.save(sid, {"revision": 1, "add": [
-            {"question": choice("New, at the end")},
-            {"question": written("New, second", key_points=["One point"]), "position": 2},
+            {"question": choice("New, first")},
+            {"question": written("New, second", key_points=["One point"])},
         ]})
 
         after = await self.detail(sid)
-        self.assertEqual([q["prompt"] for q in after["questions"]], ["Q1", "New, second", "Q2", "Q3", "New, at the end"])
-        self.assertEqual(after["questions"][1], written("New, second", key_points=["One point"]))
-        self.assertEqual(after["questions"][4], choice("New, at the end"))
-        self.assertEqual((after["revision"], after["question_versions"]), (2, [1, 2, 2, 2, 2]))
-        self.assertEqual(answer["questions"], [{"position": n, "version": 2} for n in range(2, 6)])
+        self.assertEqual([q["prompt"] for q in after["questions"]], ["Q1", "Q2", "Q3", "New, first", "New, second"])
+        self.assertEqual(after["questions"][3], choice("New, first"))
+        self.assertEqual(after["questions"][4], written("New, second", key_points=["One point"]))
+        self.assertEqual((after["revision"], after["question_versions"]), (2, [1, 1, 1, 2, 2]))
+        self.assertEqual(answer["questions"], [{"position": 4, "version": 2}, {"position": 5, "version": 2}])
         self.assertEqual([q["position"] for q in (await stored(self.db, sid))["questions"]], list(range(5)))
 
     async def test_an_add_at_the_end_does_not_refuse_a_save_to_a_question_already_there(self):
@@ -530,26 +530,34 @@ class AddTest(SaveCase):
 
         self.assertEqual((await self.prompts(sid))[7:], ["Edited", "Q9", "Q10", "Q11"])
 
-    async def test_an_add_in_the_middle_refuses_saves_to_the_questions_it_moved(self):
-        sid = await self.made()
-        read = await self.detail(sid)
-        await self.save(sid, {"revision": read["revision"], "add": [{"question": choice("New Q4"), "position": 4}]})
+    async def test_an_add_that_names_a_position_is_refused(self):
+        sid = await self.made(questions=ten()[:3])
+        before = await stored(self.db, sid)
 
-        await self.refused(sid, {"questions": [self.edit(read, 4, prompt="Edited")]}, "stale_questions", [4])
-        await self.refused(sid, {"questions": [self.edit(read, 8, prompt="Edited")]}, "stale_questions", [8])
-        await self.save_question(sid, read, 3, "Edited")
+        for position in (2, 4, None):
+            answer = await self.save(
+                sid, {"revision": 1, "add": [{"question": choice("New"), "position": position}]}, status=422)
+            self.assertEqual(answer["error"], "added question 1: unknown field 'position'")
 
-    async def test_an_add_needs_the_sets_revision_and_a_place_the_set_has(self):
+        self.assertEqual(await stored(self.db, sid), before)
+
+    async def test_an_add_needs_the_sets_revision(self):
         sid = await self.made(questions=ten()[:3])
         before = await stored(self.db, sid)
 
         unchecked = await self.save(sid, {"add": [{"question": choice("New")}]}, status=422)
-        past = await self.save(sid, {"revision": 1, "add": [{"question": choice("New"), "position": 5}]}, status=422)
 
         self.assertIn("revision is required", unchecked["error"])
-        self.assertIn("added question 1: position 5 is past the end; the set has 3 by then", past["error"])
         self.assertEqual(await stored(self.db, sid), before)
         await self.refused(sid, {"revision": 7, "add": [{"question": choice("New")}]}, "stale_revision")
+
+    async def test_every_question_can_be_deleted_when_the_same_save_adds_one(self):
+        sid = await self.made(questions=ten()[:2])
+
+        answer = await self.save(sid, {"revision": 1, "delete": [1, 2], "add": [{"question": choice("New")}]})
+
+        self.assertEqual(await self.prompts(sid), ["New"])
+        self.assertEqual(answer["questions"], [{"position": 1, "version": 2}])
 
     async def test_deletes_adds_and_edits_together_replace_what_a_whole_set_edit_did(self):
         # What the editor page sends when questions were removed, added and changed at once.
@@ -764,9 +772,10 @@ class RequestTest(SaveCase):
             ({"revision": 1, "delete": [3], "questions": [{"position": 3, "version": 1, "question": choice("Q")}]},
              "question 3 is both changed and deleted"),
             ({"revision": 1, "add": {}}, "add must be a list"),
-            ({"revision": 1, "add": [{"position": 1}]}, "added question 1 must be an object"),
-            ({"revision": 1, "add": [{"question": choice("Q"), "position": 0}]},
-             "added question 1: position must be a whole number from 1"),
+            ({"revision": 1, "add": ["x"]}, "added question 1 must be an object with question"),
+            ({"revision": 1, "add": [{}]}, "added question 1 must be an object"),
+            ({"questions": [{"position": 3, "version": 1, "question": choice("Q"), "colour": "red"}]},
+             "question 3: unknown field 'colour'"),
             ({"revision": 1, "settings": []}, "settings must be an object"),
         ]
         for body, problem in bad:
@@ -841,7 +850,7 @@ class RepositoryTest(SaveCase):
                 "revision": 1, "settings": {"title": "Reworked", "difficulty": "hard"},
                 "questions": [self.edit(read, 4, prompt="Q4, edited")],
                 "delete": [1, 3],
-                "add": [{"question": choice("New A", ("a", True), ("b", False), ("c", True)), "position": 2},
+                "add": [{"question": choice("New A", ("a", True), ("b", False), ("c", True))},
                         {"question": written("New B")}],
             }), 5)
             settings = replace(_settings_of(await self.repo.get(sid)), **change.settings)
@@ -855,8 +864,8 @@ class RepositoryTest(SaveCase):
         statements = self.conn._seen
         self.conn.disarm()
         self.assertNotEqual(await stored(self.db, sid), before)
-        self.assertEqual(await self.prompts(sid), ["Q2", "New A", "Q4, edited", "Q5", "New B"])
-        self.assertGreater(statements, 20)
+        self.assertEqual(await self.prompts(sid), ["Q2", "Q4, edited", "Q5", "New A", "New B"])
+        self.assertGreater(statements, 15)
 
         for fail_at in range(1, statements + 1):
             sid, change, settings = await a_save()
@@ -918,7 +927,7 @@ class RepositoryTest(SaveCase):
         before = await stored(self.db, other)
         read = await self.detail(sid)
 
-        await self.save(sid, {"revision": 1, "delete": [2], "add": [{"question": choice("New"), "position": 1}],
+        await self.save(sid, {"revision": 1, "delete": [2], "add": [{"question": choice("New")}],
                               "questions": [self.edit(read, 5, prompt="Edited")]})
 
         self.assertEqual(await stored(self.db, other), before)

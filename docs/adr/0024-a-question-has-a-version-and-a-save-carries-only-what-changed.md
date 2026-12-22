@@ -55,7 +55,7 @@ the body is optional and at least one of the four is required:
   "settings": {"title": "New title", "time_limit_minutes": 20},
   "questions": [{"position": 3, "version": 5, "question": { … import shape … }}],
   "delete": [2],
-  "add": [{"question": { … }, "position": 4}]
+  "add": [{"question": { … }}]
 }
 ```
 
@@ -65,8 +65,10 @@ the body is optional and at least one of the four is required:
   `style`, `time_limit_minutes`, `scoring_policy`, `max_attempts`, `shuffle_questions`,
   `shuffle_options`, `reveal_answers`, `visibility`). A field left out is not touched,
   which the whole-set edit cannot do: there a field left out goes back to its default.
-- `delete` lists positions as read. `add` puts each question at `position` in the list
-  as it stands after the deletes and the adds before it, or at the end without one.
+- `delete` lists positions as read. `add` only appends: each question goes at the end, in
+  the order listed. An add that carries a `position` is refused with `422`, as any field
+  this body does not have is. Putting a question in the middle goes through the whole-set
+  `PUT` with the revision, as reordering does.
 - `revision` is **required** with `settings`, `delete` or `add`, and is checked whenever
   it is sent. A save of `questions` alone leaves it out.
 
@@ -93,7 +95,7 @@ revision). Refusals:
 | per-question save (`questions` only) | each named question's version | +1 | the named questions take the new revision; the rest keep theirs |
 | save with `settings` | the set's revision | +1 | none change |
 | save with `delete` | the set's revision | +1 | every question after a deleted one takes the new revision |
-| save with `add` | the set's revision | +1 | the added question, and every question it pushed down, take the new revision |
+| save with `add` | the set's revision | +1 | the added questions take the new revision; the rest keep theirs |
 | whole-set edit (`PUT`) | the set's revision, if sent | +1 | every question takes the new revision |
 | publish, archive, visibility | the set's revision, if sent | +1 | none change |
 
@@ -133,9 +135,8 @@ stamped, in the same batch that moved it.
   question 7, and position 8 holds what was question 9. Saving would have overwritten the
   wrong question. The editor reads again and finds its question at 7.
 - **Editing question 1 while someone deletes question 2:** saved. Question 1 did not move.
-- **Editing any question while someone adds one at the end:** saved. Nothing moved.
-- **Editing question 5 while someone adds one at position 2:** refused, for the same
-  reason as the delete.
+- **Editing any question while someone adds one:** saved. The new one goes at the
+  end, so nothing moved.
 - **Deleting or adding from a read older than any write to the set:** refused by the
   revision, so a delete can never land on a list that has shifted under it.
 
@@ -159,7 +160,7 @@ A save is one `db.batch()`, so ADR 0015's all-or-nothing holds for it unchanged:
    options, one `INSERT` per option. A question not named keeps its row, its id and its
    version;
 4. the deletes, last first, each followed by the shift that closes its gap;
-5. the adds, each preceded by the shift that opens its gap.
+5. the adds, in the order listed, at the end.
 
 The check is made by the write itself. Of two saves that read one question at the same
 version, whichever runs second finds the version already raised and fails at step 2,
@@ -195,8 +196,8 @@ saved…"), marks each on the page, and keeps everything typed; nothing is overw
 `409 stale_revision` it shows the existing "changed somewhere else" message. As before
 (ADR 0015) it does not merge: the page is reloaded and the change made again.
 
-If the read carries no `question_versions` (an API older than this change), the editor
-saves the whole set with `PUT` as it did.
+This is the editor's only way to save. It needs the versions in the read and the `PATCH`
+route, so it cannot save against a Worker that has neither (see *Rollback* below).
 
 ### Which MCP tool will use which request
 
@@ -207,11 +208,11 @@ No tool is built here; they follow in the next change and need no further backen
 | replace a question (including changing its kind) | `PATCH {questions: [{position, version, question}]}` |
 | fix which options are correct, add an option, delete an option | the same: read the question, change its `options`, send it back with its version |
 | change a written question's model answer or key points | the same |
-| `add_question` | `PATCH {revision, add: [{question, position?}]}` |
+| `add_question` | `PATCH {revision, add: [{question}]}` |
 | `delete_question` | `PATCH {revision, delete: [position]}` |
 | rename, time limit and the other settings | `PATCH {revision, settings: {…}}` |
 | status, visibility | the existing `/publish`, `/archive`, `/visibility` routes |
-| reorder questions | the whole-set `PUT` with the revision |
+| reorder questions, or put a new one in the middle | the whole-set `PUT` with the revision |
 
 `version` for position *n* is `question_versions[n - 1]` of the admin read.
 
@@ -233,8 +234,10 @@ One statement: `ALTER TABLE questions ADD COLUMN version INTEGER NOT NULL DEFAUL
   a schema with 0011 added (all but its two tests that assert 0010 is the last change to
   the schema), and the previous Worker was run by hand against migrated local D1, where
   it read, edited, refused a stale edit, published and imported as before (below).
-- **Rollback:** deploy the previous Worker and frontend; the column can stay. To remove
-  it as well, `ALTER TABLE questions DROP COLUMN version` once nothing that reads it is
+- **Rollback:** deploy the previous Worker and the previous frontend together. This
+  editor cannot save against a Worker that has no `PATCH` route, so rolling back the
+  Worker alone leaves the editor unable to save. The column can stay. To remove it as
+  well, `ALTER TABLE questions DROP COLUMN version` once nothing that reads it is
   deployed; the column is in no index, key or constraint. Dropping it loses only the
   versions.
 - **A hole after a rollback, stated plainly.** A previous Worker writes questions at
@@ -256,8 +259,8 @@ One statement: `ALTER TABLE questions ADD COLUMN version INTEGER NOT NULL DEFAUL
 - A per-question save of *k* questions is `1 + k` statements plus one `UPDATE`, one
   `DELETE` and the option inserts per question, instead of the whole set's. One question
   of a 500-question set saved in 0.01 s on local D1.
-- A delete or a middle add stamps every question after it, so it refuses saves from older
-  reads to all of them. That is the price of naming questions by position.
+- A delete stamps every question after it, so it refuses saves from older reads to all of
+  them. That is the price of naming questions by position.
 - A position the set has not got is answered as stale (`409`), not as a bad request: to
   the save, a question that was deleted and one that never existed look the same.
 - The revision goes up on every per-question save, so the admin list's revision and the
@@ -314,6 +317,9 @@ D1 in the Worker; there are no other database implementations to cover.
 - **Routes per question** (`PUT /admin/sets/{id}/questions/{n}`, `DELETE …/{n}`,
   `POST …/questions`). The editor's Save changes several things at once and must stay
   all-or-nothing; one body in one batch does that, and several routes could not.
+- **A `position` on an add.** Nobody asked for a new question in the middle, and it would
+  move the questions after it, so one more kind of save would refuse other editors'
+  question saves. The whole-set `PUT` covers it.
 - **Leave add and delete to the whole-set edit.** It works, but a tool that deletes one
   question would send every other question back as it read them, with the collision this
   change removes.

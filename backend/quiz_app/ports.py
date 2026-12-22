@@ -95,7 +95,7 @@ class QuizAuthoring(ABC):
     @abstractmethod
     async def save(self, set_id: int, change: SetChange, settings: SetImport | None, now_ms: int) -> int:
         """Store only what ``change`` names, in one transaction: the questions it
-        replaces, deletes and adds (its adds each with the place they land), and
+        replaces, deletes and adds (each add with the place at the end it lands), and
         ``settings`` (the set's own fields in full, as for ``update``) when it changes any.
 
         Each replaced question must still be at the version the change read for it:

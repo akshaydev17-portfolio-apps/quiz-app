@@ -180,10 +180,10 @@ its own paper at start, the three actions no longer conflict:
   moved since. It raises the set's revision and stamps it on the questions it
   wrote, so a whole-set edit from an older read is still refused. A change to the
   whole quiz (its settings, adding or deleting a question) sends the set's
-  revision and is checked against it as before. Deleting a question, or adding
-  one before the end, moves the questions after it and restamps them, so a save
-  to one of those from an older read is refused rather than landing on the
-  wrong question (ADR 0024).
+  revision and is checked against it as before. A question is added at
+  the end and moves nothing. Deleting one moves the questions after it and
+  restamps them, so a save to one of those from an older read is refused rather
+  than landing on the wrong question (ADR 0024).
 - **Archiving** hides a set from solvers and changes nothing for attempts
   already on it; unarchiving is the same one-click status flip back.
 - **Deleting** removes the catalogue — the set, its questions and options —
@@ -260,9 +260,9 @@ attempt's existence isn't revealed.
 | `POST /admin/sets` | import a set from JSON (admin); answers `{id, name, revision}`, and a new set is at revision 1 |
 | `POST /admin/sets/{id}/publish` · `/archive` · `/clone` | lifecycle (admin). Publish and archive raise the set's revision; a clone is a new set at revision 1 and leaves its source unwritten. |
 | `GET  /admin/sets/{id}` · `PUT /admin/sets/{id}` | the editor (admin): read a set with its answer key, its `revision`, each question's version (`question_versions`, a list beside `questions` in their order), its `attempt_count` and its topic and subtopic by name and by slug (`topic_slug`, `subtopic_slug`) · replace its settings and all its questions, whole or not at all (ADR 0015); every question then takes the new revision as its version. The topic and subtopic are not editable here. A change of difficulty or style renumbers the set in its new group (ADR 0016); `409` if that number is taken all the same, with nothing saved. |
-| `PATCH /admin/sets/{id}` | save only what changed (admin, ADR 0024), whole or not at all. Body, every part optional and at least one of the last four present: `revision`; `settings` (only the fields named change); `questions: [{position, version, question}]` (replace in place; `position` from 1 as read, `version` as read); `delete: [positions as read]`; `add: [{question, position?}]` (at the end without a position). `revision` is required with `settings`, `delete` or `add`, and checked whenever sent. Answers `{id, name, revision, questions: [{position, version}]}`: the questions written or moved. `409` with `{"code": "stale_questions", "questions": [3, 8]}` when a question named is no longer at the version sent (written since, moved, or gone); `409` `stale_revision` when the revision sent is stale; `422` for a body an import would refuse; nothing is written in any of them. |
+| `PATCH /admin/sets/{id}` | save only what changed (admin, ADR 0024), whole or not at all. Body, every part optional and at least one of the last four present: `revision`; `settings` (only the fields named change); `questions: [{position, version, question}]` (replace in place; `position` from 1 as read, `version` as read); `delete: [positions as read]`; `add: [{question}]` (each at the end, in the order listed; a `position` here is refused). `revision` is required with `settings`, `delete` or `add`, and checked whenever sent. Answers `{id, name, revision, questions: [{position, version}]}`: the questions written or moved. `409` with `{"code": "stale_questions", "questions": [3, 8]}` when a question named is no longer at the version sent (written since, moved, or gone); `409` `stale_revision` when the revision sent is stale; `422` for a body an import would refuse; nothing is written in any of them. |
 | `DELETE /admin/sets/{id}` | delete the set; its attempts stay, unlinked (admin, ADR 0007) |
-| `POST /admin/sets/{id}/visibility` | body `{"visibility": "public" \| "private"}` (admin). Also settable on import and in the editor's `PUT /admin/sets/{id}`, where leaving it out keeps the current one. |
+| `POST /admin/sets/{id}/visibility` | body `{"visibility": "public" \| "private"}` (admin). Also settable on import, and by `PUT` or `PATCH /admin/sets/{id}` (the editor uses `PATCH`), where leaving it out keeps the current one. |
 | every write to an existing set: `PUT`, `PATCH`, `/publish`, `/archive`, `/visibility`, `DELETE` | takes an optional `"revision"` in its JSON body: the one the caller read. If the set is no longer at it the answer is `409` with `{"error": …, "code": "stale_revision"}` and nothing is written. Left out, the write is not checked (`PATCH` requires it for anything but a save of questions alone). Each of these except `DELETE` raises the revision by one and answers with the new one (ADR 0015). |
 | `GET  /admin/sets/{id}/attempts` | who took it, scores (admin) |
 

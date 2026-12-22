@@ -350,7 +350,7 @@ class D1QuizAuthoring(QuizAuthoring):
         #   3. the replacements, in place, so every question they do not name keeps its row,
         #      its id and its version;
         #   4. the deletes, from the last one back, each closing the gap it leaves;
-        #   5. the adds, in order, each opening a gap where it lands.
+        #   5. the adds, in order, at the end.
         # A guard that fails ends the batch with nothing of it stored. Every question
         # written, and every one whose position moved, takes the revision this save made
         # as its version; the rest keep theirs (ADR 0024).
@@ -382,9 +382,8 @@ class D1QuizAuthoring(QuizAuthoring):
         for index in sorted(change.deletes, reverse=True):
             statements.append(db.prepare(
                 "DELETE FROM questions WHERE set_id = ? AND position = ?").bind(set_id, index))
-            statements.extend(self._shift_statements(set_id, "position > ?", index, by=-1))
+            statements.extend(self._close_gap_statements(set_id, index))
         for add in change.adds:
-            statements.extend(self._shift_statements(set_id, "position >= ?", add.index, by=1))
             statements.extend(self._add_statements(set_id, add.index, add.question))
         try:
             results = await db.batch(statements)
@@ -403,10 +402,10 @@ class D1QuizAuthoring(QuizAuthoring):
             raise NotFound("quiz set not found")  # deleted in the meantime; nothing was written
         return written[0]["revision"]
 
-    def _shift_statements(self, set_id: int, where: str, index: int, by: int) -> list:
-        """Move every question of the set that matches ``where`` (bound to ``index``) by
-        ``by`` places, and stamp it: its position is how a save names it, so a caller
-        that read it at its old place must not land on it at its new one.
+    def _close_gap_statements(self, set_id: int, index: int) -> list:
+        """Move every question of the set after ``index`` up one place, and stamp it: its
+        position is how a save names it, so a caller that read it at its old place must
+        not land on it at its new one.
 
         Two statements, through the negative numbers. ``UNIQUE (set_id, position)`` is
         checked row by row, so moving the rows straight onto each other's places could
@@ -414,12 +413,12 @@ class D1QuizAuthoring(QuizAuthoring):
         statement cannot collide, and by the second the places it moves onto are free."""
         return [
             self._db.prepare(
-                f"UPDATE questions SET position = -position - 1 WHERE set_id = ? AND {where}"
+                "UPDATE questions SET position = -position - 1 WHERE set_id = ? AND position > ?"
             ).bind(set_id, index),
             self._db.prepare(
-                f"UPDATE questions SET position = -position - 1 + ?, version = {_STAMP} "
+                f"UPDATE questions SET position = -position - 2, version = {_STAMP} "
                 "WHERE set_id = ? AND position < 0"
-            ).bind(by, set_id),
+            ).bind(set_id),
         ]
 
     async def _stale(self, set_id: int, change: SetChange) -> Exception:

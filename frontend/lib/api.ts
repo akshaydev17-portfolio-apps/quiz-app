@@ -227,12 +227,6 @@ export const adminDelete = (setId: number) => send<void>('DELETE', `/admin/sets/
 /** The set with its questions and answer key, for the in-place editor. */
 export const getAdminSet = (setId: number) => request<AdminSetDetail>(`/admin/sets/${id(setId)}`);
 /**
- * Replace the set's props and questions in place. With the `revision` that was read in
- * the body, the save is refused (see `isStaleRevision`) if the set has been written since.
- */
-export const updateAdminSet = (setId: number, body: unknown) =>
-  send<ImportResult>('PUT', `/admin/sets/${id(setId)}`, body);
-/**
  * Save only what was changed (`setChanges.changesOf`). Refused, with nothing written, when
  * a question it names was changed elsewhere (see `staleQuestionsOf`) or, for a change to
  * the quiz's own fields or its list of questions, when the quiz was (see `isStaleRevision`).

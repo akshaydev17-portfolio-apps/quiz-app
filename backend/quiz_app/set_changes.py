@@ -7,7 +7,7 @@
       "settings": {"title": "New title"},
       "questions": [{"position": 3, "version": 5, "question": {...}}],
       "delete": [2],
-      "add": [{"question": {...}, "position": 4}]
+      "add": [{"question": {...}}]
     }
 
 Every part is optional, and a body that names nothing to change is refused.
@@ -17,8 +17,7 @@ Every part is optional, and a body that names nothing to change is refused.
   that question is no longer at it.
 * ``settings`` changes the set's own fields that it names and leaves the rest alone.
 * ``delete`` removes the questions at those positions; the ones after them move up.
-* ``add`` puts each new question in, in the order listed: at ``position`` in the list as
-  it stands by then (after the deletes and the adds before it), or at the end.
+* ``add`` puts each new question at the end, in the order listed.
 * ``revision`` is the set's revision the caller read. ``settings``, ``delete`` and
   ``add`` change the whole quiz, so they need it; with ``questions`` alone it is left out.
 
@@ -33,7 +32,7 @@ copied whole into the plugin (ADR 0023) and nothing there edits a set in place.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .errors import Invalid
 from .validation import QuestionImport, _is_int, _parse_fields, _parse_question, parse_visibility
@@ -63,11 +62,11 @@ class QuestionEdit:
 
 @dataclass(frozen=True)
 class QuestionAdd:
-    """A new question, to end up at ``index`` (from 0) in the list as it stands when this
-    add is applied; ``None`` is the end."""
+    """A new question for the end of the set. ``index`` (from 0) is where that is once the
+    deletes are done; it takes the set's question count to know, so ``placed`` fills it in."""
 
-    index: int | None
     question: QuestionImport
+    index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -135,8 +134,7 @@ def _parse_settings(raw, errors: list[str]) -> dict:
     if not isinstance(raw, dict):
         errors.append("settings must be an object")
         return {}
-    unknown = [name for name in raw if name not in SETTINGS]
-    errors.extend(f"settings: unknown field {name!r}" for name in unknown)
+    _refuse_unknown(raw, SETTINGS, "settings", errors)
     if "visibility" in raw and raw["visibility"] is None:
         errors.append("visibility must be one of public, private")
     # The fields left out take the validator's defaults here, which are all valid, so
@@ -144,6 +142,10 @@ def _parse_settings(raw, errors: list[str]) -> dict:
     fields = _parse_fields({**{k: v for k, v in raw.items() if k != "visibility"}, "questions": [_ANY_QUESTION]}, errors)
     fields["visibility"] = parse_visibility(raw.get("visibility"), errors)
     return {name: fields[name] for name in SETTINGS if name in raw}
+
+
+def _refuse_unknown(raw: dict, known: tuple[str, ...], label: str, errors: list[str]) -> None:
+    errors.extend(f"{label}: unknown field {name!r}" for name in raw if name not in known)
 
 
 def _position(value, label: str, errors: list[str]) -> int | None:
@@ -176,6 +178,7 @@ def _parse_edits(raw, errors: list[str]) -> tuple[QuestionEdit, ...]:
             continue
         position = _position(item.get("position"), f"questions item {number}: position", errors)
         label = f"question {position}" if position else f"questions item {number}"
+        _refuse_unknown(item, ("position", "version", "question"), label, errors)
         version = item.get("version")
         if not _is_int(version) or version < 1:
             errors.append(f"{label}: version must be a positive whole number")
@@ -217,15 +220,12 @@ def _parse_adds(raw, errors: list[str]) -> tuple[QuestionAdd, ...]:
     for number, item in enumerate(raw, start=1):
         label = f"added question {number}"
         if not isinstance(item, dict):
-            errors.append(f"{label} must be an object with question and an optional position")
+            errors.append(f"{label} must be an object with question")
             continue
-        index = None
-        if item.get("position") is not None:
-            position = _position(item["position"], f"{label}: position", errors)
-            index = position - 1 if position else None
+        _refuse_unknown(item, ("question",), label, errors)
         question = _question(item.get("question"), label, errors)
         if question is not None:
-            adds.append(QuestionAdd(index, question))
+            adds.append(QuestionAdd(question))
     return tuple(adds)
 
 
@@ -234,36 +234,20 @@ def placed(change: SetChange, question_count: int) -> tuple[SetChange, tuple[int
     place it lands, and beside it the positions (from 1, as the set stands afterwards) of
     the questions this save writes or moves, which are the ones whose version it raises.
 
-    Raises ``Invalid`` for a delete or an add that names a place the set does not have, or
-    that would leave the set with no question. Only for a change that carries the set's
-    revision: that check is what makes ``question_count`` the count the change will meet.
+    Raises ``Invalid`` for a delete that names a question the set does not have, or for a
+    change that would leave the set with no question. Only for a change that carries the
+    set's revision: that check is what makes ``question_count`` the count the change will
+    meet.
     """
     errors = [f"there is no question {index + 1} to delete: the set has {question_count}"
               for index in change.deletes if index >= question_count]
-    # The set's questions as the caller read them, by index; an added one is None.
-    layout: list[int | None] = list(range(question_count))
-    touched = {edit.index for edit in change.edits}
-    moved_from: int | None = None  # every question from this place on has moved
-    for index in sorted(change.deletes, reverse=True):
-        if index < question_count:
-            del layout[index]
-            moved_from = index if moved_from is None else min(moved_from, index)
-    adds: list[QuestionAdd] = []
-    for number, add in enumerate(change.adds, start=1):
-        index = len(layout) if add.index is None else add.index
-        if index > len(layout):
-            errors.append(f"added question {number}: position {index + 1} is past the end; "
-                          f"the set has {len(layout)} by then")
-            continue
-        layout.insert(index, None)
-        adds.append(QuestionAdd(index, add.question))
-        moved_from = index if moved_from is None else min(moved_from, index)
-    if not layout:
+    kept = [index for index in range(question_count) if index not in change.deletes]
+    if not kept and not change.adds:
         errors.append("a set needs at least 1 question")
     if errors:
         raise Invalid("; ".join(errors))
-    written = tuple(
-        place + 1 for place, origin in enumerate(layout)
-        if origin is None or origin in touched or (moved_from is not None and place >= moved_from)
-    )
-    return SetChange(change.revision, change.settings, change.edits, change.deletes, tuple(adds)), written
+    adds = tuple(replace(add, index=index) for index, add in enumerate(change.adds, start=len(kept)))
+    edited = {edit.index for edit in change.edits}
+    written = [index + 1 for index, was in enumerate(kept) if was in edited or was != index]
+    written.extend(add.index + 1 for add in adds)
+    return replace(change, adds=adds), tuple(written)

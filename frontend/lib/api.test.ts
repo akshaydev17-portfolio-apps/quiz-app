@@ -13,7 +13,6 @@ import {
   saveAdminSetChanges,
   saveAnswer,
   staleQuestionsOf,
-  updateAdminSet,
 } from './api.ts';
 
 const realFetch = globalThis.fetch;
@@ -131,29 +130,21 @@ test('other failures are not retried', async () => {
 const json = (status: number, body: unknown) => () =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
-test('a save sends the revision it read in the body', async () => {
-  const inits = scriptFetch(json(200, { id: 4, name: 'Set 1', revision: 8 }));
-  const saved = await updateAdminSet(4, { title: 'T', questions: [], revision: 7 });
-  assert.equal(inits[0].method, 'PUT');
-  assert.equal(JSON.parse(String(inits[0].body)).revision, 7);
-  assert.equal(saved.revision, 8);
-});
-
 test('a save refused for a stale revision is told apart from every other failure', async () => {
   scriptFetch(json(409, { error: 'this set has changed since revision 7 of it was read', code: 'stale_revision' }));
-  const stale = await updateAdminSet(4, { revision: 7 }).catch((e) => e);
+  const stale = await saveAdminSetChanges(4, { revision: 7 }).catch((e) => e);
   assert.ok(stale instanceof ApiError);
   assert.equal(stale.code, 'stale_revision');
   assert.ok(isStaleRevision(stale));
 
-  // The other 409 the edit route gives (the set's number is taken, ADR 0016) carries no code.
+  // The other 409 the save route gives (the set's number is taken, ADR 0016) carries no code.
   scriptFetch(json(409, { error: 'another set already has this set\'s number' }));
-  const taken = await updateAdminSet(4, { revision: 7 }).catch((e) => e);
+  const taken = await saveAdminSetChanges(4, { revision: 7 }).catch((e) => e);
   assert.equal(taken.status, 409);
   assert.ok(!isStaleRevision(taken));
 
   scriptFetch(json(422, { error: 'revision must be a positive whole number', code: 'stale_revision' }));
-  assert.ok(!isStaleRevision(await updateAdminSet(4, {}).catch((e) => e)));
+  assert.ok(!isStaleRevision(await saveAdminSetChanges(4, {}).catch((e) => e)));
   assert.ok(!isStaleRevision(new Error('offline')));
 });
 
