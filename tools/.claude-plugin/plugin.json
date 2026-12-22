@@ -1,7 +1,7 @@
 {
   "name": "quiz-tools",
-  "version": "0.6.0",
-  "description": "Tools and skills for the quiz app: an MCP server (quiz) that reads, uploads and edits quiz sets as a signed-in admin, and two skills that author a quiz-set JSON (quiz-create) and upload it (quiz-upload).",
+  "version": "0.7.0",
+  "description": "Tools for the quiz app: an MCP server (quiz) that reads, validates, uploads, publishes, moves and edits quiz sets as the signed-in admin, and serves the house rules for writing one.",
   "author": {
     "name": "Akshay Prabhakant"
   },
@@ -12,7 +12,8 @@
     "quiz",
     "quiz-app",
     "authoring",
-    "upload"
+    "upload",
+    "mcp"
   ],
   "icon": "./assets/logo.svg"
 }

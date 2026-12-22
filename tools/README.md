@@ -7,9 +7,9 @@
 ![version](https://img.shields.io/github/package-json/v/akshaydev17-portfolio-apps/quiz-app?filename=tools%2Fpackage.json&label=version&color=3a4bd8)
 ![license](https://img.shields.io/badge/license-MIT-0f1220)
 
-An [MCP server](#the-mcp-server) that reads, uploads and edits the quiz sets of `/quiz`,
-and two skills that author quiz sets and ship them hands-off — write and self-check the
-set, then upload and publish it without touching a form.
+An [MCP server](#the-mcp-server) for the quiz sets of `/quiz`: it serves the house rules
+for writing a set, checks a quiz file with the app's own validator, uploads it, and
+reads, publishes, moves and edits the sets that are there, as the signed-in admin.
 
 Part of the [`quiz-app`](../README.md) repository — the app these quizzes are
 published to.
@@ -17,37 +17,36 @@ published to.
 [**The MCP server**](#the-mcp-server) |
 [**Install (Claude Code)**](#install-claude-code) |
 [**Install (DSH)**](#install-dsh) |
-[**First run**](#first-run-per-machine) |
 [**Usage**](#usage) |
 [**Troubleshooting**](#troubleshooting) |
 [**What it leaves on disk**](#what-it-leaves-on-disk)
 
 ## What it does
 
-- **`quiz-create`** — writes a quiz-set JSON in the house style (varied difficulty,
-  plausible distractors, hidden multi-correct counts, and about one written question
-  in five, each with a model answer and the key points the app's AI evaluator marks it
-  against, out of 4 and never below 0) and self-validates it against the *same*
-  validator the server runs, so a set that passes locally cannot be rejected on upload.
-- **`quiz-upload`** — posts it to `/quiz/api/admin/sets` and optionally publishes.
-  Handles the Cloudflare Access one-time-PIN login by itself: drives the browser,
-  reads the code out of the mailbox, caches the session cookie for ~24 h.
+- **Writes a quiz set in the house style.** `quiz_authoring_guide` gives the model the
+  rules: varied difficulty, plausible distractors, hidden multi-correct counts, and
+  about one written question in five, each with a model answer and the key points the
+  app's AI evaluator marks it against, out of 4 and never below 0.
+- **Checks it.** `validate_quiz` runs the *same* validator the app runs, so a file that
+  passes cannot be refused on upload.
+- **Uploads it and looks after it.** `upload_quiz` adds the file as a draft; the other
+  tools publish or archive a set, make it public or private, move it to another topic
+  and edit it in place.
 
-Ask in plain language — "make me a quiz on Raft consensus", then "upload it" — or
-run them directly as `/quiz-tools:quiz-create` and `/quiz-tools:quiz-upload`.
+Ask in plain language: "make me a quiz on Raft consensus", then "upload it". There is
+no command to type: the model calls the tools.
 
 ## The MCP server
 
-The plugin also carries a local MCP server, `quiz`, at [`server/`](server): authoring
-moving from the two skills to tools, a step at a time
+The plugin is a local MCP server, `quiz`, at [`server/`](server): every authoring
+operation is a tool
 ([ADR 0012](../docs/adr/0012-authoring-moves-from-two-skills-to-an-mcp-server.md)). It
-reads the app as its signed-in admin, and so far changes it in four ways: it uploads a
+reads the app as its signed-in admin, and changes it in four ways: it uploads a
 quiz file as a new draft, publishes or archives a set, makes a set public or private, and
 moves a set to another topic and subtopic. It also
 [edits a set in place](#editing-a-set-in-place). It cannot delete a set: it sends four
 reads, five writes and one save of what changed in a set, and no other request. It also
-holds the house rules for writing a quiz, which both skills hand over to it when a later
-release retires them.
+holds the house rules for writing a quiz.
 
 These read:
 
@@ -66,7 +65,7 @@ These change the app:
 
 | Tool | What it does |
 | --- | --- |
-| `upload_quiz` | uploads a quiz JSON file as a new set, after checking it with the app's own validator: an invalid file is refused before anything is sent. The new set is always a **draft**, which only admins see. Its visibility is the file's `visibility`, and **public** when the file names none. That is what the upload skill does today. Each call makes a new set. |
+| `upload_quiz` | uploads a quiz JSON file as a new set, after checking it with the app's own validator: an invalid file is refused before anything is sent. The new set is always a **draft**, which only admins see. Its visibility is the file's `visibility`, and **public** when the file names none. Each call makes a new set. |
 | `set_status` | publishes or archives a set. Publishing an archived set brings it back; nothing makes a set a draft again. |
 | `set_visibility` | makes a set public or private, at any status. |
 | `move_quiz` | moves a set to another topic and subtopic, each named by `{slug, name}`; the subtopic may be `null` for a set that spans the whole topic. A slug the app has is that topic or subtopic, and keeps the app's name; a slug it does not have **creates one, and nothing deletes or renames it afterwards**. The set takes the next free number where it lands. Its questions, title, status and visibility do not change. |
@@ -157,14 +156,11 @@ rewriting any quiz or question, to run `validate_quiz` before any upload, to cha
 app only when asked, to call `list_topics` before `move_quiz` and reuse a slug it shows,
 and to say so before a set's answer key becomes public.
 
-It needs `uv` and `cloudflared` on the machine. The skills below are unchanged and still
-write and upload the way they did, until a later release retires both; until then the
-house rules are in two places, the `quiz-create` skill and the server's guide, and a
-change to one has to be made to the other.
+It needs `uv` and `cloudflared` on the machine.
 
-Version 0.6.0 is the first release that carries the server, with the twenty-one tools
-above. A copy installed at an older version gets it by [updating](#install-claude-code),
-and the version is raised with every batch of tools that follows
+Version 0.7.0 carries the twenty-one tools above. A copy installed at an older version
+gets them by [updating](#install-claude-code), and the version is raised with every
+batch of tools that follows
 ([ADR 0026](../docs/adr/0026-the-plugin-is-released-with-every-batch-of-tools.md)). To
 try a checkout without installing it:
 
@@ -201,13 +197,12 @@ claude plugin marketplace add akshaydev17-portfolio-apps/quiz-app
 claude plugin install quiz-tools@quiz-app --scope user
 ```
 
-Brings both skills, [the quiz MCP server](#the-mcp-server) **and** the
-Gmail MCP server the upload flow reads its login code with. Try it without installing:
-`claude --plugin-dir ./quiz-app/tools`.
+Brings [the quiz MCP server](#the-mcp-server) and nothing else. Try it without
+installing: `claude --plugin-dir ./quiz-app/tools`.
 
 **Getting a new version** (the badge above is the current one): refresh the
-marketplace, then update the plugin, and start a new session so the skills and the MCP
-server reload (in a session that is already running, `/reload-plugins` does the same):
+marketplace, then update the plugin, and start a new session so the MCP server
+reloads (in a session that is already running, `/reload-plugins` does the same):
 
 ```sh
 claude plugin marketplace update quiz-app
@@ -220,7 +215,7 @@ have:
 
 ```sh
 claude plugin list                            # quiz-tools@quiz-app and its version
-claude plugin details quiz-tools@quiz-app     # what it loaded: the skills and the MCP servers
+claude plugin details quiz-tools@quiz-app     # what it loaded: the quiz MCP server
 ```
 
 In a session, `/mcp` shows the `quiz` server and how many tools it serves. Its first
@@ -231,123 +226,91 @@ up to five minutes for it; `quiz_authoring_guide` and `validate_quiz` need no si
 
 ## Install (DSH)
 
-```sh
-dsh plugin --profile web add file:"$PWD/tools"
-```
-
-Restart `dsh web` to load the skills. On this harness the Gmail MCP is declared in
-the DSH profile rather than by the plugin, and the quiz MCP server is not
-mounted. The plugin is read from your checkout, so a new version arrives with `git pull` in it and a `dsh web` restart.
-
-## First run
-
-One screen, once per Google account: the skill opens Google's consent page for the
-mailbox it needs to read, you approve it, done. If it says the app is unverified,
-that is expected — **Advanced → Go to … (unsafe)**.
-
-Nothing is configured at install: the plugin asks for no paths. The app's OAuth client
-ships inside the plugin (`gcp-oauth.keys.json`, which `.mcp.json` points the Gmail MCP
-at), so the server starts cleanly from the very first session. Your token lands in
-`~/.gmail-mcp/credentials.json` when you approve. The Gmail MCP reads that token only
-when it starts, so after the first approval restart Claude Code once — the tool appears
-and the upload continues.
-
-There is nothing to configure and no Google Cloud project to create: the OAuth client
-belongs to this plugin, not to whoever installs it. Playwright is provisioned the same
-way, silently, on first use (~100 MB, once).
-
-<details>
-<summary>Publishing the plugin — one-time setup for the publisher, not for users</summary>
-
-A desktop OAuth client is a **public client** — Google's own documentation says such
-apps "cannot keep secrets confidential" — so the plugin ships one and every installer
-just sees a consent screen. It is already filled in at
-`skills/quiz-upload/scripts/gmail_auth.py`. To point the plugin at a different Google
-project, replace those two constants, or set `QUIZ_GOOGLE_CLIENT_ID` /
-`QUIZ_GOOGLE_CLIENT_SECRET`, or drop a `client.json` beside that script (gitignored, if
-you would rather keep a client out of the repo).
-
-Both constants must stay filled. With them blank the plugin has no client, so no
-consent URL can even be built and every fresh install stalls at "ships no client" —
-working only on a machine that already has the files. The offline tests fail loudly if
-they are emptied.
-
-The client itself comes from a one-time trip to the Google Cloud console (new project,
-enable the Gmail API, OAuth client of type **Desktop app**). Gmail's scopes are
-*restricted*, so an unverified app shows the warning screen and is capped at 100
-consenting users; removing both requires Google's app review.
-
-`--copy-from` remains for machines that are already authorised: copying
-`~/.gmail-mcp/credentials.json` across skips even the consent screen.
-
-</details>
-
-## Checking it yourself
-
-The Gmail plumbing is tested offline — no Google, no network, no browser:
+DSH (DeepSeek Harness) installs a plugin with pnpm, inside the profile's folder, so the
+plugin comes straight from this repository. Nothing is published to npm.
 
 ```sh
-python3 skills/quiz-upload/scripts/test_gmail_auth.py
+dsh plugin --profile web add "github:akshaydev17-portfolio-apps/quiz-app#path:/tools"
 ```
 
-19 assertions covering that the plugin ships a usable desktop client, that a virgin
-machine's first run writes the keys file from it (directory created, mode 0600, the
-shape the MCP actually parses), that an existing file is never overwritten, that env
-vars and `client.json` still win over the shipped client, that a busy callback port
-and a failed copy exit 2 with the exact command to run, and that an unauthorised
-mailbox is detected before a login code is spent. The one thing they cannot cover is
-the consent click, which needs a real client and a human.
+Start `dsh web` again to load it. DSH starts the same server with the same command, and
+its tools appear as `mcp__quiz__<tool>`: twenty-one of them. It needs `uv` and
+`cloudflared` on the machine, as in Claude Code.
+
+**Sign in before the first use.** DSH gives a tool call 60 seconds by default, and the
+first sign-in opens a browser and can take longer than that. Do it once ahead of time:
+
+```sh
+cloudflared access login https://akshayprabhakant.com/quiz/signin
+```
+
+**Getting a new version, or removing it**, by the package's name:
+
+```sh
+dsh plugin --profile web update quiz-tools
+dsh plugin --profile web remove quiz-tools
+```
+
+An update that brings a new version replaces the installed copy, and `uv` builds the
+server's Python environment again on the next start.
+
+**From a checkout**, give the folder's full path. DSH links it, so it follows the
+checkout:
+
+```sh
+dsh plugin --profile web add "$PWD/tools"
+```
 
 ## Usage
 
 ```
 you:  make me a quiz on Raft consensus, hard, 20 minutes
-      → quiz-create writes rafts-consensus-quiz.json and validates it
+      → the model calls quiz_authoring_guide, writes raft-consensus-quiz.json
+        and runs validate_quiz on it until it is valid with no warnings
 
-you:  upload it and publish
-      → quiz-upload logs in if needed, imports it, publishes it
+you:  upload it
+      → upload_quiz adds it as a draft, which only admins see
+
+you:  publish it
+      → set_status, after saying what a visitor who is not signed in will see
 ```
 
 ## What the plugin sets up, and what is still yours
 
 | | Provisioned |
 | --- | --- |
-| Both skills | yes |
-| Gmail MCP server definition | yes |
-| Playwright and its Chromium | yes, on first use |
-| The Gmail OAuth grant | guided — a human still clicks Allow |
-| The app's OAuth client (`gcp-oauth.keys.json`) | yes — ships inside the plugin |
-| Quiz MCP server and its Python environment | yes, on first start (Claude Code only) |
-| `python3`, `node`/`npx` | **no** — prerequisites of the skills |
-| `uv`, `cloudflared` | **no** — prerequisites of the quiz MCP server |
+| Quiz MCP server definition (`.mcp.json` for Claude Code, `lib/index.js` for DSH) | yes |
+| The server's Python environment | yes, built by `uv` on first start |
+| `uv`, `cloudflared` | **no** — the two prerequisites |
+| The sign-in | a person at the browser, through `cloudflared` |
 
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `port 3000 is in use` | The Gmail MCP hardcodes 3000 for its OAuth callback. Stop whatever holds it (`lsof -nP -iTCP:3000 -sTCP:LISTEN`) and retry. |
-| Gmail tools error about credentials | Not authorised on this machine. Delete `~/.gmail-mcp/credentials.json` and let the skill re-run the auth. |
-| "Google hasn't verified this app" | Expected for an unpublished client: **Advanced → Go to … (unsafe)**, then Allow. |
-| `playwright not installed` and it will not install | No network, or no `python3` to build the venv. Install by hand: `pip install playwright && playwright install chromium`. |
-| `session expired — re-run the login` | The cached Cloudflare cookie lapsed (24 h). Delete `~/.quiz/session.json` and upload again. |
-| "How do I reset / reinstall from scratch?" | See the quiz-upload SKILL.md, "Resetting from scratch". |
+| `/mcp` shows `quiz` failed on its first start | It was still building its Python environment. Reconnect it once. |
+| `/mcp` shows `quiz` failed every time | `uv` is not installed, or not on the `PATH` Claude Code starts servers with. Install `uv` and start a new session. |
+| A tool says `cloudflared` is missing | The server signs in through it. The message says how to install it. |
+| A tool waits, then says signing in was not completed | The browser login was not finished within five minutes. Run `cloudflared access login https://akshayprabhakant.com/quiz/signin`, then call the tool again. |
+| `upload_quiz`, `add_question` or `replace_question` is refused | `quiz_authoring_guide` has not been called in this session. Call it, then call the tool again. |
+| A change is refused and nothing was changed | The set changed since it was read. Call `get_quiz` (or `get_question`) and send the new revision (or version). |
 
 ## What it leaves on disk
 
 | Path | What | Removed by uninstalling? |
 | --- | --- | --- |
-| `~/.quiz/venv/` | Playwright virtualenv | no — delete to reclaim ~100 MB |
-| `~/.quiz/session.json` | cached Cloudflare Access cookie (~24 h) | no |
-| `~/.quiz/access-browser/` | the browser profile the login step drives | no |
-| `~/.gmail-mcp/` | your Gmail token (the MCP's own default location) | no |
 | `~/.cloudflared/` | the quiz MCP server's sign-in, saved by `cloudflared` | no |
+| `venv/` in the plugin's data folder (`~/.claude/plugins/data/quiz-tools-quiz-app/`) | the server's Python environment, built by `uv` | yes, unless `--keep-data` is given; an update keeps it |
+| `server/.venv/` in the copy DSH installed (`~/.dsh/profiles/<profile>/node_modules/quiz-tools/`) | the server's Python environment on DSH, built by `uv` | yes, with the copy; a linked checkout keeps its own in `tools/server/.venv/` |
+| wherever `export_quiz` was told to write | a quiz file with its answer key, readable by you only | no |
 
-## Why two manifests
+## The manifests
 
-`skills/` is the only copy of the skills. DSH reads `plugin.json` plus a skill
-provider (`lib/index.js`, `cordis.patch.yml`); Claude Code reads
-`.claude-plugin/plugin.json` plus `.mcp.json`, which also starts the quiz MCP server.
-Same skills, two thin shells.
+Claude Code reads two files: `.claude-plugin/plugin.json`, which names the plugin and
+its version, and `.mcp.json`, which starts the quiz MCP server. DSH reads `plugin.json`
+and `package.json`, whose `cordis.patch.yml` inserts `lib/index.js`: that module mounts
+the same server, with the same command, through DSH's MCP client. The manifests and the
+lock file carry one version, and a test holds the four numbers equal.
 
 ## Licence
 

@@ -1,4 +1,4 @@
-# Mounts this package's skill provider into the DSH composition.
+# Mounts this package's MCP server into the DSH composition.
 - insert:
     - id: quiz-tools
       name: './lib/index.js'

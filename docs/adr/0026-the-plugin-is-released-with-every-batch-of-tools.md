@@ -1,6 +1,6 @@
 # 26. The plugin is released with every batch of tools: its version rises in the change that adds them
 
-Status: Accepted
+Status: Accepted (amended 2026-12-22 by [ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md): 0.7.0 is the release that removes the skills)
 Date: 2026-12-22
 
 This is the part [ADR 0022](0022-the-plugin-stays-in-quiz-apps-marketplace-and-serves-claude-code.md)
@@ -56,7 +56,10 @@ released the same way, so that an installed plugin picks the tools up on update.
   Python package, which nothing installs by version, and it stays as it is.
 - **A release does not wait for the skills to retire.** Both skills, the Gmail entry and
   the shipped OAuth client stay and keep working in 0.6.0. The release that removes
-  them (ADR 0012) is a later one of the same kind, and no longer the only one.
+  them (ADR 0012) is a later one of the same kind, and no longer the only one. It is
+  0.7.0, the next one, ahead of the delete tool ([ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md)). Since then "what
+  an installed plugin runs" is the server, its tools, `.mcp.json` and, on DSH, the entry
+  module that mounts the server (`lib/index.js`).
 - **CI checks each release starts.** The step "quiz-tools plugin starts and serves its
   tools" runs the `quiz` command from `tools/.mcp.json` as Claude Code runs an installed
   plugin: from a copy of `tools/` with nothing of the repository around it, with
@@ -84,7 +87,8 @@ released the same way, so that an installed plugin picks the tools up on update.
 - A push to `main` also runs the app's two deploy jobs, so a release of the plugin
   deploys the Workers again from unchanged code.
 - The DSH mount reads the plugin from a checkout and serves the skills only (ADR 0022).
-  It sees the new number after `git pull`, and still has no quiz tools.
+  It sees the new number after `git pull`, and still has no quiz tools. Since 0.7.0 it
+  serves the quiz MCP server and no skill (the amendment to [ADR 0022](0022-the-plugin-stays-in-quiz-apps-marketplace-and-serves-claude-code.md)).
 
 ## Alternatives considered
 

@@ -1,5 +1,12 @@
 # Parked: Google OAuth + plugin first-run
 
+> **Closed 2026-12-22.** The plugin no longer uses Google at all: the upload skill, the
+> Gmail MCP and the shipped OAuth client were removed at quiz-tools 0.7.0
+> ([ADR 0014](adr/0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md)), and the MCP server signs in through `cloudflared`
+> ([ADR 0013](adr/0013-the-mcp-server-signs-in-through-cloudflared.md)). This page is
+> kept as the record of that discussion; the files it names are gone. What is still
+> open is on the owner's side: deleting the OAuth client in the Google Cloud console.
+
 Parked mid-discussion. Only "Decided" is settled; the rest is open.
 
 ## Where things stand

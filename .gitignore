@@ -17,4 +17,6 @@ __pycache__/
 # Quiz content — scratch input artifacts, never version-controlled
 quiz-sets/
 *-quiz.json
+# A Google client someone may have left beside the upload skill's script. The skill is
+# gone (docs/adr/0014); a leftover copy in a checkout must still never be committed.
 tools/skills/quiz-upload/scripts/client.json

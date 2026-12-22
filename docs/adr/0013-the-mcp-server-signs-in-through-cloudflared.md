@@ -71,7 +71,8 @@ Evidence, all against the live site:
 This keeps the principle of ADR 0008 and changes its mechanism for the server. Access
 still mails a code to the person's own address and the person presents it, so a session
 belongs to a human, not to a machine; what changes is who reads the code. ADR 0008 stays
-in force for the upload skill until that skill is retired.
+in force for the upload skill until that skill is retired. It was retired at quiz-tools
+0.7.0 ([ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md)), which supersedes ADR 0008: this is now the only sign-in.
 
 ## Consequences
 
@@ -81,7 +82,8 @@ in force for the upload skill until that skill is retired.
   missing.
 - The Gmail MCP, the shipped Google OAuth client, Playwright and the cached cookie at
   `~/.quiz/session.json` are not needed by the server. They exist only to let an agent
-  read the code, and go when the upload skill does.
+  read the code, and go when the upload skill does. They went at 0.7.0
+  ([ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md)); what they left in a home folder stays until deleted by hand.
 - The backend Worker must stay without static assets: Cloudflare documents that a
   Worker with Static Assets does not receive `ctx.access`.
 - Not verified: the Quiz Room application's session length, which decides how often the

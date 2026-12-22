@@ -1,6 +1,9 @@
 # 8. The plugin ships a public Google OAuth client
 
-Status: Accepted
+Status: Superseded by [ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md) on 2026-12-22. The client, the Gmail MCP and
+the upload skill were removed from the plugin at quiz-tools 0.7.0. The principle below, that a
+login proves the person and not the machine, is kept by
+[ADR 0013](0013-the-mcp-server-signs-in-through-cloudflared.md).
 Date: 2026-10-25
 
 ## Context

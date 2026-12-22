@@ -55,13 +55,16 @@ count — until the solver submits or the clock runs out.
 
 ## The authoring plugin → [`tools/`](tools/README.md)
 
-Quizzes are authored and uploaded by a packaged agent plugin, not by hand-editing
-JSON. It lives in this repo at **[`tools/`](tools/README.md)** and gives two skills:
+Quizzes are written, checked, uploaded and edited through a packaged agent plugin, not
+by hand-editing JSON. It lives in this repo at **[`tools/`](tools/README.md)** and is a
+local MCP server, `quiz`, with twenty-one tools:
 
-| Skill | What it does |
+| Tools | What they do |
 | --- | --- |
-| `quiz-create` | Writes a quiz-set JSON in the house style and validates it against the server's own rules. |
-| `quiz-upload` | Logs in, imports the set, publishes it — hands-off. |
+| `quiz_authoring_guide`, `validate_quiz` | The house rules for writing a quiz set, and the app's own validator run on a quiz file. Neither needs a sign-in. |
+| `whoami`, `list_quizzes`, `get_quiz`, `get_question`, `export_quiz`, `list_topics` | Read the app as its signed-in admin: the sets, one set as an outline, one question in full, a whole set written to a file, the topics. |
+| `upload_quiz`, `set_status`, `set_visibility`, `move_quiz` | Add a quiz file as a new draft, publish or archive a set, make it public or private, move it to another topic and subtopic. |
+| `rename_quiz`, `set_time_limit`, `add_question`, `delete_question`, `replace_question`, `set_correct_options`, `add_options`, `delete_options`, `set_written_answer` | [Edit a set in place](tools/README.md#editing-a-set-in-place). |
 
 ```sh
 # Claude Code
@@ -72,20 +75,16 @@ claude plugin install quiz-tools@quiz-app --scope user
 claude plugin marketplace update quiz-app
 claude plugin update quiz-tools@quiz-app
 
-# DSH
-dsh plugin --profile web add file:"$PWD/tools"
+# DSH (DeepSeek Harness)
+dsh plugin --profile web add "github:akshaydev17-portfolio-apps/quiz-app#path:/tools"
 ```
 
-The plugin also carries a local MCP server: it lists the sets, reads one as an outline or
-a single question, exports one to a file, validates a quiz file, uploads one as a new
-draft, publishes or archives a set, sets its visibility, moves it to another topic and
-subtopic and [edits a set in place](tools/README.md#editing-a-set-in-place), signed in
-through `cloudflared`, and it serves the house rules for writing a quiz as a guide. It
-cannot yet delete a set. Both skills are to be retired in its favour at a later plugin release
-([ADR 0012](docs/adr/0012-authoring-moves-from-two-skills-to-an-mcp-server.md)).
+It signs in through `cloudflared`, with a person at the browser, and needs `uv` and
+`cloudflared` on the machine. It cannot yet delete a set.
 
-**Full instructions — first-run Gmail setup, usage, the MCP server, troubleshooting,
-what it leaves on disk — are in [`tools/README.md`](tools/README.md).**
+**Full instructions — install, every tool, sign-in, troubleshooting, what it leaves on
+disk — are in
+[`tools/README.md`](tools/README.md).**
 
 ## Repo layout
 
@@ -93,7 +92,7 @@ what it leaves on disk — are in [`tools/README.md`](tools/README.md).**
 | --- | --- |
 | [`backend/`](backend) | Python Cloudflare Worker: the API, D1 repositories, migrations, tests. |
 | [`frontend/`](frontend) | Next.js static export: the quiz UI, deployed as static assets under `/quiz`. |
-| [`tools/`](tools/README.md) | **The authoring plugin** — `quiz-create` and `quiz-upload`, packaged for Claude Code and DSH, and the quiz MCP server (Claude Code only). |
+| [`tools/`](tools/README.md) | **The authoring plugin** — the quiz MCP server and its tools, packaged for Claude Code and DSH. |
 | [`docs/design.md`](docs/design.md) | The design: topology, auth, schema, request flows. |
 | [`docs/deploy.md`](docs/deploy.md) | The deploy runbook: Access, D1, secrets, CI, first-deploy checks. |
 | [`design/`](design) | Clickable frontend sketches — open the HTML in a browser — and the tab icon strip. |

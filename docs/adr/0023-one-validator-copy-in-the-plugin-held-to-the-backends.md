@@ -1,7 +1,17 @@
 # 23. One validator: the backend's, with one copy in the plugin held to it by one test
 
-Status: Accepted
+Status: Accepted (amended 2026-12-22 by [ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md))
 Date: 2026-12-22
+
+Amended at quiz-tools 0.7.0: both skills and their scripts are removed, so the server is
+the only thing that uses the copy. What is said below of the scripts changed as follows.
+That the copy needs the standard library alone is now held by a test in
+`tools/server/tests/test_plugin.py` that loads it from its file on a Python with none of
+the server's packages. The house-style warnings are computed by the server alone, and
+the cases that held them to the create skill's script are held to the expected values.
+The file list in `tools/package.json` names the whole `server` folder, which carries the
+copy, and not the copy's own path. The copy, the one parity test and the procedure are
+unchanged.
 
 ## Context
 

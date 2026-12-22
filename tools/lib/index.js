@@ -1,35 +1,32 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-// Deliberately not declared in package.json: only DSH ever loads this module, and
-// the harness's healProfilesModuleFallback puts its own dependency closure on
-// Node's parent-walk from the profile directory. Declaring it here would put a
-// DeepSeek dependency into the manifest that Claude Code and Codex install.
 import {
-  apply as skillFilesystemApply,
-  Config as skillFilesystemConfig,
-  inject as skillFilesystemInject,
-  name as skillFilesystemName,
-} from "@deepseek-ai/dsh-skill-filesystem";
+  apply as mcpApply,
+  Config as mcpConfig,
+  inject as mcpInject,
+  name as mcpName,
+} from "@deepseek-ai/dsh-mcp-client";
 
 export const name = "quiz-tools";
-export const inject = ["skills"];
+export const inject = ["tools"];
 
-const SkillFilesystem = {
-  name: skillFilesystemName,
-  inject: skillFilesystemInject,
-  Config: skillFilesystemConfig,
-  apply: skillFilesystemApply,
+const McpClient = {
+  name: mcpName,
+  inject: mcpInject,
+  Config: mcpConfig,
+  apply: mcpApply,
 };
 
-export function apply(ctx) {
-  // This module lives in <pkg>/lib; the skills live in <pkg>/skills, so one
-  // copy serves every platform that installs this package.
-  const skillsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "skills");
-  ctx.plugin(SkillFilesystem, {
-    // A unique provider name: the base bundle already registers a "filesystem"
-    // provider in the same (global) layer, and duplicate names would throw.
-    providerName: "quiz-tools",
-    includeDefaultRoots: false,
-    customSkillDirs: [skillsDir],
+export async function apply(ctx) {
+  // This module lives in <pkg>/lib and the server in <pkg>/server, so DSH starts the
+  // same server, with the same command, that .mcp.json starts for Claude Code.
+  const serverDir = join(dirname(fileURLToPath(import.meta.url)), "..", "server");
+
+  // Awaited, so DSH starts no turn before the server's tools are listed: a one-shot run has only one.
+  await ctx.plugin(McpClient, {
+    transport: "stdio",
+    serverName: "quiz",
+    command: "uv",
+    args: ["run", "--quiet", "--frozen", "--no-dev", "--project", serverDir, "quiz-tools-mcp"],
   });
 }

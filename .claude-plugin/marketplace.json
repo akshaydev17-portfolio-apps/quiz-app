@@ -1,6 +1,6 @@
 {
   "name": "quiz-app",
-  "description": "Plugins for the quiz app: author a quiz set, then upload it.",
+  "description": "Plugins for the quiz app: write, check, upload and edit quiz sets through its MCP server.",
   "owner": {
     "name": "Akshay Prabhakant"
   },
@@ -8,7 +8,7 @@
     {
       "name": "quiz-tools",
       "source": "./tools",
-      "description": "Read, upload and edit quiz sets through the quiz MCP server, or author a quiz-set JSON (quiz-create) and upload it to /quiz (quiz-upload)."
+      "description": "Read, validate, upload, publish, move and edit quiz sets through the quiz MCP server, which also serves the house rules for writing one."
     }
   ]
 }

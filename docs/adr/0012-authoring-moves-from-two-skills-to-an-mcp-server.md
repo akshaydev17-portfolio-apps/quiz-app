@@ -1,6 +1,6 @@
 # 12. Admin authoring moves from two skills to an MCP server in the plugin; both skills retire and the server serves the writing craft
 
-Status: Accepted, amended 2026-12-22 with [the first writes](#amendment-the-first-writes-the-guide-gate-and-the-write-allowlist); the tools that edit a set in place, and what they add to the allowlist and the guide gate, and which revision a change may send, are [ADR 0025](0025-the-edit-tools-send-one-save-route-in-four-shapes.md); the plugin's release with each batch of tools (not held until the last step, as below) is [ADR 0026](0026-the-plugin-is-released-with-every-batch-of-tools.md)
+Status: Accepted, amended 2026-12-22 with [the first writes](#amendment-the-first-writes-the-guide-gate-and-the-write-allowlist); the tools that edit a set in place, and what they add to the allowlist and the guide gate, and which revision a change may send, are [ADR 0025](0025-the-edit-tools-send-one-save-route-in-four-shapes.md); the plugin's release with each batch of tools (not held until the last step, as below) is [ADR 0026](0026-the-plugin-is-released-with-every-batch-of-tools.md); both skills, the Gmail entry and the OAuth client were removed at 0.7.0, ahead of the delete step and not after it as below ([ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md))
 Date: 2026-12-22
 
 ## Context
@@ -80,11 +80,13 @@ read returns the whole set, and the edit route replaces it.
   does not change, until the plugin release step.
   [ADR 0026](0026-the-plugin-is-released-with-every-batch-of-tools.md) has since
   changed the last part: the version rises with every batch of tools, starting at
-  0.6.0, and the release that retires the skills is a later one of those.
+  0.6.0, and the release that retires the skills is a later one of those. That release
+  is 0.7.0 ([ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md)): it removed all of them, before the delete step.
 
 ### No skill remains: the server serves the craft
 
-Both skills are retired at the plugin release step. `quiz-upload` has nothing a tool
+Both skills are retired at the plugin release step, which came at 0.7.0
+([ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md)). `quiz-upload` has nothing a tool
 cannot do. `quiz-create`'s validator is the `validate_quiz` tool, and its craft is served
 by the server in two parts:
 
@@ -138,7 +140,8 @@ below records how the refusal works.
   That was true of the skill as well; the server cannot supply one.
 - Until the plugin release step the guidance exists twice, in the server's guide and in
   the `quiz-create` skill, and a change to one has to be made to the other. Nothing
-  tests that they agree; the release step ends it by deleting the skill.
+  tests that they agree; the release step ends it by deleting the skill. It did, at
+  0.7.0 ([ADR 0014](0014-the-old-skills-the-gmail-server-and-the-oauth-client-are-removed-at-0-7-0.md)): the guide is the only copy.
 - The read-only step does not change the plugin's version, so a copy already installed
   at that version keeps running without the server, while a fresh install gets it
   (ADR 0022). Either way the skills work as before.

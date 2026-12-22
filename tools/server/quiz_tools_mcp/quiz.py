@@ -150,8 +150,8 @@ def problems(payload: object) -> list[str]:
 
 
 def report(payload: object) -> dict:
-    """The validator's verdict on an import file, as validate.py gives it: its counts, the
-    two house-style warnings, and the spread of correct counts; or the validator's errors."""
+    """The validator's verdict on an import file: its counts, the two house-style
+    warnings, and the spread of correct counts; or the validator's errors."""
     try:
         parsed = QuizValidator.parse(payload)
     except Invalid as invalid:

@@ -1,7 +1,7 @@
 {
   "name": "quiz-tools",
-  "version": "0.6.0",
-  "description": "DSH skills for the quiz app: author a quiz-set JSON (quiz-create) and upload it to /quiz (quiz-upload).",
+  "version": "0.7.0",
+  "description": "Tools for the quiz app: an MCP server (quiz) that reads, validates, uploads, publishes, moves and edits quiz sets as the signed-in admin, and serves the house rules for writing one.",
   "type": "module",
   "license": "MIT",
   "main": "lib/index.js",
@@ -11,12 +11,11 @@
   },
   "files": [
     "lib",
-    "skills",
+    "server",
     "assets",
-    "server/quiz_tools_mcp/quiz_validation.py",
-    "gcp-oauth.keys.json",
     "plugin.json",
     ".claude-plugin/plugin.json",
+    ".mcp.json",
     "cordis.patch.yml",
     "README.md"
   ],
@@ -37,6 +36,10 @@
     "quiz",
     "quiz-app",
     "authoring",
-    "upload"
-  ]
+    "upload",
+    "mcp"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh-mcp-client": ">=0.1.5-rc.2"
+  }
 }
