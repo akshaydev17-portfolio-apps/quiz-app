@@ -337,6 +337,14 @@ def test_a_write_that_fails_part_way_leaves_no_file_so_the_same_path_works_again
     assert json.loads(place.read_text()) == {"questions": []}
 
 
+def test_export_quiz_writes_no_file_for_a_set_with_half_a_character_pair_in_a_text(app):
+    set_id = app.edge.seed()
+    app.edge.extra = {"title": "half \ud83d"}
+    with pytest.raises(ToolError, match="could not write .*half of an escaped character pair"):
+        app.call("export_quiz", set_id=set_id, path=app.path("half.json"))
+    assert not Path(app.path("half.json")).exists()
+
+
 def test_export_quiz_writes_nothing_for_a_set_that_is_not_there(app):
     with pytest.raises(ToolError, match="quiz set not found"):
         app.call("export_quiz", set_id=41, path=app.path("export.json"))

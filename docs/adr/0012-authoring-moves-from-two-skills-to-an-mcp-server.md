@@ -226,9 +226,10 @@ evaluator routes are still never reachable, by any method.
 
 **`upload_quiz` takes a file's path and always makes a draft.** The file is parsed by the
 plugin's copy of the app's validator (ADR 0023) first; a file it refuses is reported with
-every error and nothing is sent, not even a sign-in. What is sent is built from what the
-validator read, field by field, so nothing else a file holds leaves the computer; a test
-holds that the app stores the same set as it would from the file itself. The new set's
+every error and nothing is sent, not even a sign-in. What is sent is what the file holds,
+unchanged, as the upload skill's script sends it. An installed plugin can be behind the
+app, so the app's own validation has to see every field: one the plugin's copy does not
+know reaches the app, which decides on it, and is not dropped without a word. The new set's
 status and visibility are what the upload skill's script gives it today: a draft, with
 the file's visibility, `public` when the file names none. The tool's description says
 so, and says what a public set shows once it is published.

@@ -6,9 +6,9 @@ model the settings and an **outline** (``outline``), one question at a time
 (``question_at``), or the whole set as a file (``import_shape``, ``write_new``), never
 the whole set as a tool result.
 
-A file that is uploaded goes the same way in reverse: the validator parses it, and what
-is sent to the app is built from what the validator read (``sendable``), so nothing else
-a file holds leaves this computer.
+A file that is uploaded is sent as it is, once the validator has accepted it
+(``for_upload``), so the app's own validation sees every field the file holds, also one
+this copy of the validator does not know.
 
 ``SETTINGS`` and ``OPTIONAL`` name every field of a set a tool passes on. Anything else
 the app sends is left out, so a field added to the app later cannot carry question text
@@ -21,12 +21,14 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 from collections import Counter
 from pathlib import Path
 
 from .quiz_validation import Invalid, QuizValidator, SetImport
 
 EXCERPT_CHARS = 80
+JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
 MAX_FILE_BYTES = 5 * 1024 * 1024  # a set of 65 questions is about 60 KB
 SETTINGS = ("id", "name", "topic", "subtopic", "status", "seq", "question_count", "difficulty", "style", "title",
             "description", "time_limit_minutes", "scoring_policy", "max_attempts", "shuffle_questions",
@@ -155,39 +157,18 @@ def verdict(parsed: SetImport) -> dict:
     }
 
 
-def _sendable_question(question) -> dict:
-    """One parsed question in import shape, as the app's own admin read writes one."""
-    if question.kind == "subjective":
-        return {"type": question.kind, "prompt": question.prompt, "explanation": question.explanation,
-                "model_answer": question.model_answer,
-                **({"key_points": list(question.key_points)} if question.key_points else {})}
-    return {"type": question.kind, "prompt": question.prompt, "explanation": question.explanation,
-            "points": question.points,
-            "options": [{"body": body, "correct": correct} for body, correct in question.options]}
-
-
-def sendable(parsed: SetImport) -> dict:
-    """``parsed`` as an import payload: every field the validator read from a file, and
-    nothing else the file held. The validator reads it back as the same set."""
-    return {
-        "topic": {"slug": parsed.topic[0], "name": parsed.topic[1]},
-        "subtopic": None if parsed.subtopic is None else {"slug": parsed.subtopic[0], "name": parsed.subtopic[1]},
-        **{name: getattr(parsed, name) for name in IMPORT_FIELDS},
-        "questions": [_sendable_question(question) for question in parsed.questions],
-    }
-
-
 def for_upload(path: object) -> tuple[dict, dict]:
-    """The import payload to send for the quiz file at ``path``, and the validator's
+    """What the quiz file at ``path`` holds, to be sent as it is, and the validator's
     verdict on it (counts and house-style warnings). Raises ``Problem``, naming every
     error, for a file the app's validator would refuse: such a file is never sent."""
     place = local_path(path)
+    payload = read_json(path)
     try:
-        parsed = QuizValidator.parse(read_json(path))
+        parsed = QuizValidator.parse(payload)
     except Invalid as invalid:
         raise Problem(f"'{place}' is not a valid quiz file, so nothing was uploaded: {invalid.message}. "
                       "Fix the file and run validate_quiz on it until it is valid.") from None
-    return sendable(parsed), verdict(parsed)
+    return payload, verdict(parsed)
 
 
 def after_a_write(detail: dict, **changed) -> dict:
@@ -222,8 +203,18 @@ def local_path(path: object) -> Path:
     return place
 
 
+def encodable(text: str) -> bool:
+    """Whether ``text`` can be written as UTF-8: half of a surrogate pair, which JSON can escape, cannot."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def read_json(path: object) -> object:
-    """The JSON in the file at ``path``. Nothing of the file is quoted in an error."""
+    """The JSON in the file at ``path``, every text of which can be sent to the app. Nothing
+    of the file is quoted in an error."""
     place = local_path(path)
     try:
         if not place.is_file():
@@ -236,10 +227,18 @@ def read_json(path: object) -> object:
     except UnicodeDecodeError:
         raise Problem(f"'{place}' is not a text file: a quiz file is JSON in UTF-8") from None
     try:
-        return json.loads(text)
+        payload = json.loads(text)
     except ValueError as failure:
         where = f" (line {failure.lineno}, column {failure.colno})" if isinstance(failure, json.JSONDecodeError) else ""
         raise Problem(f"'{place}' is not valid JSON{where}") from None
+    for string in JSON_STRING.finditer(text):
+        if not encodable(json.loads(string.group())):
+            line = text.count("\n", 0, string.start()) + 1
+            column = string.start() - text.rfind("\n", 0, string.start())
+            raise Problem(f"'{place}' has a text with half of an escaped character pair in it (line {line}, column "
+                          f"{column}), such as \\ud83d without its second half, so it cannot be sent to the app: "
+                          "write the whole character, or remove the escape")
+    return payload
 
 
 def new_place(path: object) -> Path:
@@ -260,7 +259,11 @@ def write_new(path: object, payload: dict) -> tuple[Path, int]:
     holds an answer key). Never overwrites: a file already there is refused, also one that
     appeared since ``new_place`` looked."""
     place = new_place(path)
-    data = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    if not encodable(text):
+        raise Problem(f"could not write '{place}': the set has a text with half of an escaped character pair in it, "
+                      "which a file cannot hold; correct that text in the app first")
+    data = text.encode("utf-8")
     try:
         handle = os.open(place, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:

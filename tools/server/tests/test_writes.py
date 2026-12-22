@@ -9,7 +9,6 @@ Every set here is synthetic.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 from pathlib import Path
 
@@ -18,12 +17,9 @@ from fastmcp.exceptions import ToolError
 
 from support import APP_URL, SOLVER, App, sample_import, synthetic, written  # puts the backend on sys.path
 
-from quiz_app import validation as backend_validation  # noqa: E402
-
-from quiz_tools_mcp import client, quiz  # noqa: E402
+from quiz_tools_mcp import client, guide  # noqa: E402
 from quiz_tools_mcp.client import UNSURE, Api, NoAnswer, Response  # noqa: E402
 from quiz_tools_mcp.guide import GUIDE_FIRST, GuideGate, GuideNotRead  # noqa: E402
-from quiz_tools_mcp.quiz_validation import QuizValidator  # noqa: E402
 from quiz_tools_mcp.server import build_server  # noqa: E402
 from test_tools import FULL_TEXT, listed  # noqa: E402
 from test_validator_parity import CASES  # noqa: E402
@@ -113,16 +109,22 @@ def test_the_gate_holds_the_tools_that_put_quiz_content_into_the_app_and_no_othe
         gate.require(tool)
 
 
-def test_a_tool_registered_under_a_gated_name_is_refused_by_the_same_gate(app):
+def test_a_tool_registered_under_a_gated_name_is_refused_until_the_guide_has_been_called(app, monkeypatch):
     """What a later step relies on: naming a tool in ``GUIDE_FIRST`` is all it takes."""
-    refusals = []
-    for tool in ("set_status", "set_visibility"):  # change a set's settings, put no content in: not gated
-        try:
-            app.call(tool, set_id=1, **{"status": "published"} if tool == "set_status" else {"visibility": "public"}, revision=1)
-        except ToolError as failure:
-            refusals.append(str(failure))
-    assert all("quiz set not found" in said and "quiz_authoring_guide" not in said for said in refusals) and len(refusals) == 2
-    assert app.call("validate_quiz", path=app.file("quiz.json", synthetic()))["valid"] is True  # nor is any read
+    set_id = app.edge.seed()
+    monkeypatch.setattr(guide, "GUIDE_FIRST", GUIDE_FIRST | {"set_status"})
+    with pytest.raises(ToolError, match="set_status puts quiz content into the app, and quiz_authoring_guide has not been called"):
+        app.call("set_status", set_id=set_id, status="published", revision=1)
+    assert app.edge.requests == []
+    app.call("quiz_authoring_guide")
+    assert app.call("set_status", set_id=set_id, status="published", revision=1)["status"] == "published"
+
+
+def test_the_tools_that_put_no_content_in_work_before_the_guide_has_been_called(app):
+    set_id = app.edge.seed()
+    assert app.call("set_status", set_id=set_id, status="published", revision=1)["revision"] == 2
+    assert app.call("set_visibility", set_id=set_id, visibility="public", revision=2)["revision"] == 3
+    assert app.call("validate_quiz", path=app.file("quiz.json", synthetic()))["valid"] is True
 
 
 # ── upload_quiz ────────────────────────────────────────────────────────────
@@ -145,7 +147,6 @@ def test_upload_quiz_adds_the_file_as_a_new_draft_and_says_what_the_app_made_of_
 
 
 def test_an_upload_is_the_set_the_app_would_have_made_of_the_file_itself(ready):
-    """What the tool sends is built from what the validator read; the app stores the same set either way."""
     by_tool = ready.call("upload_quiz", path=ready.file("quiz.json", synthetic()))["id"]
     by_hand = ready.edge.as_user("POST", "/admin/sets", synthetic(), status=201)["id"]
     first, second = held(ready, by_tool), held(ready, by_hand)
@@ -174,32 +175,44 @@ def test_upload_quiz_says_what_it_does_to_status_visibility_and_the_answer_key(a
         assert claim in said, claim
 
 
-def test_only_what_the_validator_read_from_the_file_is_sent(ready):
-    payload = synthetic()
-    payload["author_notes"] = "PRIVATE-NOTE-IN-THE-FILE"
-    payload["topic"]["internal"] = "PRIVATE-NOTE-IN-THE-FILE"
-    payload["questions"][0]["source_page"] = "PRIVATE-NOTE-IN-THE-FILE"
-    payload["questions"][0]["options"][0]["why"] = "PRIVATE-NOTE-IN-THE-FILE"
-    made = ready.call("upload_quiz", path=ready.file("quiz.json", payload))
-    (_, _, sent), = ready.edge.bodies
-    assert "PRIVATE-NOTE-IN-THE-FILE" not in json.dumps(sent)
-    assert set(sent) == {"topic", "subtopic", "questions", *quiz.IMPORT_FIELDS}
-    assert set(sent["questions"][0]) == {"type", "prompt", "explanation", "points", "options"}
-    assert set(sent["questions"][4]) == {"type", "prompt", "explanation", "model_answer", "key_points"}
-    assert held(ready, made["id"])["questions"] == held(ready, ready.edge.seed())["questions"]
+def test_a_field_the_plugin_does_not_know_reaches_the_app(ready):
+    """The plugin can be behind the app (docs/adr/0023): a field only the app knows must not be dropped on the way."""
+    payload = synthetic(new_set_field="a")
+    payload["topic"]["new_topic_field"] = "b"
+    payload["questions"][0]["new_question_field"] = ["c"]
+    payload["questions"][0]["options"][0]["new_option_field"] = {"d": None}
+    ready.call("upload_quiz", path=ready.file("quiz.json", payload))
+    assert ready.edge.bodies == [("POST", "/admin/sets", payload)]
 
 
 @pytest.mark.parametrize("name", sorted(name for name, (_, expected) in CASES.items() if expected == "ok") + ["synthetic", "bare"])
-def test_what_is_sent_reads_back_as_the_same_set_by_the_plugins_validator_and_the_backends(name):
+def test_what_is_sent_is_the_files_own_payload(name, ready):
     payload = {"synthetic": synthetic(), "bare": {"topic": {"slug": "t", "name": " T "}, "questions": [
         {"prompt": " p ", "options": [{"body": " a ", "correct": True}, {"body": "b", "correct": False}]},
         {"type": "subjective", "prompt": "q", "model_answer": " m "}]}}.get(name) or CASES[name][0]
-    parsed = QuizValidator.parse(payload)
-    sent = quiz.sendable(parsed)
-    assert QuizValidator.parse(sent) == parsed
-    assert dataclasses.asdict(backend_validation.QuizValidator.parse(sent)) == \
-        dataclasses.asdict(backend_validation.QuizValidator.parse(payload))
-    assert json.loads(json.dumps(sent)) == sent  # plain JSON: lists and objects, no tuples lost on the way
+    ready.call("upload_quiz", path=ready.file("quiz.json", payload))
+    assert ready.edge.bodies == [("POST", "/admin/sets", payload)]
+
+
+def test_a_text_with_half_a_character_pair_is_refused_before_any_request_and_says_where(ready):
+    whole = synthetic(title="A whole pair \U0001f600, and a backslash \\ud83d")
+    assert ready.call("validate_quiz", path=ready.file("whole.json", whole))["valid"] is True
+    broken = synthetic()
+    broken["questions"][1]["prompt"] = "PRIVATE-TEXT \ud83d"
+    text = json.dumps(broken, indent=2)
+    line = next(n for n, row in enumerate(text.splitlines(), start=1) if "PRIVATE-TEXT" in row)
+    column = text.splitlines()[line - 1].index('"PRIVATE-TEXT') + 1
+    path = ready.file("broken.json", text)
+    for tool in ("validate_quiz", "upload_quiz"):
+        with pytest.raises(ToolError) as refused:
+            ready.call(tool, path=path)
+        said = str(refused.value)
+        assert f"line {line}, column {column}" in said and "cannot be sent to the app" in said and "PRIVATE" not in said
+    with pytest.raises(ToolError, match="cannot be sent to the app"):
+        ready.call("upload_quiz", path=ready.file("key.json", synthetic(**{"\ud83d": "a field's name"})))
+    assert ready.edge.requests == [] and ready.cloudflared.calls == []
+    ready.call("upload_quiz", path=ready.path("whole.json"))
+    assert ready.edge.bodies == [("POST", "/admin/sets", whole)]
 
 
 def test_an_invalid_file_is_refused_with_every_error_before_any_request(ready):
