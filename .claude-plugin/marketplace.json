@@ -8,7 +8,7 @@
     {
       "name": "quiz-tools",
       "source": "./tools",
-      "description": "Author a quiz-set JSON (quiz-create) and upload it to /quiz (quiz-upload)."
+      "description": "Read, upload and edit quiz sets through the quiz MCP server, or author a quiz-set JSON (quiz-create) and upload it to /quiz (quiz-upload)."
     }
   ]
 }

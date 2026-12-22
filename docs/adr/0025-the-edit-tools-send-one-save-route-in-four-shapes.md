@@ -199,10 +199,9 @@ No tool returns a question's text. Each returns the set's name, status, visibili
 - The server's instructions grew by one paragraph and are 4,081 characters, under the
   4,096 a harness shows.
 - **This change is released as `quiz-tools` 0.6.0.** The owner decided the plugin is
-  released with every batch of tools, as graph-notes is, so the version is raised in the
-  three manifests kept in step: `tools/package.json`, `tools/plugin.json` and
-  `tools/.claude-plugin/plugin.json`. An installed copy gets the tools by updating the
-  plugin.
+  released with every batch of tools, as graph-notes is
+  ([ADR 0026](0026-the-plugin-is-released-with-every-batch-of-tools.md)). An installed
+  copy gets the tools by updating the plugin.
 
 ## Alternatives rejected
 
