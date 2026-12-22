@@ -1,0 +1,20 @@
+-- Version: a number on each question that says which write to its set last wrote it.
+--
+-- A set already has a `revision` that every admin write raises by one (0010). It is one
+-- number for the whole set, so two editors who changed different questions of one quiz
+-- still refused each other. With this column a save can carry only the questions it
+-- changed, each with the version its editor read: it is refused, with nothing written,
+-- only when one of those questions has been written or moved since (ADR 0024).
+--
+-- A write stamps the set's new revision on each question it writes or moves, so a
+-- question's version never repeats and never passes its set's revision.
+--
+-- Additive, one statement. Every question that exists already reads as version 1, and so
+-- does every question of a new set, whose revision is 1. SQLite adds a column with a
+-- constant default by changing the table's definition only: no row of questions is
+-- rewritten, and no other table is touched. NOT NULL is there for the same reason as on
+-- quiz_sets.revision: a version is never unknown.
+--
+-- A Worker that does not know this column keeps working against it: it names its
+-- columns on every insert, so the questions it writes take the default.
+ALTER TABLE questions ADD COLUMN version INTEGER NOT NULL DEFAULT 1;

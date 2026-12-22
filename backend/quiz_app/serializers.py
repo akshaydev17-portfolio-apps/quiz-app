@@ -268,12 +268,18 @@ def admin_sets(rows: list[tuple[QuizSetInfo, int]]) -> dict:
     }
 
 
-def admin_set_detail(info: QuizSetInfo, questions: list[QuestionImport], attempt_count: int) -> dict:
+def admin_set_detail(
+    info: QuizSetInfo, questions: list[QuestionImport], versions: list[int], attempt_count: int
+) -> dict:
     """Everything the editor needs: set props plus questions with their answer key.
 
     ``revision`` is what a write sends back to say which version it read. The slugs are
     here because an import names its topic and subtopic by slug: with them, what this
-    returns can be written out as a file that imports again."""
+    returns can be written out as a file that imports again.
+
+    ``question_versions`` holds each question's version, in the questions' order: what a
+    save sends back with a question to say which version of it was read (ADR 0024). They
+    are beside the questions, not inside them, so a question stays in its import shape."""
     return {
         "id": info.id,
         "name": info.name,
@@ -298,6 +304,7 @@ def admin_set_detail(info: QuizSetInfo, questions: list[QuestionImport], attempt
         "reveal_answers": info.reveal_answers,
         "visibility": info.visibility,
         "questions": [_admin_question(q) for q in questions],
+        "question_versions": list(versions),
     }
 
 

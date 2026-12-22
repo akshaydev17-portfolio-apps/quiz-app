@@ -273,7 +273,9 @@ its name or its shape.
   revision, so they are unchecked, as they were.
 - The revision is one number for the whole set. Two tools that change different
   questions of one set still conflict, and the second reads again. That fits a write
-  that always sends the whole set.
+  that always sends the whole set. (ADR 0024 later gave each question a version and
+  added a save that sends only the questions changed, so those two no longer conflict;
+  the whole-set edit and its revision check are as described here.)
 - The revision is not a history. Nothing can read an older revision of a set.
 - A refusal is recognised by the database's message naming the `NOT NULL` column, as
   ADR 0016 recognises its index by name. If a future D1 worded it differently, a stale

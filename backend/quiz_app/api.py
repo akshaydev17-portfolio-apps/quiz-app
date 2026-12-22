@@ -175,6 +175,7 @@ class Api:
                 ("POST", "/admin/sets", self._admin_import),
                 ("GET", f"/admin/sets/{sid}", self._admin_get_set),
                 ("PUT", f"/admin/sets/{sid}", self._admin_update),
+                ("PATCH", f"/admin/sets/{sid}", self._admin_save),
                 ("POST", f"/admin/sets/{sid}/publish", self._admin_publish),
                 ("POST", f"/admin/sets/{sid}/archive", self._admin_archive),
                 ("POST", f"/admin/sets/{sid}/visibility", self._admin_visibility),
@@ -211,7 +212,7 @@ class Api:
                 if match and route_method == method.upper():
                     return await handler(user, body, *match.groups())
         except QuizError as e:
-            return _status_of(e), {"error": e.message, **({"code": e.code} if e.code else {})}
+            return _status_of(e), {"error": e.message, **({"code": e.code} if e.code else {}), **(e.details or {})}
         return 404, {"error": "not found"}
 
     async def _handle_public(self, method: str, local: str) -> Response:
@@ -316,6 +317,17 @@ class Api:
     async def _admin_update(self, user: User, body: object, set_id: str) -> Response:
         info = await self._authoring.update(user, int(set_id), body)
         return 200, {"id": info.id, "name": info.name, "revision": info.revision}
+
+    async def _admin_save(self, user: User, body: object, set_id: str) -> Response:
+        # Only what changed (ADR 0024): the questions named, each checked against the
+        # version its caller read, and the set's own fields or its list of questions,
+        # checked against the set's revision. A question that is no longer at the version
+        # sent is 409 with ``"code": "stale_questions"`` and their positions as
+        # ``"questions"``, having written nothing. The answer lists the questions this
+        # save wrote or moved, where they now are, each at its new version.
+        info, written = await self._authoring.save(user, int(set_id), body)
+        return 200, {"id": info.id, "name": info.name, "revision": info.revision,
+                     "questions": [{"position": position, "version": info.revision} for position in written]}
 
     async def _admin_publish(self, user: User, body: object, set_id: str) -> Response:
         info = await self._authoring.publish(user, int(set_id), body)

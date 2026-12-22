@@ -15,6 +15,7 @@ from .models import (
     TextMark,
     User,
 )
+from .set_changes import SetChange
 from .validation import QuestionImport, SetImport
 
 
@@ -88,11 +89,24 @@ class QuizAuthoring(ABC):
         transaction: all of it is stored, or the set is left exactly as it was. Allowed
         on a set with attempts (they read their own paper). A change of difficulty or
         style gives the set the next ``seq`` in its new group; raises Conflict, having
-        written nothing, if that number is taken all the same."""
+        written nothing, if that number is taken all the same. Every question it stores
+        takes the set's new revision as its version."""
 
     @abstractmethod
-    async def questions(self, set_id: int) -> list[QuestionImport]:
-        """The set's questions with correctness, for the editor."""
+    async def save(self, set_id: int, change: SetChange, settings: SetImport | None, now_ms: int) -> int:
+        """Store only what ``change`` names, in one transaction: the questions it
+        replaces, deletes and adds (its adds each with the place they land), and
+        ``settings`` (the set's own fields in full, as for ``update``) when it changes any.
+
+        Each replaced question must still be at the version the change read for it:
+        otherwise this raises ``StaleQuestions`` naming the ones that are not, having
+        stored nothing. The set's revision is checked only if the change names one, and
+        is raised by one either way. Every question written, and every one whose position
+        moved, takes that new revision as its version; the others keep theirs."""
+
+    @abstractmethod
+    async def questions(self, set_id: int) -> list[tuple[QuestionImport, int]]:
+        """The set's questions with correctness, each with its version, for the editor."""
 
 
 class AttemptRepository(ABC):

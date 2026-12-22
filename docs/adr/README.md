@@ -24,3 +24,4 @@ or *Open questions*).
 | 0016 | A set that changes group takes the next number there; the sets it leaves are not renumbered | 2026-12-22 | Accepted |
 | 0022 | The plugin stays in quiz-app's own marketplace and serves Claude Code first | 2026-12-22 | Accepted |
 | 0023 | One validator: the backend's, with one copy in the plugin held to it by one test | 2026-12-22 | Accepted |
+| 0024 | A question has a version, and a save carries only what changed: two editors of different questions both save | 2026-12-22 | Accepted |

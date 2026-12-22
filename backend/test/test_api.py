@@ -686,6 +686,7 @@ SIGNED_IN_PROBES = [
     ("POST", "/admin/sets"),
     ("GET", "/admin/sets/1"),
     ("PUT", "/admin/sets/1"),
+    ("PATCH", "/admin/sets/1"),
     ("POST", "/admin/sets/1/publish"),
     ("POST", "/admin/sets/1/archive"),
     ("POST", "/admin/sets/1/visibility"),

@@ -172,6 +172,18 @@ its own paper at start, the three actions no longer conflict:
   stored nothing, when the set has been written since. The check is made by the
   write itself, so of two writes that read the same revision only one can land.
   A write that sends no revision is not checked (ADR 0015, the revision guard).
+- **Two editors of different questions** both save. Every question has a
+  `version`: the revision of its set at the write that last wrote or moved it.
+  A save sends only what changed (`PATCH /admin/sets/{id}`), each changed
+  question with the version read for it, and is refused with `409`, naming the
+  questions and having stored nothing, only when one of those was written or
+  moved since. It raises the set's revision and stamps it on the questions it
+  wrote, so a whole-set edit from an older read is still refused. A change to the
+  whole quiz (its settings, adding or deleting a question) sends the set's
+  revision and is checked against it as before. Deleting a question, or adding
+  one before the end, moves the questions after it and restamps them, so a save
+  to one of those from an older read is refused rather than landing on the
+  wrong question (ADR 0024).
 - **Archiving** hides a set from solvers and changes nothing for attempts
   already on it; unarchiving is the same one-click status flip back.
 - **Deleting** removes the catalogue — the set, its questions and options —
@@ -247,10 +259,11 @@ attempt's existence isn't revealed.
 | `GET  /admin/sets` | every set in any status (admin): id, topic and subtopic names, derived name, status, visibility, question and attempt counts, `revision` |
 | `POST /admin/sets` | import a set from JSON (admin); answers `{id, name, revision}`, and a new set is at revision 1 |
 | `POST /admin/sets/{id}/publish` · `/archive` · `/clone` | lifecycle (admin). Publish and archive raise the set's revision; a clone is a new set at revision 1 and leaves its source unwritten. |
-| `GET  /admin/sets/{id}` · `PUT /admin/sets/{id}` | the editor (admin): read a set with its answer key, its `revision`, its `attempt_count` and its topic and subtopic by name and by slug (`topic_slug`, `subtopic_slug`) · replace its settings and all its questions, whole or not at all (ADR 0015). The topic and subtopic are not editable here. A change of difficulty or style renumbers the set in its new group (ADR 0016); `409` if that number is taken all the same, with nothing saved. |
+| `GET  /admin/sets/{id}` · `PUT /admin/sets/{id}` | the editor (admin): read a set with its answer key, its `revision`, each question's version (`question_versions`, a list beside `questions` in their order), its `attempt_count` and its topic and subtopic by name and by slug (`topic_slug`, `subtopic_slug`) · replace its settings and all its questions, whole or not at all (ADR 0015); every question then takes the new revision as its version. The topic and subtopic are not editable here. A change of difficulty or style renumbers the set in its new group (ADR 0016); `409` if that number is taken all the same, with nothing saved. |
+| `PATCH /admin/sets/{id}` | save only what changed (admin, ADR 0024), whole or not at all. Body, every part optional and at least one of the last four present: `revision`; `settings` (only the fields named change); `questions: [{position, version, question}]` (replace in place; `position` from 1 as read, `version` as read); `delete: [positions as read]`; `add: [{question, position?}]` (at the end without a position). `revision` is required with `settings`, `delete` or `add`, and checked whenever sent. Answers `{id, name, revision, questions: [{position, version}]}`: the questions written or moved. `409` with `{"code": "stale_questions", "questions": [3, 8]}` when a question named is no longer at the version sent (written since, moved, or gone); `409` `stale_revision` when the revision sent is stale; `422` for a body an import would refuse; nothing is written in any of them. |
 | `DELETE /admin/sets/{id}` | delete the set; its attempts stay, unlinked (admin, ADR 0007) |
 | `POST /admin/sets/{id}/visibility` | body `{"visibility": "public" \| "private"}` (admin). Also settable on import and in the editor's `PUT /admin/sets/{id}`, where leaving it out keeps the current one. |
-| every write to an existing set: `PUT`, `/publish`, `/archive`, `/visibility`, `DELETE` | takes an optional `"revision"` in its JSON body: the one the caller read. If the set is no longer at it the answer is `409` with `{"error": …, "code": "stale_revision"}` and nothing is written. Left out, the write is not checked. Each of these except `DELETE` answers with the set's new `revision` (ADR 0015). |
+| every write to an existing set: `PUT`, `PATCH`, `/publish`, `/archive`, `/visibility`, `DELETE` | takes an optional `"revision"` in its JSON body: the one the caller read. If the set is no longer at it the answer is `409` with `{"error": …, "code": "stale_revision"}` and nothing is written. Left out, the write is not checked (`PATCH` requires it for anything but a save of questions alone). Each of these except `DELETE` raises the revision by one and answers with the new one (ADR 0015). |
 | `GET  /admin/sets/{id}/attempts` | who took it, scores (admin) |
 
 The `/public/*` routes are for the signed-out View. They are matched before the
@@ -459,7 +472,7 @@ The quiz must look like part of the same site as `my-github-io/index.html` and
 | `/quiz/play?attempt=` | The quiz itself (below). |
 | `/quiz/results?attempt=` | Score, with an *Unanswered* count of every question left blank (a written one too: it scores 0, never less), then a per-question review (if `reveal_answers`): each option marked *your pick ✓*, *your pick ✗*, *missed*. A subjective question is tagged *AI-marked · 3/4* (or *Awaiting evaluation*, *Flagged for review · 0/4*, *Blank · 0/4*; *Not marked* on an attempt started before marking) and shows the typed answer, the evaluator's feedback, then its model answer; while any answer awaits, the score is labelled provisional. Explanation underneath. Header says **"Time's up — auto-submitted"** when expired. |
 | `/quiz/history` | Your attempts. |
-| `/quiz/admin` | (phase 2) import, publish, attempts table. Each set's visibility shows under its status, with an eye toggle among the actions; the editor has the same choice. The editor saves with the revision it read; if the set was changed elsewhere in the meantime it says so and saves nothing (ADR 0015). |
+| `/quiz/admin` | (phase 2) import, publish, attempts table. Each set's visibility shows under its status, with an eye toggle among the actions; the editor has the same choice. The editor saves only what was changed on the page: each changed question with the version it read, and the set's revision only when a setting changed or a question was added or removed. Two people editing different questions both save. If a question it changed was changed elsewhere in the meantime it names that question, marks it, keeps what was typed and saves nothing; the same, without a question to name, when a whole-quiz change meets any other write (ADR 0015, ADR 0024). |
 | `/quiz/admin/evaluators` | Admin only: the keys (provider, label, last four characters, status: ready, out of credit, refused or unreadable; **Check now**; Replace; Remove; an optional read-only billing credential for Bedrock or Azure), the ordered "Provider · key · model" entries that mark written answers, each with its spend this month, an optional monthly cap ("$X left of cap") and the provider's own budget figure where it has one; the awaiting and flagged counts; **Re-run awaiting evaluations**. |
 | `/quiz/view?id=` | **View**, for anyone: the results layout with every score removed. A subjective question is tagged *Written*. Correct options marked *correct*, a subjective question's model answer and explanations shown (all only if `reveal_answers`). Stats are questions, minutes and correct options. Signed out, its foot repeats *Sign up · coming soon*. |
 | `/quiz/signin` | A protected page whose only job is to be reached: Access signs the reader in on the way, then it returns them to `/quiz`. |

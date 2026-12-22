@@ -3,9 +3,15 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
-import { getAdminSet, getMe, isSessionExpired, isStaleRevision, signOut, updateAdminSet } from '../../../lib/api';
+import {
+  getAdminSet, getMe, isSessionExpired, isStaleRevision, saveAdminSetChanges, signOut, staleQuestionsOf,
+  updateAdminSet,
+} from '../../../lib/api';
 import { MARKING_SHORT, maxMarks, WRITTEN_MARKS } from '../../../lib/score';
 import { clearReauthFlag } from '../../../lib/session';
+import {
+  changesOf, fingerprint, questionList, type Origin, type QuestionPayload, type SettingsPayload,
+} from '../../../lib/setChanges';
 import type { AdminQuestion, Me, QuestionKind, Visibility } from '../../../lib/types';
 import Masthead, { type Crumb } from '../../components/Masthead';
 import SignInAgain from '../../components/SignInAgain';
@@ -28,6 +34,12 @@ type QDraft = {
   key_points: string;
   /** Marked for deletion. Stays on screen (blurred, undoable) until Save. */
   removed: boolean;
+  /**
+   * Where this question was when the page read it, with its version and its content then;
+   * null for one added on this page. A save sends back only the questions that differ
+   * from what was read, each with that version.
+   */
+  origin: Origin | null;
 };
 type Draft = {
   title: string;
@@ -66,6 +78,16 @@ const CHANGED_ELSEWHERE =
   'This set was changed somewhere else after you opened it, so nothing here was saved. ' +
   'Saving again from this page will be refused too. Copy out anything you want to keep, ' +
   'reload the page to get the current version, then make your changes again.';
+/** Shown when questions this page changed were also changed somewhere else; `positions` count from 1. */
+function questionsChangedElsewhere(positions: number[]): string {
+  const which = questionList(positions);
+  return (
+    `${which[0].toUpperCase()}${which.slice(1)} ${positions.length === 1 ? 'was' : 'were'} changed somewhere else ` +
+    'after you opened this page, so nothing here was saved. What you typed is still on the page. ' +
+    'Saving again from this page will be refused too. Copy out anything you want to keep, ' +
+    'reload the page to get the current version, then make your changes again.'
+  );
+}
 const blankOptions = (): QOption[] => [
   { body: '', correct: true },
   { body: '', correct: false },
@@ -79,6 +101,7 @@ const blankQuestion = (): QDraft => ({
   model_answer: '',
   key_points: '',
   removed: false,
+  origin: null,
 });
 
 /** The key points as the editor's text box holds them, one per line, and back. */
@@ -86,7 +109,7 @@ const keyPointLines = (text: string) => text.split('\n').map((line) => line.trim
 
 /** A question as the server sent it, as the editor holds it. */
 function draftOf(q: AdminQuestion): QDraft {
-  const common = { prompt: q.prompt, explanation: q.explanation ?? '', removed: false };
+  const common = { prompt: q.prompt, explanation: q.explanation ?? '', removed: false, origin: null };
   if (q.type === 'subjective') {
     return {
       ...common, kind: 'subjective', points: 1, options: blankOptions(), model_answer: q.model_answer,
@@ -104,7 +127,7 @@ function draftOf(q: AdminQuestion): QDraft {
 }
 
 /** A question in its import shape: a subjective one carries no options and no points. */
-function payloadOf(q: QDraft) {
+function payloadOf(q: QDraft): QuestionPayload {
   const common = { prompt: q.prompt, explanation: q.explanation.trim() || null };
   if (q.kind === 'subjective') {
     const points = keyPointLines(q.key_points);
@@ -115,6 +138,34 @@ function payloadOf(q: QDraft) {
     ...common,
     points: Number(q.points),
     options: q.options.map((o) => ({ body: o.body, correct: o.correct })),
+  };
+}
+
+/**
+ * The question at `position` (from 1) as the page first holds it, remembering the version
+ * it was read at and what it would send unchanged. Without a version (a server from before
+ * per-question saves) it has no origin, and the page saves the whole set as it used to.
+ */
+function readQuestion(q: AdminQuestion, position: number, version: number | undefined): QDraft {
+  const draft = draftOf(q);
+  if (version === undefined) return draft;
+  return { ...draft, origin: { position, version, saved: fingerprint(payloadOf(draft)) } };
+}
+
+/** The set's own fields as a save sends them. */
+function settingsOf(draft: Draft): SettingsPayload {
+  return {
+    title: draft.title.trim() || null,
+    description: draft.description.trim() || null,
+    difficulty: draft.difficulty || null,
+    style: draft.style,
+    scoring_policy: draft.scoring_policy,
+    time_limit_minutes: draft.time_limit_minutes === '' ? null : Number(draft.time_limit_minutes),
+    max_attempts: draft.max_attempts === '' ? null : Number(draft.max_attempts),
+    shuffle_questions: draft.shuffle_questions,
+    shuffle_options: draft.shuffle_options,
+    reveal_answers: draft.reveal_answers,
+    visibility: draft.visibility,
   };
 }
 
@@ -152,6 +203,11 @@ function Editor() {
   /* The revision this page read. Sent back with the save, so a set that was written
      in the meantime is not overwritten by what is on screen here. */
   const [revision, setRevision] = useState<number | undefined>(undefined);
+  /* The set's own fields as this page read them, to send only the ones changed here; null
+     when the server sent no question versions, and the page saves the whole set instead. */
+  const [savedSettings, setSavedSettings] = useState<SettingsPayload | null>(null);
+  /* The questions (by position from 1) the last save was refused for: changed elsewhere. */
+  const [staleAt, setStaleAt] = useState<number[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [expired, setExpired] = useState(false);
@@ -172,7 +228,8 @@ function Editor() {
         setName(d.name);
         setMeta({ topic: d.topic, subtopic: d.subtopic, status: d.status });
         setRevision(d.revision);
-        setDraft({
+        const versions = d.question_versions;
+        const read: Draft = {
           title: d.title ?? '',
           description: d.description ?? '',
           difficulty: d.difficulty ?? '',
@@ -184,8 +241,10 @@ function Editor() {
           shuffle_options: d.shuffle_options,
           reveal_answers: d.reveal_answers,
           visibility: d.visibility,
-          questions: d.questions.map(draftOf),
-        });
+          questions: d.questions.map((q, i) => readQuestion(q, i + 1, versions?.[i])),
+        };
+        setSavedSettings(versions ? settingsOf(read) : null);
+        setDraft(read);
       },
       (err) => {
         if (isSessionExpired(err)) setExpired(true);
@@ -256,26 +315,29 @@ function Editor() {
     }
     setBusy(true);
     setError(null);
+    setStaleAt([]);
     try {
-      await updateAdminSet(id, {
-        title: draft.title.trim() || null,
-        description: draft.description.trim() || null,
-        difficulty: draft.difficulty || null,
-        style: draft.style,
-        scoring_policy: draft.scoring_policy,
-        time_limit_minutes: draft.time_limit_minutes === '' ? null : Number(draft.time_limit_minutes),
-        max_attempts: draft.max_attempts === '' ? null : Number(draft.max_attempts),
-        shuffle_questions: draft.shuffle_questions,
-        shuffle_options: draft.shuffle_options,
-        reveal_answers: draft.reveal_answers,
-        visibility: draft.visibility,
-        questions: live.map(payloadOf),
-        revision,
-      });
+      if (savedSettings && revision !== undefined) {
+        /* Only what was changed here: each changed question with the version this page
+           read for it, so someone else's save to another question is not in the way. */
+        const changes = changesOf(
+          revision,
+          savedSettings,
+          settingsOf(draft),
+          draft.questions.map((q) => ({ origin: q.origin, removed: q.removed, payload: payloadOf(q) })),
+        );
+        if (changes) await saveAdminSetChanges(id, changes);
+      } else {
+        await updateAdminSet(id, { ...settingsOf(draft), questions: live.map(payloadOf), revision });
+      }
       router.push('/admin');
     } catch (err) {
+      const stale = staleQuestionsOf(err);
       if (isSessionExpired(err)) setExpired(true);
-      else if (isStaleRevision(err)) setError(CHANGED_ELSEWHERE);
+      else if (stale && stale.length > 0) {
+        setStaleAt(stale);
+        setError(questionsChangedElsewhere(stale));
+      } else if (stale || isStaleRevision(err)) setError(CHANGED_ELSEWHERE);
       else setError(message(err));
       setBusy(false);
       setConfirmDelete(false);
@@ -426,6 +488,7 @@ function Editor() {
                 const qi = from + offset;
                 const correct = q.options.filter((o) => o.correct).length;
                 const lastLive = !q.removed && live.length <= 1;
+                const stale = q.origin !== null && staleAt.includes(q.origin.position);
                 return (
                   <section className={`ed-panel${q.removed ? ' gone' : ''}`} key={qi}>
                     <header className="ed-ph">
@@ -443,6 +506,12 @@ function Editor() {
                         </button>
                       )}
                     </header>
+
+                    {stale && (
+                      <p className="ed-stale" role="status">
+                        Changed somewhere else after you opened this page. What you typed here was not saved.
+                      </p>
+                    )}
 
                     <div className="ed-pb" inert={q.removed || undefined}>
                       <div className="ed-field">
