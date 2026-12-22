@@ -57,11 +57,8 @@ def test_a_whole_tour_of_the_tools_reads_me_and_the_sets_and_sends_only_the_four
 def test_each_write_of_the_tour_was_sent_once_with_the_revision_it_read(toured):
     """Every refused call of the tour (the guide not read, a bad file, a revision behind, a missing set,
     a status or visibility there is not) sent no write at all."""
-    writes = [(method, path, body if path != "/admin/sets" else sorted(body)) for method, path, body in toured.edge.bodies]
-    assert writes == [
-        ("POST", "/admin/sets", sorted(["topic", "subtopic", "difficulty", "style", "title", "description",
-                                        "time_limit_minutes", "scoring_policy", "shuffle_questions", "shuffle_options",
-                                        "reveal_answers", "max_attempts", "visibility", "questions"])),
+    assert toured.edge.bodies == [
+        ("POST", "/admin/sets", synthetic(title="Uploaded by the tour")),
         ("POST", "/admin/sets/3/visibility", {"visibility": "public", "revision": 1}),
         ("POST", "/admin/sets/3/publish", {"revision": 2}),
         ("POST", "/admin/sets/3/archive", {"revision": 3}),
