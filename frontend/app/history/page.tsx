@@ -58,7 +58,7 @@ export default function HistoryPage() {
       {attempts && attempts.length === 0 && <p className="mc">No attempts yet.</p>}
       {attempts && attempts.length > 0 && (
         <div className="table-scroll">
-          <table className="table">
+          <table className="table attempts">
             <thead>
               <tr>
                 <th className="mc">Quiz</th>

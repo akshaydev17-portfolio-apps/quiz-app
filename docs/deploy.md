@@ -305,7 +305,8 @@ no console error, an upgraded `<site-theme-picker>` and the site path still in
 the masthead after hydration and after a client-side navigation, and each unbound
 page in Classic Light (`npm run test:hydration`), and every page type, filled from
 fixtures, laying out at exactly the phone's width at 360, 390 and 412 px in both
-themes (`npm run test:overflow`). On
+themes, with the results score on one line and History not scrolling sideways at 320
+and 390 px (`npm run test:overflow`). On
 `main`, after the tests pass, two jobs run under `environment: production`:
 **Deploy API** (Access check, secrets check, D1 reachability check,
 `d1 migrations apply`, `pywrangler deploy`, which also deploys the Worker's email

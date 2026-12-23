@@ -265,8 +265,9 @@ pre code, pre code.hljs { display: block; overflow: visible; background: none; p
 .stats div { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
 .stats div + div { border-left: 1px solid var(--rule); }
 .stats div:only-child { grid-column: 1 / -1; }
-.stats .v { font-family: var(--mono); font-size: 2rem; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
-.stats .nw { white-space: nowrap; }
+/* a tile's figure never breaks: "127 / 246" stays one line, and its column takes the room it needs */
+.stats .v { font-family: var(--mono); font-size: 2rem; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.02em;
+            white-space: nowrap; }
 .stats .k { font-family: var(--mono); font-size: .625rem; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
 .rq { padding: var(--s5); margin-bottom: var(--s4); }
 .rq-head { display: flex; gap: var(--s3); align-items: baseline; margin-bottom: var(--s3); }
@@ -280,12 +281,25 @@ pre code, pre code.hljs { display: block; overflow: visible; background: none; p
 .answer-block.feedback .lab { color: var(--accent); }
 .written-note { font-size: .9375rem; color: var(--muted); margin-top: var(--s2); }
 .written-note.provisional { margin: 0 0 var(--s4); padding-left: var(--s3); border-left: 2px solid var(--warn); }
+/* the scoring rule, one small line close under the quiz title */
+.written-note.scoring { margin: calc(-1 * var(--s2)) 0 var(--s4); }
 /* On a phone a result's badge ("AI-marked · 3/4", "Incorrect · −1/6") takes its own line under
    the prompt, aligned with it, instead of squeezing the prompt into a narrow column. After the
    .rq-head rule above, which it overrides. */
 @media (max-width: 680px) {
   .rq-head { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--s3); row-gap: var(--s1); }
   .rq-head .mark { grid-column: 2; white-space: normal; }
+}
+/* On a phone the three tiles share one row with the score on one line: the figures scale with the
+   screen (19px at 320px, 26px at 390px, the full 2rem from 448px up) and the labels are tracked
+   closer, which fits a score as wide as "−13.5 / 246" at 320px. The tiles are equal until one
+   needs more than its third; a score wider than the row allows moves the last tile to a second
+   row instead of widening the page. After the .stats rules above, which it overrides. */
+@media (max-width: 40rem) {
+  .stats { display: flex; flex-wrap: wrap; row-gap: var(--s4); }
+  .stats div { flex: 1 1 0; padding-inline: var(--s1); }
+  .stats .v { font-size: clamp(1.125rem, calc(10vw - .8rem), 2rem); }
+  .stats .k { letter-spacing: .06em; }
 }
 .ropt { display: flex; gap: var(--s3); padding: var(--s2) var(--s3); border-left: 2px solid var(--rule); margin-bottom: 4px; font-size: 1rem; }
 .ropt.hit { border-left-color: var(--ok); background: color-mix(in oklab, var(--ok) 7%, var(--card)); }
@@ -301,7 +315,8 @@ pre code, pre code.hljs { display: block; overflow: visible; background: none; p
 .banner { font-family: var(--mono); font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--danger);
           border-left: 2px solid var(--danger); padding: var(--s1) var(--s3); margin-bottom: var(--s4); }
 /* tables (history, admin): hairline rules, mono headers. Each sits in a .table-scroll,
-   which scrolls sideways when the table is wider than the screen, so the page never does. */
+   which scrolls sideways when the table is wider than the screen, so the page never does
+   (on a phone, history is laid out as blocks instead: .table.attempts below). */
 .table-scroll { overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; font-size: 1rem; }
 .table th { text-align: left; font-weight: 400; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--rule-2); }
@@ -309,6 +324,24 @@ pre code, pre code.hljs { display: block; overflow: visible; background: none; p
 .table .num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .table th.num { font-family: var(--mono); }
 .table td .btn { padding: .35rem .7rem; font-size: .75rem; margin-right: var(--s2); }
+/* History on a phone: five columns do not fit, so each attempt is a block instead of a row and
+   nothing scrolls sideways. The quiz name comes first and wraps; under it the status (left) and
+   the score (right, wrapping when it is long); then the topic and the date, small. The column
+   headings are kept for screen readers only. */
+@media (max-width: 40rem) {
+  .table.attempts, .table.attempts tbody { display: block; }
+  .table.attempts thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .table.attempts tbody { border-top: 1px solid var(--rule-2); }
+  .table.attempts tr { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline;
+                       column-gap: var(--s4); row-gap: var(--s1); padding: var(--s3) 0; border-bottom: 1px solid var(--rule); }
+  .table.attempts td { padding: 0; border: 0; min-width: 0; overflow-wrap: anywhere; }
+  .table.attempts td:nth-child(1) { grid-area: 1 / 1 / auto / -1; line-height: 1.4; }
+  .table.attempts td:nth-child(4) { grid-area: 2 / 1; white-space: nowrap; }
+  .table.attempts td:nth-child(5) { grid-area: 2 / 2; white-space: normal; font-size: .9375rem; line-height: 1.5; }
+  .table.attempts td:nth-child(2) { grid-area: 3 / 1 / auto / -1; }
+  .table.attempts td:nth-child(3) { grid-area: 4 / 1 / auto / -1; }
+  .table.attempts td:nth-child(2), .table.attempts td:nth-child(3) { font-size: .9375rem; line-height: 1.4; color: var(--muted); }
+}
 
 /* admin — row actions as spaced icon buttons */
 .actions { display: flex; gap: var(--s2); align-items: center; }
@@ -556,6 +589,12 @@ a.import-btn { text-decoration: none; }
   .shead .counts { white-space: normal; }
   /* raised to 12px, the caption would outweigh "Sign up" at its old tracking */
   .btn.soon .sub { letter-spacing: .03em; }
+  /* a set card's chips keep the same gap above the foot's rule as the foot keeps under it,
+     instead of sitting on the rule (a Resume foot has no rule, so it keeps its own gap) */
+  .set-card .chips:not(:has(+ .foot.resume)) { margin-bottom: var(--s3); }
+  /* the masthead's name, links and Sign out sit on one baseline: Sign out is a <button>, whose
+     own line height made its box, and so its centred text, sit lower than the links beside it */
+  .masthead .who { align-items: baseline; }
 }
 
 @media (prefers-reduced-motion: reduce) { .card, .opt { transition: none; } .set-card:hover { transform: none; } .timer.red { animation: none; } }
