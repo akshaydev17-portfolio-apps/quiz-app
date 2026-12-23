@@ -225,11 +225,15 @@ def _pattern(regex: str) -> Callable[[str], str | None]:
 
 def foundry_messages_url(endpoint: str) -> str | None:
     """The Messages URL for a Foundry endpoint given as the resource's ``…/anthropic`` base
-    or as the full ``…/anthropic/v1/messages`` target URI. Only https."""
+    or as the full ``…/anthropic/v1/messages`` target URI, with the host in lower case and
+    without the default port, so every way of writing one endpoint gives one URL. Only
+    https."""
     endpoint = endpoint.strip().rstrip("/")
     if not endpoint.startswith("https://") or " " in endpoint or len(endpoint) > 300:
         return None
-    return endpoint if endpoint.endswith("/v1/messages") else endpoint + "/v1/messages"
+    host, slash, path = endpoint.removeprefix("https://").partition("/")
+    url = f"https://{host.lower().removesuffix(':443')}{slash}{path}"
+    return url if url.endswith("/v1/messages") else url + "/v1/messages"
 
 
 def _endpoint(value: str) -> str | None:
@@ -256,6 +260,8 @@ class ProviderSpec:
     label: str
     key_fields: tuple[Field, ...]
     build: Callable[[dict[str, str], HttpSend], Evaluator | None] = field(repr=False)
+    #: The URL a key's calls go to, from its plain fields (None: a stand-in, which has none).
+    messages_url: Callable[[dict[str, str]], str | None] | None = field(default=None, repr=False)
     #: The model a "check now" probes when no entry uses the key yet (None: needs an entry).
     probe_model: str | None = None
     #: What the page can show about money, and how: see ``billing``.
@@ -269,19 +275,28 @@ class ProviderSpec:
 _API_KEY = Field("api_key", "API key", True, "paste the key", _token(512))
 
 
+def _anthropic_url(settings: dict[str, str]) -> str:
+    return "https://api.anthropic.com/v1/messages"
+
+
 def _anthropic(values: dict[str, str], send: HttpSend) -> Evaluator:
-    return MessagesApiEvaluator("https://api.anthropic.com/v1/messages", {"x-api-key": values["api_key"]}, send)
+    return MessagesApiEvaluator(_anthropic_url(values), {"x-api-key": values["api_key"]}, send)
+
+
+def _bedrock_url(settings: dict[str, str]) -> str:
+    return f"https://bedrock-mantle.{settings['region']}.api.aws/anthropic/v1/messages"
 
 
 def _bedrock(values: dict[str, str], send: HttpSend) -> Evaluator:
-    return MessagesApiEvaluator(
-        f"https://bedrock-mantle.{values['region']}.api.aws/anthropic/v1/messages",
-        {"x-api-key": values["api_key"]}, send,
-    )
+    return MessagesApiEvaluator(_bedrock_url(values), {"x-api-key": values["api_key"]}, send)
+
+
+def _azure_url(settings: dict[str, str]) -> str | None:
+    return foundry_messages_url(settings["endpoint"])
 
 
 def _azure(values: dict[str, str], send: HttpSend) -> Evaluator | None:
-    url = foundry_messages_url(values["endpoint"])
+    url = _azure_url(values)
     return MessagesApiEvaluator(url, {"api-key": values["api_key"]}, send) if url else None
 
 
@@ -291,7 +306,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
     spec.id: spec
     for spec in (
         ProviderSpec(
-            "anthropic", "Anthropic API", (_API_KEY,), _anthropic, probe_model="claude-haiku-5-5",
+            "anthropic", "Anthropic API", (_API_KEY,), _anthropic, _anthropic_url, probe_model="claude-haiku-5-5",
             balance_note=("Anthropic has no API for an account's prepaid balance. The page shows this "
                           "month's spend from each call's tokens, and marks the key out of credit when "
                           "Anthropic refuses a call for credit."),
@@ -300,7 +315,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
             "bedrock", "Amazon Bedrock",
             (Field("api_key", "Bedrock API key", True, "paste the key", _token(2048)),
              Field("region", "Region", False, "us-east-1", _pattern(r"[a-z]{2}(-[a-z]+)+-\d{1,2}"))),
-            _bedrock, probe_model="anthropic.claude-haiku-5-5",
+            _bedrock, _bedrock_url, probe_model="anthropic.claude-haiku-5-5",
             balance_note="With a read-only AWS Budgets credential, the page shows the budget's own figures.",
             billing_label="AWS Budgets, read-only",
             billing_fields=(
@@ -317,7 +332,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
             (_API_KEY,
              Field("endpoint", "Endpoint", False, "https://<resource>.services.ai.azure.com/anthropic",
                    _endpoint)),
-            _azure,
+            _azure, _azure_url,
             balance_note="With a read-only Azure budget credential, the page shows the budget's own figures.",
             billing_label="Azure Cost Management, read-only",
             billing_fields=(
@@ -343,13 +358,13 @@ def key_hint(values: dict[str, str]) -> str:
 
 
 def model_endpoint(provider: str, settings: dict[str, str], model: str) -> str:
-    """The model endpoint a call goes to, as text: the provider, the model, and the key's
-    non-secret settings, which are what tell one provider URL from another (a Bedrock
-    region, a Foundry endpoint; the Claude API has none). The cap of calls in flight is
-    kept per endpoint (ADR 0029), so two keys that reach the same URL and model share one
-    cap, and the same model in two regions has two. Holds no secret."""
-    where = ",".join(f"{name}={settings[name]}" for name in sorted(settings))
-    return f"{provider}:{model}" + (f"@{where}" if where else "")
+    """The model endpoint a call goes to, as text: the model and the URL its calls are sent
+    to (for a stand-in, which has no URL, the provider and the model). The cap of calls in
+    flight is kept per endpoint (ADR 0029), so two keys that reach the same URL and model
+    share one cap, and the same model in two regions has two. Holds no secret."""
+    spec = PROVIDERS.get(provider)
+    url = spec.messages_url(settings) if spec and spec.messages_url else None
+    return f"{model}@{url}" if url else f"{provider}:{model}"
 
 
 # -- the fake --------------------------------------------------------------------

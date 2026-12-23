@@ -31,7 +31,8 @@ answers, and ``rerun`` from the admin page, for anyone's. Never from a read. One
    (level, award, feedback) or flagged (0, for review) through ``save_mark``, the only
    writer of a written mark, which re-totals the attempt's score in the same transaction;
 6. releases every answer it could not mark, still *awaiting*, with the last failure's
-   reason: never scored 0 for a failure of ours.
+   reason: never scored 0 for a failure of ours. A run that fails part-way releases all it
+   claimed and has not marked.
 
 Only a finished reply that is unusable (a refusal, or no valid verdict) scores 0, flagged
 for review. Nothing is retried automatically: every call for an answer is a different
@@ -112,10 +113,12 @@ a request that was cut off before it could settle, and stops counting. It must o
 longest call (``rubric.TIMEOUT_S``) with room to spare, or a slow call would lose its slot
 while still in flight."""
 
-SLOT_WAIT_S = 1.0
+SLOT_WAIT_S = 5.0
 SLOT_TRIES = 5
 """When the endpoint is full, an answer waits ``SLOT_WAIT_S`` and asks again, up to
-``SLOT_TRIES`` times in all; then it is left awaiting. Each ask is one query."""
+``SLOT_TRIES`` times in all, about 20 seconds: longer than one call may run
+(``rubric.TIMEOUT_S``), so the calls it found in flight have ended by its last ask. Then it
+is left awaiting. Each ask is one query."""
 
 LOCAL_CALLS = 5
 """Answers one request marks at the same time. Not the cap (that is ``SLOT_LIMIT``, in the
@@ -231,10 +234,10 @@ class _Run:
     spend: dict[int, int]
     global_limit: int | None
     user_limit: int | None
+    handed_back: dict[tuple[str, int], str | None]
     held: int = 0
     proven: int | None = None
     opened: dict[int, Evaluator | str] = field(default_factory=dict)
-    handed_back: dict[tuple[str, int], str | None] = field(default_factory=dict)
 
     def start(self, alone: bool) -> _Walk | None:
         """Keep back the room for one more answer's walk, or ``None`` when there is not
@@ -335,14 +338,15 @@ class EvaluationService:
             return 0
         global_limit = None if trigger == RERUN else self._settings.global_daily
         user_limit = None if trigger == RERUN or quota_exempt else self._settings.user_daily
-        routing = await self._repo.routing(
-            utc_month(now), utc_day(now), attempt.user_email if attempt else "", attempt.id if attempt else None)
-        run = _Run(
-            trigger=trigger, token=token, left=budget, entries=routing.entries,
-            keys={k.id: k for k in routing.keys}, spend=routing.spend, global_limit=global_limit,
-            user_limit=user_limit,
-        )
+        handed_back: dict[tuple[str, int], str | None] = {}
         try:
+            routing = await self._repo.routing(
+                utc_month(now), utc_day(now), attempt.user_email if attempt else "", attempt.id if attempt else None)
+            run = _Run(
+                trigger=trigger, token=token, left=budget, entries=routing.entries,
+                keys={k.id: k for k in routing.keys}, spend=routing.spend, global_limit=global_limit,
+                user_limit=user_limit, handed_back=handed_back,
+            )
             sendable = [answer for answer in claimed if await self._flag_if_too_long(run, answer)]
             quota = None
             if global_limit is not None and routing.evaluated_today >= global_limit:
@@ -351,11 +355,15 @@ class EvaluationService:
                 quota = QUOTA_USER
             if quota or not run.entries:
                 for answer in sendable:
-                    run.handed_back[(answer.attempt_id, answer.question_id)] = quota or NO_EVALUATOR
+                    handed_back[(answer.attempt_id, answer.question_id)] = quota or NO_EVALUATOR
             else:
                 await self._mark_side_by_side(run, sendable)
+        except BaseException:
+            for answer in claimed:
+                handed_back.setdefault((answer.attempt_id, answer.question_id), NOT_REACHED)
+            raise
         finally:
-            await self._repo.release(token, [(a, q, why) for (a, q), why in run.handed_back.items()])
+            await self._repo.release(token, [(a, q, why) for (a, q), why in handed_back.items()])
         return len({answer.attempt_id for answer in claimed})
 
     async def _flag_if_too_long(self, run: _Run, answer: ClaimedAnswer) -> bool:

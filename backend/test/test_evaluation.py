@@ -844,14 +844,13 @@ class MarkingTest(EvalCase):
         self.assertEqual({model for _, model in self.fake.calls}, {"fake-overlap"})
         for request, _ in self.fake.calls:
             self.assertEqual(request.user.count("<item id="), 1)
-        # One ledger row per call, each naming its answer, and one call counted on each answer.
-        rows = (await self.db.prepare(
-            "SELECT c.attempt_question_id, c.endpoint, c.outcome, m.tries, m.status FROM evaluation_calls c "
-            "JOIN attempt_text_marks m ON m.attempt_id = c.attempt_id "
-            " AND m.attempt_question_id = c.attempt_question_id WHERE c.attempt_id = ?").bind(aid).all()).results
-        self.assertEqual(len({r["attempt_question_id"] for r in rows}), 2)
-        self.assertEqual([(r["endpoint"], r["outcome"], r["tries"], r["status"]) for r in rows],
-                         [("fake:fake-overlap", "ok", 1, "marked")] * 2)
+        # One ledger row per call, and one call counted on each answer.
+        calls = (await self.db.prepare(
+            "SELECT endpoint, outcome FROM evaluation_calls WHERE attempt_id = ?").bind(aid).all()).results
+        self.assertEqual([(r["endpoint"], r["outcome"]) for r in calls], [("fake:fake-overlap", "ok")] * 2)
+        marks = (await self.db.prepare(
+            "SELECT tries, status FROM attempt_text_marks WHERE attempt_id = ?").bind(aid).all()).results
+        self.assertEqual([(r["tries"], r["status"]) for r in marks], [(1, "marked")] * 2)
 
     async def test_marking_happens_once_and_never_on_a_read(self):
         await self.add_entry()

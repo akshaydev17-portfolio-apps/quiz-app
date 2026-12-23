@@ -83,10 +83,12 @@ outcome yet is a call in flight. The cap counts those:
   row at their own endpoint.
 - **"Check now" takes a slot too.** The admin's probe of a key goes through the same
   reservation. When all five are busy it is not sent, and the page says so.
-- **A model endpoint** is the provider, the key's region or endpoint setting where it
-  has one, and the model (`evaluators.model_endpoint`): `anthropic:claude-haiku-5-5`,
-  `bedrock:<model>@region=us-east-1`. It is stored on the row (`endpoint`). Two keys for
-  the same provider endpoint and model share one five.
+- **A model endpoint** is the model and the URL its calls are sent to
+  (`evaluators.model_endpoint`):
+  `claude-haiku-5-5@https://api.anthropic.com/v1/messages`. It is stored on the row
+  (`endpoint`). It is built from the URL and not from what was typed on the admin page, so
+  two keys that reach one URL and model share one five even when their Foundry endpoint
+  was entered in different forms (with or without `/v1/messages`, or in other letter case).
 
 The slot is held from just before the request leaves to just after the reply is stored,
 so the rows in flight are never fewer than the calls actually open: the cap can be
@@ -95,10 +97,13 @@ stricter than five for a moment, never looser.
 ### Slots refill
 
 - **Inside one request**, at most five answers are being marked at a time
-  (`LOCAL_CALLS`); as one finishes the next starts.
-- **Across requests**, an answer that finds its endpoint full waits one second and asks
-  again, up to five times in all (`SLOT_WAIT_S`, `SLOT_TRIES`), taking a slot as soon as
-  one is free. If none frees in that time the answer stays awaiting with the reason
+  (`LOCAL_CALLS`); as one finishes the next starts. The sixth is not started before
+  that, and a finished answer has already settled its call, so an attempt never competes
+  with itself for slots.
+- **Across requests**, an answer that finds its endpoint full waits five seconds and asks
+  again, up to five times in all (`SLOT_WAIT_S`, `SLOT_TRIES`): about 20 seconds, longer
+  than the 17.5 s one call may run. It takes a slot at the first ask that finds one free.
+  If none does, the answer stays awaiting with the reason
   `all 5 marking slots busy`, and is marked by the next submit of its attempt or the next
   re-run. A full endpoint is not a failure, so the answer is not passed down the list to
   another model.
@@ -126,7 +131,9 @@ Each call costs a request three subrequests: the reservation, the call, the save
 submit keeps 30 for calls (10 calls) and a re-run 36 (12 calls)
 (`SUBMIT_SUBREQUESTS`, `RERUN_SUBREQUESTS`). The rest of a submit makes at most 15 and
 the rest of a re-run 6, which leaves 5 spare under the 50. A request claims only as many
-answers as that pays for. The others are not claimed and stay awaiting, untouched.
+answers as that pays for. The others are not claimed and stay awaiting, untouched. A run
+that fails part-way (a D1 error, say) hands back every answer it claimed and has not
+marked.
 
 When the list has several entries, an answer starts only while the request has room for
 its whole walk down the list, as far as the first entry this request has seen answer.
@@ -154,39 +161,43 @@ Nothing is retried automatically, as before. Per answer:
 
 ### The migration
 
-`0013_per_question_marking.sql` adds three columns and one index, and drops or rewrites
+`0013_per_question_marking.sql` adds two columns and one index, and drops or rewrites
 nothing: `attempt_text_marks.tries` (0 on every existing row), `evaluation_calls.endpoint`
-and `evaluation_calls.attempt_question_id` (NULL on every existing row), and a partial
-index over the calls in flight. An unsettled row from before the migration has no
+(NULL on every existing row), and a partial index over the calls in flight. An unsettled row from before the migration has no
 endpoint and holds no slot.
 
 **Rollback:** redeploy the previous Worker. It names every column it writes and reads
-none of the three, so it runs against the migrated database as it did before; the
+neither of the new ones, so it runs against the migrated database as it did before; the
 columns and the index stay, unused. Nothing has to be undone in D1.
 
 ## Consequences
 
 - **A slow or broken answer no longer holds the others.** Each is marked, flagged or
   left awaiting on its own, and the score follows each save.
+- **Submit still waits for marking.** As before this change, the submit response comes
+  back only when the request has finished marking, so the taker waits for it. With no
+  other taker's calls at the endpoint and one model answering, that is one wave of calls
+  for up to five written answers and about two waves for six to ten: at most about 35 s at
+  17.5 s a call, and usually far less. It is longer when other takers' calls hold the
+  slots, because an answer may first wait up to about 20 s for one, or when calls are
+  passed down the list. Item 2 of the plan changes this: submit will return once the
+  answers are saved, and marking will continue without the taker's request.
 - **A submit marks at most 10 written answers and a re-run 12**, where one bundled call
-  took up to 20. An attempt with more than 10 typed written answers leaves the rest
-  "awaiting evaluation" until an admin re-run (or another submit of the attempt, which
-  the solver's pages do not offer once it has closed). The authoring guide asks for about
-  a fifth of a set's questions to be written (2 in 10), so this is rare, and nothing is
-  lost when it happens.
-- **Under load, the cap leaves answers awaiting that the bundled call would have
-  marked.** Nothing capped the calls before, so several people submitting together were
-  all marked at once. Now the answers beyond five wait for a slot, and one that gets none
-  in its five tries (about four seconds) stays "awaiting evaluation" until a re-run. Each
-  time an answer asks again it spends one of the request's subrequests, so a request held
-  up this way can also leave an answer `not reached in this request`. It takes more than
-  five written answers submitted within a few seconds of each other to see this: three
-  people submitting two-written-answer sets together, for example. Marking that picks
-  such answers up on its own is item 2 of the plan.
+  took up to 20. An attempt with more than 10 typed written answers shows the rest as
+  "awaiting evaluation" after submit. They stay saved and waiting, are never scored 0,
+  and are marked by the admin's "Re-run awaiting evaluations"; until then the score is
+  provisional. The solver's pages offer no second submit. The authoring guide asks for
+  about a fifth of a set's questions to be written (2 in 10), so this is rare.
+- **Under load, some answers can be left awaiting that the bundled call would have
+  marked.** Nothing capped the calls before. Now the answers beyond five wait for a slot,
+  and one that gets none in about 20 seconds shows "awaiting evaluation" until an admin
+  re-run. Each time an answer asks again it spends one of the request's subrequests, so a
+  request with five or more answers held up for the whole wait cannot pay for all of
+  their calls and leaves some awaiting too. It takes more than five written answers in
+  flight from several takers at once, on slow calls, to see this. Marking that picks such
+  answers up on its own is item 2.
 - **Each call carries the rubric.** The instructions are sent once per answer instead of
   once per attempt, so input tokens per attempt rise with the number of written answers.
-- **Submit waits less in the worst case.** Five calls run side by side, each limited to
-  17.5 s, where the bundled call was allowed up to 65 s.
 - **The solver's pages read as before.** An answer is shown as awaiting, marked or
   flagged, per answer, and the score was already shown as provisional while any answer
   waits. Marks of one attempt may now arrive at different times.
@@ -198,12 +209,19 @@ columns and the index stay, unused. Nothing has to be undone in D1.
 
 ## Decided where the plan was silent
 
-Noted here because none changes what the owner sees or loses in ordinary use:
+The first two change what the owner sees (Consequences, above), so the owner was asked
+and decided them:
 
-- 10 answers per submit and 12 per re-run, from the Free plan's 50 subrequests.
-- The one-second wait and five tries for a slot, the 60-second lease.
+- 10 written answers per submit, from the Free plan's 50 subrequests, accepted for item 1
+  only. The rest wait for the admin re-run.
+- About 20 seconds of waiting for a slot: five tries, five seconds apart.
+
+The rest were decided here and noted:
+
+- 12 answers per re-run, from the same 50 subrequests.
+- The 60-second lease.
 - A full endpoint leaves the answer awaiting; it does not fall to the next model.
-- Two keys for the same endpoint and model share the five.
+- Two keys that reach the same URL and model share the five.
 - "Check now" counts toward the five.
 - A re-run orders by answer, the attempt that closed first coming first.
 
@@ -254,9 +272,10 @@ Noted here because none changes what the owner sees or loses in ordinary use:
   written answers took 3.1 s with 5 calls open at its peak and all 8 marked. Three
   submits of 6 written answers at the same moment never had more than 5 calls open
   between them; 15 of the 18 answers were marked, 3 were left awaiting (`all 5 marking
-  slots busy`, `not reached in this request`), and a re-run marked those. Every score
-  equalled the sum of its awards. That run is not part of the suite or of CI, and local
-  D1 is wrangler's emulation, not Cloudflare's service.
+  slots busy`, `not reached in this request`), and a re-run marked those. The wait for a
+  slot was then one second, not five, and the run was not repeated after that changed.
+  Every score equalled the sum of its awards. That run is not part of the suite or of CI,
+  and local D1 is wrangler's emulation, not Cloudflare's service.
 
   Taken from Cloudflare's documentation and not exercised against the real service:
   - that a D1 database "is inherently single-threaded, and processes queries one at a

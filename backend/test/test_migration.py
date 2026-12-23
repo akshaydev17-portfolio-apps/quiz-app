@@ -1,7 +1,7 @@
 """Migrations over a live database's data: 0003 backfills papers, 0004 adds visibility,
 0005 adds subjective, 0010 adds the set revision, 0011 adds the question version, 0012
 adds the scheduled test alert's one-row table, 0013 adds what marking one answer per call
-keeps (tries, and a ledger row's endpoint and answer).
+keeps (tries, and a ledger row's endpoint).
 
 0003 is the one migration that touches data it did not create, so it gets its own
 test: build a pre-0003 database by hand, seed it the way the old schema would have,
@@ -878,11 +878,11 @@ INSERT INTO evaluation_calls (token, entry_id, key_id, provider, model, attempt_
 
 
 class PerQuestionMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
-    """0013 adds three columns and one index (ADR 0029). No answer, mark, attempt or ledger
+    """0013 adds two columns and one index (ADR 0029). No answer, mark, attempt or ledger
     row that exists is changed, and the Worker from before it keeps working."""
 
     FILE = "0013_per_question_marking.sql"
-    ADDED = {"attempt_text_marks": {"tries": 0}, "evaluation_calls": {"endpoint": None, "attempt_question_id": None}}
+    ADDED = {"attempt_text_marks": {"tries": 0}, "evaluation_calls": {"endpoint": None}}
 
     def database(self, migrated: bool = True, head: bool = False) -> SqliteD1:
         """The seeded database just before 0013 with marking's rows in it, then 0013 (unless
@@ -901,7 +901,7 @@ class PerQuestionMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
     async def rows(self, sql, *params, db=None):
         return [dict(r) for r in (await (db or self.db).prepare(sql).bind(*params).all()).results]
 
-    async def test_it_is_three_added_columns_and_one_index_and_nothing_else(self):
+    async def test_it_is_two_added_columns_and_one_index_and_nothing_else(self):
         async def schema(db):
             objects = await self.rows("SELECT type, name, tbl_name, sql FROM sqlite_master", db=db)
             definitions = {(o["type"], o["name"], o["tbl_name"]): o["sql"] for o in objects}
@@ -925,8 +925,6 @@ class PerQuestionMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(columns_after["evaluation_calls"], calls + [
             {"cid": len(calls), "name": "endpoint", "type": "TEXT", "notnull": 0, "dflt_value": None, "pk": 0},
-            {"cid": len(calls) + 1, "name": "attempt_question_id", "type": "INTEGER", "notnull": 0,
-             "dflt_value": None, "pk": 0},
         ])
 
     async def test_no_row_that_existed_is_changed(self):
@@ -941,7 +939,7 @@ class PerQuestionMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
             was = await self.rows(f"SELECT * FROM {table} ORDER BY 1, 2", db=before)
             now = await self.rows(f"SELECT * FROM {table} ORDER BY 1, 2")
             added = self.ADDED.get(table, {})
-            # Every existing row reads the new columns as documented: no tries, no endpoint, no answer.
+            # Every existing row reads the new columns as documented: no tries, no endpoint.
             self.assertEqual([{k: row[k] for k in added} for row in now], [added] * len(was), table)
             self.assertEqual([{k: v for k, v in row.items() if k not in added} for row in now], was, table)
             seen += len(was)
@@ -1048,8 +1046,8 @@ class PerQuestionMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
              {"q": 904, "status": "blank", "awarded": 0.0, "tries": 0}])
         self.assertEqual(await self.rows("SELECT score FROM attempts WHERE id = 'written'"), [{"score": 9.0}])
         self.assertEqual(
-            await self.rows("SELECT outcome, endpoint, attempt_question_id FROM evaluation_calls WHERE token = 'old-call'"),
-            [{"outcome": "ok", "endpoint": None, "attempt_question_id": None}])
+            await self.rows("SELECT outcome, endpoint FROM evaluation_calls WHERE token = 'old-call'"),
+            [{"outcome": "ok", "endpoint": None}])
 
 
 if __name__ == "__main__":

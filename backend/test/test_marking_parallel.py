@@ -54,8 +54,18 @@ from quiz_app.d1.evaluations import (
     Settlement,
 )
 from quiz_app.d1.sqlite_binding import SqliteD1
-from quiz_app.evaluators import FAKE, Evaluator, EvaluatorReply, FakeEvaluator, fake_provider, model_endpoint
+from quiz_app.evaluators import (
+    FAKE,
+    PROVIDERS,
+    Evaluator,
+    EvaluatorReply,
+    FakeEvaluator,
+    HttpResponse,
+    fake_provider,
+    model_endpoint,
+)
 from quiz_app.models import MARKED
+from quiz_app.rubric import MAX_CALL_CHARS, TIMEOUT_S
 from quiz_app.services import evaluation
 from quiz_app.services.evaluation import (
     CALL_SUBREQUESTS,
@@ -104,11 +114,13 @@ class StandInEndpoint(Evaluator):
     It counts the calls in flight at once (``in_flight``, and the most there ever were,
     ``peak``, per model). While ``hold`` is on it keeps every call open until the test ends
     it (``end``), which is how a test chooses the order calls finish in; with ``hold`` off
-    a call is answered as soon as the other tasks have had a turn."""
+    a call is answered once ``turn`` is over: by default as soon as the other tasks have
+    had a turn, or after a time of the test's choosing (``StandInTime``)."""
 
     def __init__(self, answer=level_typed, hold: bool = True):
         self.answer = answer
         self.hold = hold
+        self.turn = lambda: asyncio.sleep(0)
         self.open: list[tuple[object, str, asyncio.Future]] = []
         self.calls: list[tuple[object, str]] = []
         self.peak: dict[str, int] = {}
@@ -123,7 +135,7 @@ class StandInEndpoint(Evaluator):
         self.peak[model] = max(self.peak.get(model, 0), self.in_flight(model))
         try:
             if not self.hold:
-                await asyncio.sleep(0)
+                await self.turn()
                 return self.answer(request)
             return await entry[2]
         finally:
@@ -143,6 +155,52 @@ class StandInEndpoint(Evaluator):
             which = next(i for i, (request, _, _) in enumerate(unended) if request.item.question == which)
         request, _, gate = unended[which]
         gate.set_result(reply if reply is not None else self.answer(request))
+
+
+class StandInTime:
+    """Time that passes only when every task is waiting for it, so a test of calls lasting
+    seconds takes none and always runs the same way. Calls and waits for a slot both sleep
+    on it, and it moves the app's clock along."""
+
+    def __init__(self, clock: FakeClock):
+        self._clock = clock
+        self._sleepers: list[tuple[float, int, asyncio.Future]] = []
+        self._order = itertools.count()
+        self.now = 0.0
+
+    async def sleep(self, seconds: float) -> None:
+        wake = asyncio.get_running_loop().create_future()
+        self._sleepers.append((self.now + seconds, next(self._order), wake))
+        await wake
+
+    async def pass_until_done(self, idle, *requests: asyncio.Task) -> None:
+        await idle()
+        while not all(request.done() for request in requests):
+            self._sleepers.sort(key=lambda sleeper: sleeper[:2])
+            at, _, wake = self._sleepers.pop(0)
+            self._clock.advance(round((at - self.now) * 1000))
+            self.now = at
+            wake.set_result(None)
+            await idle()
+        await asyncio.gather(*requests)
+
+
+class FailingD1:
+    """The database binding, failing the ``nth`` batch sent through it (from 0) as D1 does
+    when it cannot be reached: the batch raises and nothing of it is written."""
+
+    def __init__(self, db, nth: int):
+        self._db = db
+        self._nth = nth
+        self._batches = itertools.count()
+
+    def prepare(self, sql: str):
+        return self._db.prepare(sql)
+
+    async def batch(self, statements):
+        if next(self._batches) == self._nth:
+            raise RuntimeError("stand-in for a D1 failure")
+        return await self._db.batch(statements)
 
 
 class CountingD1:
@@ -195,6 +253,7 @@ class Case(unittest.IsolatedAsyncioTestCase):
         self.first = StandInEndpoint()
         self.second = StandInEndpoint()
         self.cipher = StandInCipher()
+        self.send = RecordingSend()
         self.logs: list[str] = []
         self.freed = asyncio.Semaphore(0)
         self.slot_waits = 0
@@ -244,7 +303,7 @@ class Case(unittest.IsolatedAsyncioTestCase):
     def invocation(self, db=None, sleep=None):
         return build_api(
             db or self.db, [ADMIN.email], self.clock, cipher=self.cipher, providers=self.providers(),
-            send=RecordingSend(), settings=self.settings, log=self.logs.append, sleep=sleep or self.wait_for_slot,
+            send=self.send, settings=self.settings, log=self.logs.append, sleep=sleep or self.wait_for_slot,
         )
 
     async def ok(self, api, method, path, body=None, ident=ADMIN, status=200):
@@ -252,13 +311,13 @@ class Case(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(got, status, payload)
         return payload
 
-    async def add_entry(self, provider=FAKE, model="stand-in-model", label=None, cap=None) -> None:
+    async def add_entry(self, provider=FAKE, model="stand-in-model", label=None, cap=None, fields=None) -> None:
         label = label or f"{provider} key"
         keys = (await self.ok(self.api, "GET", "/admin/evaluators"))["keys"]
         key_id = next((k["id"] for k in keys if k["label"] == label), None)
         if key_id is None:
             page = await self.ok(self.api, "POST", "/admin/evaluators/keys",
-                                 {"provider": provider, "label": label, "fields": {}}, status=201)
+                                 {"provider": provider, "label": label, "fields": fields or {}}, status=201)
             key_id = next(k["id"] for k in page["keys"] if k["label"] == label)
         await self.ok(self.api, "POST", "/admin/evaluators", {
             "key_id": key_id, "model": model, "monthly_cap_usd": cap,
@@ -522,6 +581,52 @@ class ClaimRaceTest(Case):
         self.assertEqual([(m["status"], m["awarded"]) for m in await self.marks(aid)], [("marked", 3)])
 
 
+class FailedRunTest(Case):
+    """A run that fails part-way hands back every answer it claimed and has not marked, so
+    the next submit or re-run can take it at once."""
+
+    CLOSE, CLAIM, ROUTING, FIRST_SAVE = range(4)   # the batches a submit sends, in order
+
+    async def assert_all_handed_back_then_marked(self, aids: list[str], statuses: list[str]) -> None:
+        for aid in aids:
+            self.assertEqual({(m["status"], m["claim"], m["reason"], m["tries"]) for m in await self.marks(aid)},
+                             {("awaiting", None, "not reached in this request", 0)})
+            self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX)
+        self.assertEqual(self.first.calls, [])
+        self.first.hold = False
+        await self.ok(self.invocation(), "POST", "/admin/evaluations/rerun")
+        marks = [m for aid in aids for m in await self.marks(aid)]
+        self.assertEqual(sorted(m["status"] for m in marks), statuses)
+
+    async def test_a_submit_that_cannot_read_the_routing(self):
+        await self.add_entry()
+        aid = await self.answer(await self.publish(3), taker(0))
+        await self.submit(aid, taker(0), self.invocation(FailingD1(self.db, self.ROUTING)))
+        self.assertIn("RuntimeError", self.logs[-1])
+        await self.assert_all_handed_back_then_marked([aid], ["marked"] * 3)
+
+    async def test_a_rerun_that_cannot_read_the_routing(self):
+        sid = await self.publish(3)
+        aids = [await self.answer(sid, taker(n)) for n in range(2)]
+        for n, aid in enumerate(aids):
+            await self.submit(aid, taker(n))
+        await self.add_entry()
+        await self.ok(self.invocation(FailingD1(self.db, 1)), "POST", "/admin/evaluations/rerun")
+        self.assertIn("RuntimeError", self.logs[-1])
+        await self.assert_all_handed_back_then_marked(aids, ["marked"] * 6)
+
+    async def test_a_submit_that_cannot_save_the_flag_of_an_answer_too_long_to_send(self):
+        await self.add_entry()
+        aid = await self.answer(await self.publish(3), taker(0))
+        await self.db.prepare(
+            "UPDATE attempt_questions SET model_answer = ? WHERE id = "
+            "(SELECT MAX(attempt_question_id) FROM attempt_text_answers WHERE attempt_id = ?)"
+        ).bind("a" * (MAX_CALL_CHARS + 1), aid).run()
+        await self.submit(aid, taker(0), self.invocation(FailingD1(self.db, self.FIRST_SAVE)))
+        self.assertIn("RuntimeError", self.logs[-1])
+        await self.assert_all_handed_back_then_marked([aid], ["flagged", "marked", "marked"])
+
+
 class OverlappingClaimsTest(FileCase):
     async def test_requests_on_separate_connections_at_the_same_moment_mark_each_answer_once(self):
         stand_in = FakeEvaluator()  # the deterministic stand-in: answers at once, counts its calls
@@ -605,6 +710,66 @@ class CapTest(Case):
         await request
         self.assertEqual((self.first.peak, self.slot_waits), ({"stand-in-model": SLOT_LIMIT}, 0))
         self.assertEqual([(m["status"], m["tries"]) for m in await self.marks(aid)], [("marked", 1)] * 9)
+
+    async def test_a_lone_attempt_never_competes_with_itself_however_long_its_calls_take(self):
+        await self.add_entry()
+        for n, durations in enumerate(([4.5] * 10, [17.4] * 10, [4.1, 17.4, 6, 9, 12, 5, 4.2, 17, 8, 4.3])):
+            with self.subTest(durations=durations):
+                [(aid, who)] = [(await self.answer(await self.publish(10), taker(n)), taker(n))]
+                stand_in_time, lasting = StandInTime(self.clock), iter(durations)
+                self.first.hold = False
+                self.first.turn = lambda: stand_in_time.sleep(next(lasting))
+                self.first.peak.clear()
+                slot_waits: list[float] = []
+
+                async def wait_for_slot(seconds: float) -> None:
+                    slot_waits.append(seconds)
+                    await stand_in_time.sleep(seconds)
+
+                request = asyncio.create_task(self.submit(aid, who, self.invocation(sleep=wait_for_slot)))
+                await stand_in_time.pass_until_done(self.idle, request)
+                self.assertEqual(slot_waits, [])      # no reservation was ever refused for a full endpoint
+                self.assertEqual([(m["status"], m["reason"], m["tries"]) for m in await self.marks(aid)],
+                                 [("marked", None, 1)] * 10)
+                self.assertEqual(self.first.peak, {"stand-in-model": SLOT_LIMIT})
+                self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 10 * 2)
+                if len(set(durations)) == 1:
+                    self.assertAlmostEqual(stand_in_time.now, 2 * durations[0])   # two waves of five
+
+    async def test_answers_beyond_the_five_wait_long_enough_to_be_marked_as_slots_free(self):
+        await self.add_entry()
+        attempts = await self.waiting(takers=3, answers=4)
+        stand_in_time = StandInTime(self.clock)
+        self.first.hold = False
+        self.first.turn = lambda: stand_in_time.sleep(4.5)
+        requests = [asyncio.create_task(self.submit(aid, who, self.invocation(sleep=stand_in_time.sleep)))
+                    for aid, who in attempts]
+        await stand_in_time.pass_until_done(self.idle, *requests)
+        self.assertEqual(self.first.peak, {"stand-in-model": SLOT_LIMIT})
+        for aid, _ in attempts:
+            self.assertEqual([(m["status"], m["tries"]) for m in await self.marks(aid)], [("marked", 1)] * 4)
+            self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 4 * 2)
+
+    async def test_an_answer_outwaits_the_longest_call_while_its_request_can_pay_to_ask(self):
+        # Every call takes the longest a call may. The answers that found the endpoint full
+        # ask for the fifth time after it has ended. Each refused ask spends one of the
+        # request's subrequests: with five answers waiting that long, two are left.
+        await self.add_entry()
+        for answers, left_waiting in ((4, 0), (5, 2)):
+            with self.subTest(answers=answers):
+                attempts = await self.waiting(takers=2, answers=answers)
+                stand_in_time = StandInTime(self.clock)
+                self.first.hold = False
+                self.first.turn = lambda: stand_in_time.sleep(TIMEOUT_S)
+                requests = [asyncio.create_task(self.submit(aid, who, self.invocation(sleep=stand_in_time.sleep)))
+                            for aid, who in attempts]
+                await stand_in_time.pass_until_done(self.idle, *requests)
+                marks = [m for aid, _ in attempts for m in await self.marks(aid)]
+                self.assertEqual(sorted((m["status"], m["tries"], m["reason"] or "") for m in marks),
+                                 [("awaiting", 0, "all 5 marking slots busy")] * left_waiting
+                                 + [("marked", 1, "")] * (2 * answers - left_waiting))
+                for aid, _ in attempts:
+                    await self.assert_total_is_the_sum_of_the_stored_rows(aid)
 
     async def test_a_failed_call_frees_its_slot(self):
         await self.add_entry()
@@ -724,9 +889,11 @@ class CapTest(Case):
         self.assertEqual(await self.reserve("t6", endpoint), REFUSED_BUSY)
 
     async def test_two_keys_for_one_provider_endpoint_and_model_share_the_five(self):
-        self.assertEqual(model_endpoint("anthropic", {}, "claude-haiku-5-5"), "anthropic:claude-haiku-5-5")
+        self.assertEqual(model_endpoint("anthropic", {}, "claude-haiku-5-5"),
+                         "claude-haiku-5-5@https://api.anthropic.com/v1/messages")
         endpoint = model_endpoint("bedrock", {"region": "us-east-1"}, "anthropic.claude-haiku-5-5")
-        self.assertEqual(endpoint, "bedrock:anthropic.claude-haiku-5-5@region=us-east-1")
+        self.assertEqual(endpoint, "anthropic.claude-haiku-5-5@"
+                         "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages")
         for n in range(SLOT_LIMIT):
             self.assertIsNone(await self.reserve(f"t{n}", endpoint, key_id=1 + n % 2))
         self.assertEqual(await self.reserve("another-key", endpoint, key_id=2), REFUSED_BUSY)
@@ -738,6 +905,52 @@ class CapTest(Case):
             model_endpoint("azure", {"endpoint": "https://b.services.ai.azure.com/anthropic"}, "haiku"),
         )):
             self.assertIsNone(await self.reserve(f"other-{n}", other))
+
+    async def test_two_keys_that_write_one_url_differently_share_the_five(self):
+        # The provider specs are the real ones; what they send goes to a stand-in for HTTP,
+        # which holds every call open. The key values are not keys.
+        reply = json.dumps({"content": [{"type": "text", "text": verdict(3).text}], "stop_reason": "end_turn",
+                            "usage": {"input_tokens": 100, "output_tokens": 20}})
+        sent: list[str] = []
+        gate = asyncio.Event()
+
+        async def stand_in_http(method, url, headers, body, timeout_s):
+            sent.append(url)
+            await gate.wait()
+            return HttpResponse(200, {}, reply)
+
+        self.send = stand_in_http
+        self.providers = lambda: PROVIDERS
+        self.api = self.invocation()
+        forms = ["https://r.services.ai.azure.com/anthropic", "https://r.services.ai.azure.com/anthropic/v1/messages",
+                 "https://R.Services.AI.Azure.com/anthropic/", "https://r.services.ai.azure.com:443/anthropic"]
+
+        async def add(n: int) -> None:
+            await self.add_entry("azure", "a-deployment", label=f"form {n}",
+                                 fields={"api_key": "not-a-real-key", "endpoint": forms[n]})
+
+        await add(0)
+        [(aid, who)] = await self.waiting(takers=1, answers=5)
+        request = asyncio.create_task(self.submit(aid, who))
+        await self.idle()
+        self.assertEqual(len(sent), SLOT_LIMIT)
+        for n in range(1, len(forms)):
+            await add(n)
+        keys = (await self.ok(self.api, "GET", "/admin/evaluators"))["keys"]
+        for key in keys:
+            with self.subTest(key=key["label"]):
+                check = asyncio.create_task(
+                    self.ok(self.invocation(), "POST", f"/admin/evaluators/keys/{key['id']}/check"))
+                await self.idle()
+                self.assertEqual(len(sent), SLOT_LIMIT)    # no sixth call at that URL
+                self.assertIn("busy: 5 calls are in flight", (await check)["check"]["result"])
+        gate.set()
+        await request
+        for key in keys:
+            page = await self.ok(self.invocation(), "POST", f"/admin/evaluators/keys/{key['id']}/check")
+            self.assertEqual(page["check"]["result"], "working")
+        self.assertEqual(set(sent), {"https://r.services.ai.azure.com/anthropic/v1/messages"})
+        self.assertEqual({m["status"] for m in await self.marks(aid)}, {"marked"})
 
     async def test_a_slot_whose_holder_was_cut_off_is_given_up_after_the_lease(self):
         await self.add_entry()
@@ -1025,6 +1238,33 @@ class SubrequestBudgetTest(Case):
         self.assertEqual(calls, 4)
         self.assertLessEqual(total, FREE_PLAN_SUBREQUESTS)
         self.assertEqual({m["status"] for m in await self.marks(aid)}, {"marked"})
+
+    async def test_an_eleventh_answer_waits_and_one_rerun_marks_it(self):
+        await self.add_entry()
+        levels = [4, 1, 3, 2, 4, 1, 3, 2, 4, 1, 3]
+        worth = {q.prompt: level for q, level in zip(written(11), levels)}
+        aid = await self.answer(await self.publish(11), taker(0), levels)
+
+        async def shown() -> tuple[float, int]:
+            attempt = (await self.ok(self.invocation(), "GET", f"/attempts/{aid}/results", ident=taker(0)))["attempt"]
+            return attempt["score"], attempt["awaiting_count"]
+
+        await self.submit(aid, taker(0))
+        marks = await self.marks(aid)
+        self.assertEqual(sorted(m["status"] for m in marks), ["awaiting"] + ["marked"] * 10)
+        [left] = [m for m in marks if m["status"] == "awaiting"]
+        self.assertEqual(left["claim"], None)
+        so_far = CHOICE_MAX + sum(levels) - worth[left["prompt"]]
+        self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), so_far)
+        self.assertEqual(await shown(), (so_far, 1))     # shown as waiting, not as a 0
+
+        got = await self.ok(self.invocation(), "POST", "/admin/evaluations/rerun")
+        self.assertEqual(got, {"attempts_tried": 1, "still_awaiting": 0})
+        self.assertEqual([(m["prompt"], m["status"], m["awarded"], m["tries"]) for m in await self.marks(aid)],
+                         [(prompt, "marked", level, 1) for prompt, level in sorted(worth.items())])
+        self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + sum(levels))
+        self.assertEqual(await shown(), (CHOICE_MAX + sum(levels), 0))
+        self.assertEqual(len(self.first.calls), 11)
 
     async def test_an_answer_starts_only_while_there_is_room_for_its_whole_walk(self):
         # Two entries that fail before one that answers: an answer needs three calls. Were

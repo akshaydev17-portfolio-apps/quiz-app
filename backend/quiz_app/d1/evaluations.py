@@ -98,7 +98,8 @@ class ClaimedAnswer:
 class Reservation:
     """One call's ledger row. ``endpoint`` is the model endpoint it goes to
     (``evaluators.model_endpoint``), which the cap of calls in flight is kept for;
-    ``question_id`` is the answer a marking call is for (``None`` for a probe)."""
+    ``question_id`` is the answer a marking call is counted on (``None`` for a probe); it
+    is not part of the row."""
 
     token: str
     entry_id: int | None
@@ -231,10 +232,6 @@ def _entry(row: dict) -> EvaluatorEntry:
         model=row["model"], position=row["position"], monthly_cap_micros=row["monthly_cap_micros"],
         input_price_per_mtok=row["input_price_per_mtok"], output_price_per_mtok=row["output_price_per_mtok"],
     )
-
-
-def _placeholders(n: int) -> str:
-    return ", ".join("?" for _ in range(n))
 
 
 def _unique_clash(error: Exception) -> bool:
@@ -467,15 +464,15 @@ class D1EvaluationRepository:
         statements = [
             self._db.prepare(
                 "INSERT INTO evaluation_calls (token, entry_id, key_id, provider, model, endpoint, attempt_id, "
-                "attempt_question_id, user_email, trigger, day, month, reserved_micros, rubric, created_at) "
-                "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE "
+                "user_email, trigger, day, month, reserved_micros, rubric, created_at) "
+                "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE "
                 f"(? IS NULL OR {spent} + ? <= ?) "
                 f"AND (? IS NULL OR {everyone} < ?) "
                 f"AND (? IS NULL OR {mine} < ?) "
                 f"AND {in_flight} < ? "
                 "RETURNING id"
             ).bind(
-                r.token, r.entry_id, r.key_id, r.provider, r.model, r.endpoint, r.attempt_id, r.question_id,
+                r.token, r.entry_id, r.key_id, r.provider, r.model, r.endpoint, r.attempt_id,
                 r.user_email, r.trigger, r.day, r.month, r.reserved_micros, r.rubric, r.created_at,
                 cap_micros, r.entry_id, r.month, r.reserved_micros, cap_micros,
                 global_limit, r.day, r.attempt_id, global_limit,
