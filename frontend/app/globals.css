@@ -313,7 +313,8 @@ pre code, pre code.hljs { display: block; overflow: visible; background: none; p
 .banner { font-family: var(--mono); font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--danger);
           border-left: 2px solid var(--danger); padding: var(--s1) var(--s3); margin-bottom: var(--s4); }
 /* tables (history, admin): hairline rules, mono headers. Each sits in a .table-scroll,
-   which scrolls sideways when the table is wider than the screen, so the page never does. */
+   which scrolls sideways when the table is wider than the screen, so the page never does
+   (on a phone, history is laid out as blocks instead: .table.attempts below). */
 .table-scroll { overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; font-size: 1rem; }
 .table th { text-align: left; font-weight: 400; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--rule-2); }
