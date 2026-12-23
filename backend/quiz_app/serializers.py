@@ -38,6 +38,7 @@ from .models import (
 from .models import Moved, TopicInfo
 from .scoring import ScoringPolicyFactory
 from .services.attempts import AttemptSession, MarkingView, ResultsView, RetryView
+from .services.evaluation import TOO_LONG
 from .keycipher import MASTER_KEY_SECRET
 from .services.evaluator_admin import EvaluatorsOverview
 from .validation import QuestionImport
@@ -244,6 +245,16 @@ def marking(view: MarkingView) -> dict:
             for question_id, mark in sorted(view.marks.items())
         ] if attempt.subjective_marks is not None else [],
     }
+
+
+def alerts(banners) -> dict:
+    """The banners a page shows its reader (ADR 0033), the newest alert first: which of
+    their quizzes, what it is about (``paused`` or ``could_not_be_marked``) and how many of
+    its answers that is right now. No address, no time and nothing of why."""
+    return {"alerts": [
+        {"attempt_id": b.attempt_id, "kind": b.kind, "topic": b.topic, "quiz": b.quiz, "answers": b.answers}
+        for b in banners
+    ]}
 
 
 def _standing(marks: dict[int, TextMark]) -> WrittenStanding:
@@ -639,6 +650,8 @@ def admin_evaluators(o: EvaluatorsOverview) -> dict:
                     "taker": a.user_email, "taker_name": a.display_name,
                     "quiz": a.quiz, "question_number": a.position + 1, "prompt": _excerpt(a.prompt),
                     "since": a.failed_at, "reason": a.reason, "calls": a.tries,
+                    # No retry can change this one, so the page offers none (the reason stays).
+                    "too_long": a.reason == TOO_LONG,
                 }
                 for a in o.failed_answers
             ],

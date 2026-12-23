@@ -11,6 +11,8 @@ import type {
   EntryFields,
   KeyUpdate,
   Marking,
+  MarkingAlert,
+  MarkingAlerts,
   NewKey,
   RerunResult,
   Results,
@@ -276,6 +278,15 @@ export const adminCheckKey = (keyId: number) =>
 /** Mark written answers not marked yet, those that couldn't be marked included: up to 12 per request, quotas aside. */
 export const adminRerunEvaluations = () => send<RerunResult>('POST', '/admin/evaluations/rerun');
 /** An admin's retry of anyone's answer that couldn't be marked: no daily count, and the taker's is left alone. */
+/**
+ * The banners to show the reader: the alerts raised for their own quizzes whose problem still
+ * stands (`lib/alerts.ts`). The server only reads for it.
+ */
+export const getAlerts = () => request<MarkingAlerts>('/alerts');
+/** Put one banner away for good. Answers with the banners still shown. */
+export const dismissAlert = (attemptId: string, kind: MarkingAlert['kind']) =>
+  send<MarkingAlerts>('POST', `/attempts/${id(attemptId)}/alerts/${kind}/dismiss`);
+
 export const adminRetryMarking = (attemptId: string, questionId: number) =>
   send<AdminEvaluators>('POST', `/admin/attempts/${id(attemptId)}/answers/${id(questionId)}/retry-marking`);
 

@@ -8,7 +8,7 @@ none. Accepted means Cloudflare took the message, never that it reached an inbox
 
 What a message says is not written here: it is rendered from the Jinja templates under
 ``templates/email`` through ``mail_templates``, which is the only module that needs Jinja.
-The app sends no email yet: this is kept for the emails it will send (ADR 0028).
+The one email the app sends is the alert to a quiz's taker (``services.alerts``, ADR 0033).
 """
 
 from __future__ import annotations

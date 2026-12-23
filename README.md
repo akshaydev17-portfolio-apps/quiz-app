@@ -67,9 +67,15 @@ count — until the solver submits or the clock runs out.
   `/quiz/api/public/*`) is open to signed-out visitors, and the Worker still
   refuses every other route without an identity
   ([ADR 0009](docs/adr/0009-signed-out-view-via-access-bypass.md)).
-- **The app can send its own email, and sends none yet.** The Worker has a binding that
-  sends as `"The Quiz Room" <quiz-alerts@akshayprabhakant.com>`, and a shared email layout
-  as Jinja templates. One test email from the live app proved it and was then removed
+- **A quiz's taker is told when marking stops, once.** When AI marking has been stopped
+  for a submitted quiz for 15 minutes, or an answer in it couldn't be marked, that quiz's
+  taker gets one email and a banner on the quiz home, History and results, with a link
+  to that quiz's results. One email per quiz for each of the two problems, never
+  repeated; nobody else is told. The banner can be dismissed and goes by itself once
+  the problem is over. A failure that clears within minutes tells nobody
+  ([ADR 0033](docs/adr/0033-a-quizs-taker-is-told-once-by-email-and-banner-when-marking-stops-or-an-answer-couldnt-be-marked.md)).
+  The app sends its own email, as `"The Quiz Room" <quiz-alerts@akshayprabhakant.com>`,
+  through a binding on the Worker and a shared layout of Jinja templates
   ([ADR 0027](docs/adr/0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md),
   [ADR 0028](docs/adr/0028-the-test-alert-its-trigger-and-its-admin-panel-are-removed-and-the-sending-code-stays.md)).
 - **Each quiz is public or private.** Its author chooses, in the admin editor or the

@@ -287,7 +287,8 @@ class SubmitTest(RecoveryCase):
         self.assertEqual((await self.standing(aid))[2:], (1, 0, True))
         tick = CountingD1(self.db)
         await self.minutes(1, tick)
-        self.assertEqual(tick.subrequests + 1, 3 + CALL_SUBREQUESTS)   # due, claim, routing; one call
+        # due, claim, routing; one call; and the alerts' one read (ADR 0033).
+        self.assertEqual(tick.subrequests + 1, 3 + CALL_SUBREQUESTS + 1)
         self.assertEqual([(m["status"], m["awarded"], m["tries"]) for m in await self.marks(aid)],
                          [("marked", float(level), 1) for level in sorted_by_prompt(levels)])
         self.assertEqual(len(self.first.calls), 11)
@@ -333,18 +334,20 @@ class SubmitTest(RecoveryCase):
                 return self.db.prepare(sql)
 
         await self.sweep(Reading())
-        [asked] = sent                                         # an idle sweep sends this and nothing else
+        # An idle sweep sends this, then the alerts' own question (ADR 0033; test_alerts
+        # reads that one's plan), and nothing else.
+        asked, _ = sent
         plan = await self.rows(f"EXPLAIN QUERY PLAN {asked}", 0, 0, 0)
         steps = [row["detail"] for row in plan if "attempt_text_marks" in row["detail"]]
         self.assertEqual(len(steps), 2)
         for step in steps:
             self.assertIn("USING INDEX idx_attempt_text_marks_due", step)
-        # With marked answers only, it is one read too.
+        # With marked answers only, it is one read too, beside the alerts' one.
         await self.add_entry()
         await self.take(3)
         idle = CountingD1(self.db)
         await self.minutes(1, idle)
-        self.assertEqual(idle.subrequests, 1)
+        self.assertEqual(idle.subrequests, 1 + 1)
 
 
 def sorted_by_prompt(levels: list[int]) -> list[int]:
@@ -1043,7 +1046,11 @@ class NothingToCallTest(RecoveryCase):
         self.assertEqual(await self.standing(mine), (CHOICE_MAX, CHOICE_MAX + 32, 8, 0, True))
         waiting = CountingD1(self.db)
         await self.minutes(30, waiting)
-        self.assertEqual(waiting.subrequests, 30)               # one read a minute, and no call
+        # Marking: one read a minute, and no call. The alerts (ADR 0033): one read a minute;
+        # and for the two quizzes that are waiting, one transaction in each of the sixteen
+        # minutes until their takers are told, and one more to record that.
+        self.assertEqual(waiting.subrequests, 30 + 30 + 16 + 1)
+        self.assertEqual((len(self.first.calls), len(self.second.calls)), (0, 0))
         # The admin adds a key and an entry, and clicks nothing else.
         await self.add_entry()
         await self.minutes(1)

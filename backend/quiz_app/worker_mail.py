@@ -1,8 +1,8 @@
 """``MailSend`` over the Worker's ``send_email`` binding (``EMAIL`` in ``wrangler.jsonc``).
 
 Worker-only: ``js`` and ``pyodide`` exist only inside the Python Workers runtime, so a
-caller must import this module lazily, inside the Worker. Nothing calls it yet: the app
-sends no email yet, and this is kept for the emails it will send (ADR 0028).
+caller must import this module lazily, inside the Worker. ``entry.py`` gives it to the
+alerts to a quiz's taker (``services.alerts``, ADR 0033), the one thing that sends.
 
 The binding's ``send`` takes a JavaScript object, so the message is converted with
 ``to_js(..., dict_converter=Object.fromEntries)``, the conversion ``worker_http`` uses for

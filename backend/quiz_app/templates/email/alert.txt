@@ -1,0 +1,19 @@
+{#- alert.html in plain text: the same words in the same order. -#}
+THE QUIZ ROOM
+==========================================
+
+{% block eyebrow %}{% endblock %}
+
+{% block heading %}{% endblock %}
+
+{% block body %}{% endblock %}
+
+  Quiz: {{ quiz }}
+  Score so far: {{ score }}
+  {% block count_label %}{% endblock %}: {{ count }} written answer{{ "" if count == 1 else "s" }}
+
+See your results:
+{{ results_url }}
+
+------------------------------------------
+Sent by The Quiz Room

@@ -1,8 +1,8 @@
-"""The app's own email, as far as it exists (ADR 0028): the fixed sender, the text of a
-refused send, and the one layout every email will use, rendered directly because no email
-uses it yet.
+"""The app's own email, below any one message: the fixed sender, the text of a refused
+send, and the one layout every email uses, rendered directly.
 
-Nothing here sends anything. The binding's shim is tested in ``test_entry.py``.
+Nothing here sends anything. The binding's shim is tested in ``test_entry.py``, and the
+alerts that use the layout in ``test_alerts.py`` (ADR 0033).
 
 Run:  uv run python test/test_mail.py  (it needs Jinja)
 """

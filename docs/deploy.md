@@ -226,17 +226,23 @@ token needs no email permission. It sends only as
 account make it work, both already done and neither in this repo:
 
 - `akshayprabhakant.com` is onboarded for **Email Sending** (its DNS records are live);
-- each address the app writes to is a **verified destination address** on the account.
-  On the Workers Free plan Cloudflare sends to no other address.
+- the account is on **Workers Paid**, where Cloudflare sends to any address. On the
+  Workers Free plan it sends only to a **verified destination address** on the account.
 
-The app sends no email yet, and no receiving address is in the repo. The binding, the code
-that sends through it and the shared email layout are kept for the emails it will send
-([ADR 0028](adr/0028-the-test-alert-its-trigger-and-its-admin-panel-are-removed-and-the-sending-code-stays.md)).
+The one email the app sends is the alert to a quiz's taker when marking has stopped or an
+answer couldn't be marked
+([ADR 0033](adr/0033-a-quizs-taker-is-told-once-by-email-and-banner-when-marking-stops-or-an-answer-couldnt-be-marked.md)).
+It goes to the address that taker signed in with, read from the attempt; no receiving
+address is in the repo. Workers Paid includes 3,000 emails a month, then $0.35 per 1,000
+(Cloudflare's pricing page, read 2026-12-24); a quiz sends at most two, ever. A send that
+Cloudflare refuses is recorded on the alert's row (`marking_alerts.failure`) and is not
+tried again; that taker still gets the banner.
 
 The same file declares `"triggers": {"crons": ["* * * * *"]}`: every minute Cloudflare
 calls the Worker's `scheduled` handler, which marks the written answers that are due
 ([ADR 0030](adr/0030-marking-runs-in-the-background-and-recovers-by-itself.md)). With
-nothing due a run is one database read. A new or changed trigger can take up to 15
+nothing due and nobody to tell a run is two database reads: marking's, then the alerts'.
+A new or changed trigger can take up to 15
 minutes to start after a deploy.
 
 **To stop the scheduled marking, deploy `"triggers": {"crons": []}`.** Do not delete the

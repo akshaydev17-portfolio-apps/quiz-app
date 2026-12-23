@@ -32,10 +32,10 @@
 	],
 	// The app's own email (ADR 0027). Sending needs no API token and no secret: the binding
 	// is the credential. The one sender it may use is fixed here, so no code path can send
-	// as anyone else. Recipients are not listed: the repo is public. On the Workers Free
-	// plan Cloudflare delivers only to addresses verified on the account. No "remote":
-	// `wrangler dev` sends nothing real. Nothing sends through it yet: the one test email
-	// is done, and the binding is kept for the emails the app will send (ADR 0028).
+	// as anyone else. Recipients are not listed: the repo is public, and the binding adds
+	// no limit on them. On the Workers Free plan Cloudflare delivers only to addresses
+	// verified on the account; on Workers Paid, to anyone. No "remote": `wrangler dev`
+	// sends nothing real. What sends through it is the alert to a quiz's taker (ADR 0033).
 	// https://developers.cloudflare.com/email-service/configuration/send-bindings/
 	"send_email": [
 		{

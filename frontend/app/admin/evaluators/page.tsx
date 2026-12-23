@@ -458,9 +458,12 @@ export default function EvaluatorsPage() {
                         {a.taker_name ? `${a.taker_name} (${a.taker})` : a.taker} · since {new Date(a.since).toLocaleString()}
                         {' '}· {a.reason ?? 'no reason stored'} · {a.calls} {a.calls === 1 ? 'call' : 'calls'}
                       </p>
-                      <div className="ev-actions">
-                        <button className="btn" disabled={busy} onClick={() => retryAnswer(a)}>{RETRY_LABEL}</button>
-                      </div>
+                      {/* Too long to send to a model: no retry can change that, so none is offered. */}
+                      {!a.too_long && (
+                        <div className="ev-actions">
+                          <button className="btn" disabled={busy} onClick={() => retryAnswer(a)}>{RETRY_LABEL}</button>
+                        </div>
+                      )}
                     </li>
                   ))}
                 </ul>

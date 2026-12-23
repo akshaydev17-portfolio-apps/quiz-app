@@ -1310,9 +1310,6 @@ class RetryMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
     async def rows(self, sql, *params, db=None):
         return [dict(r) for r in (await (db or self.db).prepare(sql).bind(*params).all()).results]
 
-    def test_it_is_the_last_migration_so_the_database_here_is_the_one_the_worker_runs_on(self):
-        self.assertEqual(sorted(path.name for path in MIGRATIONS.glob("*.sql"))[-1], self.FILE)
-
     async def test_it_is_two_added_columns_and_nothing_else(self):
         async def schema(db):
             objects = await self.rows("SELECT type, name, tbl_name, sql FROM sqlite_master", db=db)
@@ -1415,6 +1412,127 @@ class RetryMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
             await self.rows("SELECT status, awarded, retry_day, retry_count FROM attempt_text_marks "
                             "WHERE attempt_question_id = 902"),
             [{"status": "marked", "awarded": 4.0, "retry_day": None, "retry_count": 0}])
+
+
+class MarkingAlertsMigrationTest(unittest.IsolatedAsyncioTestCase):
+    """0016 adds two tables and one index (ADR 0033). No table, column or row that exists is
+    changed; the line it draws is the finish of the last quiz finished before it ran; and the
+    Worker from before it keeps working. What the app then does with the two tables is
+    ``test_alerts``' subject."""
+
+    FILE = "0016_marking_alerts.sql"
+    ADDED = {("table", "marking_alerts"), ("table", "marking_alert_start"), ("index", "idx_marking_alerts_open"),
+             ("index", "sqlite_autoindex_marking_alerts_1")}
+
+    def database(self, migrated: bool = True) -> SqliteD1:
+        """The seeded database just before 0016 with marking's rows in it, then 0016 (unless
+        ``migrated`` is off)."""
+        db = _migrated_from("0003_attempt_papers.sql", SEED, stop_before="0014_marking_recovery.sql")
+        db.executescript(MARKING_SEED)
+        for path in sorted(MIGRATIONS.glob("*.sql")):
+            if "0014" <= path.name[:4] and (migrated or path.name < self.FILE):
+                db.executescript(path.read_text())
+        return db
+
+    async def asyncSetUp(self):
+        self.db = self.database()
+
+    async def rows(self, sql, *params, db=None):
+        return [dict(r) for r in (await (db or self.db).prepare(sql).bind(*params).all()).results]
+
+    def test_it_is_the_last_migration_so_the_database_here_is_the_one_the_worker_runs_on(self):
+        self.assertEqual(sorted(path.name for path in MIGRATIONS.glob("*.sql"))[-1], self.FILE)
+
+    async def test_it_is_two_new_tables_and_one_index_and_nothing_else(self):
+        async def schema(db):
+            objects = await self.rows("SELECT type, name, sql FROM sqlite_master", db=db)
+            return {(o["type"], o["name"]): o["sql"] for o in objects}
+
+        before, after = await schema(self.database(migrated=False)), await schema(self.db)
+        self.assertEqual(set(after) - set(before), self.ADDED)
+        self.assertEqual({key: after[key] for key in before}, before)
+        self.assertIn("WHERE raised_at IS NULL", after["index", "idx_marking_alerts_open"])
+
+    async def test_no_row_that_existed_is_changed(self):
+        before = self.database(migrated=False)
+        tables = [r["name"] for r in await self.rows(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            db=before)]
+        self.assertTrue({"attempts", "attempt_text_answers", "attempt_text_marks", "attempt_results",
+                         "evaluation_calls", "evaluation_endpoints", "evaluator_keys", "evaluator_entries"} <= set(tables))
+        seen = 0
+        for table in tables:
+            was = await self.rows(f"SELECT * FROM {table} ORDER BY 1, 2", db=before)
+            self.assertEqual(await self.rows(f"SELECT * FROM {table} ORDER BY 1, 2"), was, table)
+            seen += len(was)
+        self.assertGreater(seen, 30)
+        self.assertEqual(await self.rows("PRAGMA foreign_key_check"), [])
+
+    async def test_no_alert_exists_and_the_line_is_the_finish_of_the_last_finished_quiz(self):
+        self.assertEqual(await self.rows("SELECT * FROM marking_alerts"), [])
+        [last] = await self.rows("SELECT MAX(finished_at) AS at FROM attempts")
+        self.assertGreater(last["at"], 0)
+        self.assertEqual(await self.rows("SELECT * FROM marking_alert_start"), [{"id": 1, "finished_after": last["at"]}])
+
+    async def test_with_no_finished_quiz_the_line_is_zero_so_every_later_quiz_can_alert(self):
+        db = SqliteD1(":memory:")
+        for path in sorted(MIGRATIONS.glob("*.sql")):
+            db.executescript(path.read_text())
+        self.assertEqual(await self.rows("SELECT * FROM marking_alert_start", db=db), [{"id": 1, "finished_after": 0}])
+
+    async def test_there_is_one_line_and_it_cannot_be_given_a_second(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            await self.db.prepare("INSERT INTO marking_alert_start (id, finished_after) VALUES (2, 0)").run()
+        with self.assertRaises(sqlite3.IntegrityError):
+            await self.db.prepare("INSERT INTO marking_alert_start (id, finished_after) VALUES (1, 0)").run()
+
+    async def test_a_quiz_has_one_alert_of_each_kind_and_only_the_two_kinds(self):
+        insert = "INSERT INTO marking_alerts (attempt_id, kind, noticed_at, seen_at) VALUES ('written', ?, 1, 1)"
+        for kind in ("paused", "could_not_be_marked"):
+            await self.db.prepare(insert).bind(kind).run()
+        for kind, message in (("paused", "UNIQUE constraint failed"), ("flagged", "CHECK constraint failed")):
+            with self.assertRaises(sqlite3.IntegrityError) as caught:
+                await self.db.prepare(insert).bind(kind).run()
+            self.assertIn(message, str(caught.exception))
+        with self.assertRaises(sqlite3.IntegrityError) as caught:
+            await self.db.prepare("UPDATE marking_alerts SET mail = 'sent' WHERE kind = 'paused'").run()
+        self.assertIn("CHECK constraint failed", str(caught.exception))
+        with self.assertRaises(sqlite3.IntegrityError) as caught:
+            await self.db.prepare(
+                "INSERT INTO marking_alerts (attempt_id, kind, noticed_at, seen_at) VALUES ('no such attempt', 'paused', 1, 1)"
+            ).run()
+        self.assertIn("FOREIGN KEY constraint failed", str(caught.exception))
+
+    async def test_an_alert_goes_with_its_attempt(self):
+        await self.db.prepare(
+            "INSERT INTO marking_alerts (attempt_id, kind, noticed_at, seen_at) VALUES ('written', 'paused', 1, 1)").run()
+        await self.db.prepare("DELETE FROM attempts WHERE id = 'written'").run()
+        self.assertEqual(await self.rows("SELECT * FROM marking_alerts"), [])
+
+    async def test_the_rows_not_yet_raised_are_read_through_their_own_index(self):
+        plan = await self.rows("EXPLAIN QUERY PLAN SELECT 1 FROM marking_alerts WHERE raised_at IS NULL AND seen_at < 5")
+        self.assertIn("USING INDEX idx_marking_alerts_open", plan[0]["detail"])
+
+    async def test_a_worker_from_before_the_migration_still_reads_and_writes_marks(self):
+        # If the deploy stops between the migration and the Worker, or the Worker is rolled
+        # back, the Worker of ADR 0032 runs against a database with the two new tables. It
+        # names neither, so its marking runs as it did: here, the answer it left awaiting is
+        # taken up and marked through the real backend's own statements of before.
+        self.assertEqual(len(await self.rows(
+            "SELECT attempt_question_id, status, awarded, max_marks, level, feedback, reason, provider, model, "
+            "failed_at, next_try_at, claimed_at, retry_day, retry_count FROM attempt_text_marks WHERE attempt_id = ?",
+            "written")), 3)
+        await self.db.batch([
+            self.db.prepare(
+                "UPDATE attempt_text_marks SET status = ?, max_marks = ?, awarded = ?, feedback = ?, reason = ?, "
+                "provider = ?, model = ?, claim = NULL, claimed_at = NULL, marked_at = ?, next_try_at = NULL "
+                "WHERE attempt_id = ? AND attempt_question_id = ? AND claim = ? AND status = ?"
+            ).bind("marked", 4, 4.0, "Complete.", None, "anthropic", "m", 8200, "written", 902, "old-claim", "awaiting"),
+        ])
+        self.assertEqual(
+            await self.rows("SELECT status, awarded FROM attempt_text_marks WHERE attempt_question_id = 902"),
+            [{"status": "marked", "awarded": 4.0}])
+        self.assertEqual(await self.rows("SELECT * FROM marking_alerts"), [])
 
 
 if __name__ == "__main__":

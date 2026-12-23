@@ -11,6 +11,10 @@ they use. ``settings`` are the numbers kept as configuration; ``settings_from`` 
 ``sleep`` is how marking waits for a free slot at a model endpoint; only tests replace it.
 ``after`` takes work that runs once the response has gone (marking's head start, ADR 0030):
 the Worker passes ``ctx.waitUntil``; with none it runs before the response.
+
+``mail`` sends the app's own email (``mail.MailSend``): the Worker passes its ``send_email``
+binding, tests pass a stand-in, and with none (the local server) an alert is raised and
+shown as a banner without an email (ADR 0033). ``alert_settings`` are the alerts' numbers.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from .api import Api
 from .auth import normalize_email
 from .clock import Clock, SystemClock
+from .d1.alerts import D1AlertRepository
 from .d1.attempts import D1AttemptRepository
 from .d1.authoring import D1QuizAuthoring
 from .d1.catalog import D1Catalog, D1PaperSource
@@ -28,6 +33,8 @@ from .d1.evaluations import D1EvaluationRepository
 from .d1.users import D1UserRepository
 from .evaluators import PROVIDERS, ProviderSpec
 from .keycipher import KeyCipher
+from .mail import MailSend
+from .services.alerts import STOPPED_REASONS, AlertService, AlertSettings
 from .services.attempts import AttemptService
 from .services.authoring import AuthoringService
 from .services.catalog import PublicCatalogService
@@ -77,6 +84,8 @@ def build_api(
     log: Callable[[str], None] = print,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     after: Callable[[Coroutine], None] | None = None,
+    mail: MailSend | None = None,
+    alert_settings: AlertSettings | None = None,
 ) -> Api:
     clock = clock or SystemClock()
     settings = settings or EvaluationSettings()
@@ -98,4 +107,7 @@ def build_api(
         public=PublicCatalogService(D1Catalog(db), D1PaperSource(db)),
         evaluation=evaluation,
         evaluators=EvaluatorAdmin(evaluation_repo, ring, clock, settings),
+        # Given the database, the clock and the mail sender only: nothing an alert does
+        # can reach marking, a key or a model.
+        alerts=AlertService(D1AlertRepository(db, STOPPED_REASONS), clock, mail, alert_settings, log=log),
     )

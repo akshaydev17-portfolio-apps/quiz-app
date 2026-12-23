@@ -72,6 +72,7 @@ from quiz_app.evaluators import (
 from quiz_app.models import MARKED
 from quiz_app.rubric import TIMEOUT_S
 from quiz_app.services import evaluation
+from quiz_app.services.alerts import ALERT_SUBREQUESTS
 from quiz_app.services.evaluation import (
     CALL_SUBREQUESTS,
     RERUN_SUBREQUESTS,
@@ -829,8 +830,9 @@ class CapTest(Case):
             self.assertEqual([(m["status"], m["tries"]) for m in await self.marks(attempt)], [("marked", 1)] * 5)
             self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(attempt), CHOICE_MAX + 5 * 2)
         self.assertEqual(self.first.peak, {"stand-in-model": SLOT_LIMIT})
-        # due, claim, routing; five answers refused four times each; five reserves and five saves.
-        self.assertEqual(db.subrequests + 5, 3 + 5 * 4 + 5 * CALL_SUBREQUESTS)
+        # due, claim, routing; five answers refused four times each; five reserves and five
+        # saves; and the alerts' one read (ADR 0033), which finds nothing to do.
+        self.assertEqual(db.subrequests + 5, 3 + 5 * 4 + 5 * CALL_SUBREQUESTS + 1)
         self.assertLessEqual(db.subrequests + 5, FREE_PLAN_SUBREQUESTS)
 
     async def test_a_call_that_ends_badly_frees_its_slot(self):
@@ -1274,7 +1276,9 @@ class SubrequestBudgetTest(Case):
     head start runs in the submit's own invocation, after the response, so the two are
     counted together. Reading the caller's identity from Cloudflare Access (tried at most
     twice, and possibly a subrequest) is outside what is counted here; five are left spare
-    for it."""
+    for it. A sweep has no caller, so no identity is read in it: there the room goes to the
+    alerts that follow the marking (``ALERT_SUBREQUESTS``, ADR 0033; ``test_alerts`` counts
+    them)."""
 
     SUBMIT_REST, SWEEP_REST, RERUN_REST = 14, 4, 6
 
@@ -1294,12 +1298,12 @@ class SubrequestBudgetTest(Case):
     def test_the_room_for_calls_leaves_the_rest_of_the_request_and_five_spare(self):
         self.assertEqual(CALL_SUBREQUESTS, 3)
         self.assertLessEqual(SUBMIT_SUBREQUESTS + self.SUBMIT_REST + 5, FREE_PLAN_SUBREQUESTS)
-        self.assertLessEqual(SWEEP_SUBREQUESTS + self.SWEEP_REST + 5, FREE_PLAN_SUBREQUESTS)
+        self.assertLessEqual(SWEEP_SUBREQUESTS + self.SWEEP_REST + ALERT_SUBREQUESTS, FREE_PLAN_SUBREQUESTS)
         self.assertLessEqual(RERUN_SUBREQUESTS + self.RERUN_REST + 5, FREE_PLAN_SUBREQUESTS)
         # The ten answers a submit's invocation marks is ADR 0029's number, unchanged.
         self.assertEqual(SUBMIT_SUBREQUESTS // CALL_SUBREQUESTS, 10)
 
-    async def test_a_sweep_marks_thirteen_answers_and_an_idle_one_makes_one_read(self):
+    async def test_a_sweep_marks_thirteen_answers_and_an_idle_one_makes_two_reads(self):
         await self.add_entry()
         sid = await self.publish(14)
         aid = await self.answer(sid, taker(0))
@@ -1308,16 +1312,17 @@ class SubrequestBudgetTest(Case):
         await self.sweep(db)
         calls = len(self.first.calls)
         self.assertEqual(calls, SWEEP_SUBREQUESTS // CALL_SUBREQUESTS)
-        self.assertEqual(db.subrequests + calls, calls * CALL_SUBREQUESTS + self.SWEEP_REST - 1)  # nothing to hand back
+        # Nothing to hand back; the one more is the alerts' read, which finds nothing to do.
+        self.assertEqual(db.subrequests + calls, calls * CALL_SUBREQUESTS + self.SWEEP_REST - 1 + 1)
         self.assertLessEqual(db.subrequests + calls, FREE_PLAN_SUBREQUESTS)
         self.assertEqual(sorted(m["status"] for m in await self.marks(aid)), ["awaiting"] + ["marked"] * 13)
         db = CountingD1(self.db)
         await self.sweep(db)                       # the next minute: the one that was left
-        self.assertEqual((db.subrequests, len(self.first.calls)), (3 + 2, 14))
+        self.assertEqual((db.subrequests, len(self.first.calls)), (3 + 2 + 1, 14))
         self.assertEqual({m["status"] for m in await self.marks(aid)}, {"marked"})
         db = CountingD1(self.db)
-        await self.sweep(db)                       # and with nothing due
-        self.assertEqual((db.subrequests, len(self.first.calls)), (1, 14))
+        await self.sweep(db)                       # and with nothing due: marking's read, and the alerts'
+        self.assertEqual((db.subrequests, len(self.first.calls)), (2, 14))
 
     async def test_a_submit_marks_ten_answers_and_leaves_the_rest_awaiting(self):
         await self.add_entry()

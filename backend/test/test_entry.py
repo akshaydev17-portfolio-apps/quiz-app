@@ -53,6 +53,27 @@ def tearDownModule():
         sys.modules["workers"] = _saved
 
 
+def _shim_worker_modules(mail=None) -> dict:
+    """Stand-ins for the two modules that need the Workers runtime (``js``, ``pyodide``), so
+    that ``Default._api`` can be built here: no outbound HTTP, and for email ``mail`` (a
+    stand-in for the binding's send, or nothing). Returns what was there, for ``_restore``."""
+    saved = {name: sys.modules.get(name, _MISSING) for name in ("quiz_app.worker_http", "quiz_app.worker_mail")}
+    http = types.ModuleType("quiz_app.worker_http")
+    http.worker_send = None
+    post = types.ModuleType("quiz_app.worker_mail")
+    post.worker_mail = lambda env: mail
+    sys.modules.update({"quiz_app.worker_http": http, "quiz_app.worker_mail": post})
+    return saved
+
+
+def _restore(saved: dict) -> None:
+    for name, module in saved.items():
+        if module is _MISSING:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = module
+
+
 class ResponseMappingTest(unittest.TestCase):
     def test_204_has_an_empty_string_body_and_no_content_type(self):
         r = entry._response(204, None)
@@ -198,11 +219,8 @@ class FetchTest(unittest.IsolatedAsyncioTestCase):
         from helpers import fresh_db, sample_import
 
         self.sample_import = sample_import
-        # The outbound-HTTP shim needs the Workers runtime; nothing here sends anything.
-        self.saved = sys.modules.get("quiz_app.worker_http", _MISSING)
-        shim = types.ModuleType("quiz_app.worker_http")
-        shim.worker_send = None
-        sys.modules["quiz_app.worker_http"] = shim
+        # The outbound-HTTP and email shims need the Workers runtime; nothing here sends anything.
+        self.saved = _shim_worker_modules()
 
         class Access:
             async def getIdentity(self):
@@ -213,10 +231,7 @@ class FetchTest(unittest.IsolatedAsyncioTestCase):
         self.worker.ctx = types.SimpleNamespace(access=Access())
 
     async def asyncTearDown(self):
-        if self.saved is _MISSING:
-            sys.modules.pop("quiz_app.worker_http", None)
-        else:
-            sys.modules["quiz_app.worker_http"] = self.saved
+        _restore(self.saved)
 
     async def send(self, method: str, path: str, body=None):
         class Request:
@@ -276,10 +291,8 @@ class BackgroundMarkingTest(unittest.IsolatedAsyncioTestCase):
         from quiz_app.clock import SystemClock
         from quiz_app.d1.authoring import D1QuizAuthoring
 
-        self.saved = sys.modules.get("quiz_app.worker_http", _MISSING)
-        shim = types.ModuleType("quiz_app.worker_http")
-        shim.worker_send = None
-        sys.modules["quiz_app.worker_http"] = shim
+        self.sent: list[dict] = []
+        self.saved = _shim_worker_modules(mail=self.stand_in_mail)
 
         class Access:
             async def getIdentity(self):
@@ -302,10 +315,7 @@ class BackgroundMarkingTest(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         for work in self.handed:
             work.close()
-        if self.saved is _MISSING:
-            sys.modules.pop("quiz_app.worker_http", None)
-        else:
-            sys.modules["quiz_app.worker_http"] = self.saved
+        _restore(self.saved)
 
     async def send(self, method: str, path: str, body=None):
         class Request:
@@ -317,6 +327,12 @@ class BackgroundMarkingTest(unittest.IsolatedAsyncioTestCase):
         Request.method = method
         response = await self.worker.fetch(Request())
         return response.status, json.loads(response.body) if response.body else None
+
+    async def stand_in_mail(self, message: dict) -> str:
+        """A STAND-IN for the ``send_email`` binding's send: it records the message and
+        sends nothing."""
+        self.sent.append(message)
+        return "<stand-in-message-id>"
 
     async def mark(self) -> dict:
         row = await self.db.prepare(
@@ -368,7 +384,7 @@ class BackgroundMarkingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual((await self.mark())["reason"], "no evaluator configured")
 
-    async def test_the_scheduled_handler_with_nothing_due_reads_once_and_writes_nothing(self):
+    async def test_the_scheduled_handler_with_nothing_due_reads_twice_and_writes_nothing(self):
         sys.path.insert(0, str(BACKEND / "test"))
         from test_marking_parallel import CountingD1
 
@@ -376,8 +392,25 @@ class BackgroundMarkingTest(unittest.IsolatedAsyncioTestCase):
         self.worker.env = types.SimpleNamespace(DB=counted, ADMIN_EMAILS=self.ADMIN)
         before = self.db._conn.total_changes
         await self.worker.scheduled(types.SimpleNamespace(cron="* * * * *"), self.worker.env, self.worker.ctx)
-        self.assertEqual((counted.subrequests, self.db._conn.total_changes - before), (1, 0))
-        self.assertEqual(self.handed, [])
+        # Marking's one read, and the alerts' one (ADR 0033).
+        self.assertEqual((counted.subrequests, self.db._conn.total_changes - before), (2, 0))
+        self.assertEqual((self.handed, self.sent), ([], []))
+
+    async def test_the_scheduled_handler_sends_an_alert_through_the_binding_it_is_given(self):
+        # The wiring only: the handler's sweep is followed by the alerts, and their email
+        # goes to the send the Worker made from its binding (here the stand-in, which sends
+        # nothing). When and to whom an alert goes is test_alerts' subject.
+        await self.send("POST", f"/attempts/{self.aid}/submit")
+        await self.handed.pop()                        # the head start: no evaluator, so the answer waits
+        await self.db.prepare(                         # as if the scheduled runs had seen it waiting for the whole wait
+            "INSERT INTO marking_alerts (attempt_id, kind, noticed_at, seen_at) VALUES (?, 'paused', 0, 0)"
+        ).bind(self.aid).run()
+        self.worker.ctx = types.SimpleNamespace()
+        await self.worker.scheduled(types.SimpleNamespace(cron="* * * * *", scheduledTime=0), self.worker.env, None)
+        [message] = self.sent
+        self.assertEqual((message["to"], message["from"]["email"]), (self.ADMIN, "quiz-alerts@akshayprabhakant.com"))
+        row = await self.db.prepare("SELECT mail, message_id FROM marking_alerts WHERE attempt_id = ?").bind(self.aid).first()
+        self.assertEqual(dict(row), {"mail": "accepted", "message_id": "<stand-in-message-id>"})
 
 
 class WorkerMailTest(unittest.IsolatedAsyncioTestCase):

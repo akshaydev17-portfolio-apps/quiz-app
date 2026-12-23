@@ -1,6 +1,6 @@
 # 28. The test alert, its cron trigger and its admin card are removed once the test passed; the sending code and the email layout stay
 
-Status: Accepted (amended 2026-12-23 by [ADR 0030](0030-marking-runs-in-the-background-and-recovers-by-itself.md)). Amends [ADR 0027](0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md)
+Status: Accepted (amended 2026-12-23 by [ADR 0030](0030-marking-runs-in-the-background-and-recovers-by-itself.md), and 2026-12-24 by [ADR 0033](0033-a-quizs-taker-is-told-once-by-email-and-banner-when-marking-stops-or-an-answer-couldnt-be-marked.md): the app sends email again, and the Worker loads the templates at start). Amends [ADR 0027](0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md)
 Date: 2026-12-23
 
 Amended: the Worker has a scheduled job again, for marking written answers, and
