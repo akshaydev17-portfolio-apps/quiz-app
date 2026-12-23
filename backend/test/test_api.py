@@ -493,7 +493,8 @@ class FlowTest(ApiCase):
         self.assertTrue(all(not o["selected"] for o in last_q["options"]))
 
         [card] = (await self.ok("GET", "/topics"))["topics"][0]["groups"][0]["sets"]
-        self.assertEqual(card["last"], {"attempt_id": aid, "status": "submitted", "score": 8, "max_score": 12})
+        self.assertEqual(card["last"], {"attempt_id": aid, "status": "submitted", "score": 8, "max_score": 12,
+                                        "provisional": False})
         self.assertIsNone(card["open_attempt"])
 
         intro = await self.ok("GET", f"/sets/{sid}")
@@ -503,6 +504,7 @@ class FlowTest(ApiCase):
                 "id": sid, "topic": "RAG", "subtopic": "Embeddings and vector space", "name": card["name"],
                 "description": None, "time_limit_minutes": 15, "question_count": 3,
                 "subjective_count": 0, "max_attempts": None, "attempts_used": 1, "open_attempt_id": None,
+                "marking_unavailable": None,
             },
         )
 
@@ -665,6 +667,7 @@ class SecrecyTest(ApiCase):
             ("PUT", f"/attempts/{aid}/answers/{q1.question_id}", {"option_ids": sorted(q1.correct)}),
             ("POST", f"/attempts/{aid}/submit", None),
             ("GET", f"/attempts/{aid}/results", None),
+            ("GET", f"/attempts/{aid}/marking", None),
         ]
         for method, path, body in probes:
             self.assertEqual(await self.call(method, path, body, BOB), (404, {"error": "attempt not found"}), path)
@@ -734,6 +737,7 @@ SIGNED_IN_PROBES = [
     ("POST", "/attempts/abc/pause"),
     ("POST", "/attempts/abc/resume"),
     ("GET", "/attempts/abc/results"),
+    ("GET", "/attempts/abc/marking"),
     ("GET", "/admin/sets"),
     ("POST", "/admin/sets"),
     ("GET", "/admin/sets/1"),

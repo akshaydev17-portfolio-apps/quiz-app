@@ -20,7 +20,7 @@ function Foot({ card }: { card: SetCardData }) {
   if (card.last) {
     return (
       <span className="chip score">
-        Last: {scoreLine(card.last.score, card.last.max_score)}
+        Last: {scoreLine(card.last.score, card.last.max_score, card.last.provisional)}
       </span>
     );
   }

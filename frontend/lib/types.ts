@@ -8,7 +8,9 @@ export type SetCard = {
   id: number; name: string; short_name: string;          // short_name = name without the "subtopic · " prefix
   difficulty: 'easy' | 'medium' | 'hard' | null; style: 'standard' | 'scenario';
   time_limit_minutes: number | null; question_count: number;
-  last: { attempt_id: string; status: 'submitted' | 'expired'; score: number; max_score: number } | null;
+  /** `provisional`: a written answer of it has no mark yet, so its score reads "so far". */
+  last: { attempt_id: string; status: 'submitted' | 'expired'; score: number; max_score: number;
+          provisional?: boolean } | null;
   /** `remaining_ms` is computed by the server with pause already folded in. */
   open_attempt: { attempt_id: string; remaining_ms: number | null } | null;
 };
@@ -22,7 +24,12 @@ export type TopicsResponse = { topics: Topics<SetCard> };
 export type SetIntro = { id: number; topic: string; subtopic: string | null; name: string; description: string | null;
   time_limit_minutes: number | null; question_count: number;
   subjective_count: number;  // of question_count, how many are subjective (marked 0–4 by the AI evaluator)
-  max_attempts: number | null; attempts_used: number; open_attempt_id: string | null };
+  max_attempts: number | null; attempts_used: number; open_attempt_id: string | null;
+  /**
+   * Why written answers could not be marked right now, when they could not: what the start page
+   * warns about. `null` when they could, and for a set with no written question.
+   */
+  marking_unavailable?: MarkingUnavailable | null };
 
 /**
  * A choice question is answered by ticking options and marked +2 / −1 / −2 blank; a subjective one
@@ -76,16 +83,37 @@ export type ChoiceResult = ResultBase & {
  * what marked it.
  */
 export type WrittenEvaluation = 'blank' | 'awaiting' | 'marked' | 'unmarked' | 'flagged';
-/** The solver's own text always; the model answer only when revealed. */
-export type SubjectiveResult = ResultBase & {
-  kind: 'subjective'; is_correct: null; options: [];
+/**
+ * Where a written answer without a mark is, as its taker is told (the backend's
+ * `EvaluationService.taker_statuses`): it is being marked or in line to be; AI marking is not set
+ * up; marking is paused; a limit on marking is reached; or it could not be marked. The first four
+ * go with `awaiting`, the last with `unmarked`. Why exactly is never sent to a taker.
+ */
+export type MarkingStatus = 'being_marked' | 'not_set_up' | 'paused' | 'limit_reached' | 'could_not_be_marked';
+/** The three that say no marking call could be made right now. */
+export type MarkingUnavailable = 'not_set_up' | 'paused' | 'limit_reached';
+/** How a written answer stands: the part of a result that changes as marking goes on. */
+export type WrittenMark = {
   points: number | null;                                            // out of; null when not marked
   awarded_points: number | null;                                    // null while awaiting, unmarked, or not marked
   evaluation: WrittenEvaluation | null;
+  marking_status?: MarkingStatus | null;                            // only while awaiting or unmarked
   feedback: string | null;                                          // the evaluator's, when marked
+};
+/** The solver's own text always; the model answer only when revealed. */
+export type SubjectiveResult = ResultBase & WrittenMark & {
+  kind: 'subjective'; is_correct: null; options: [];
   text_answer: string | null;                                       // null when left blank
   model_answer: string | null;                                      // null when !reveal_answers
 };
+/** The attempt's score as it stands: the part of `Results['attempt']` that changes as marking goes on. */
+export type ScoreNow = Pick<Results['attempt'], 'score' | 'max_score' | 'awaiting_count' | 'unmarked_count' | 'provisional'>;
+/**
+ * What the open results page asks for while marks are still to come (GET /attempts/{id}/marking):
+ * the score and every written answer's mark or status, by question id. A read only: asking it
+ * never starts marking.
+ */
+export type Marking = { attempt: { id: string } & ScoreNow; answers: ({ id: number } & WrittenMark)[] };
 
 export type History = { attempts: { id: string; set_id: number | null; name: string; topic: string;
   status: 'in_progress' | 'submitted' | 'expired'; started_at: number; finished_at: number | null;

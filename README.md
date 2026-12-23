@@ -39,6 +39,11 @@ count — until the solver submits or the clock runs out.
   answer whose reply cannot be used is tried three times and then reads "couldn't be
   marked"; it is never scored 0
   ([ADR 0030](docs/adr/0030-marking-runs-in-the-background-and-recovers-by-itself.md)).
+  An answer without a mark says which it is (being marked, AI marking not set up,
+  marking paused, limit reached, couldn't be marked), the score reads "27 / 46 so far"
+  until every answer is marked, the open results page shows new marks without a
+  reload, and the start page says so when AI marking is not available
+  ([ADR 0031](docs/adr/0031-a-written-answer-without-a-mark-says-which-of-five-statuses-it-is-in.md)).
   The admin adds the keys (Anthropic API, Amazon Bedrock, Azure AI Foundry) on the
   admin page, where they are stored sealed and never shown again, and orders the
   key · model entries marking tries, each with an optional monthly cap

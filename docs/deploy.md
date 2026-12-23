@@ -150,8 +150,8 @@ openssl rand -base64 32 | ../frontend/node_modules/.bin/wrangler secret put KEY_
 
 CI deploys keep it ("Secrets are never deleted by a deployment"). Without it nothing
 breaks: the admin page says key storage is not set up,
-no key can be added, and typed answers wait as *awaiting evaluation* (counting
-nothing, never 0).
+no key can be added, and typed answers wait, shown to their taker as *AI marking not
+set up* (no marks added yet, never a 0).
 
 **Changing the master key** makes every stored key unreadable: the admin page marks
 each one "cannot be decrypted", and you paste it again (Replace). Do this only if
@@ -543,16 +543,17 @@ This confirms Python `None` binds as D1 `NULL`.
 Worker's `fetch`.** With `KEY_ENCRYPTION_KEY` set (§C), add a key and an entry on
 `/quiz/admin` → AI evaluators and press **Check now**: it must read *working*. Then
 take a set with a subjective question, type an answer and submit. The results page
-opens at once with the answer *Awaiting evaluation*; reload it after a few seconds and
-it must show *AI-marked · N/4* with feedback, and the evaluator page a few cents or
-less spent. This confirms `backend/quiz_app/worker_crypto.py` (AES-GCM through
+opens at once with the answer *Being marked*; within seconds, with no reload, it must
+show *AI-marked · N/4* with feedback and the final score, and the evaluator page a few
+cents or less spent. This confirms `backend/quiz_app/worker_crypto.py` (AES-GCM through
 `crypto.subtle`) and the `js.fetch` call in `backend/quiz_app/worker_http.py`
 (outbound `fetch` from a Python Worker, through the FFI, with an
 `AbortSignal.timeout`) on Cloudflare itself; both were checked locally in workerd.
 
 *If not:* "key storage not set up" means the secret is missing or is not 32 bytes
 of base64; "cannot be decrypted" means it changed since the key was stored. An
-answer that stays *awaiting evaluation* has its reason on the admin page:
+answer that stays without a mark has its exact reason on the admin page (its taker
+sees one of five statuses, [ADR 0031](adr/0031-a-written-answer-without-a-mark-says-which-of-five-statuses-it-is-in.md)):
 `provider error` with no request reaching the provider points at `worker_http.py`;
 the Worker's logs hold one `evaluation_call` line per call
 (status, request id, model, tokens, latency, never the prompt or the key).

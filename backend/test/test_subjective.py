@@ -518,6 +518,8 @@ class MarkingTest(SubjectiveCase):
             "text_answer": "  Mine, as typed.\n",
             "model_answer": WRITTEN.model_answer,
             "evaluation": "awaiting",
+            # No evaluator is set up in this test: the answer says so, in one plain word.
+            "marking_status": "not_set_up",
             "feedback": None,
         })
         self.assertTrue(all(q["kind"] == "choice" for q in results["questions"] if q is not written))

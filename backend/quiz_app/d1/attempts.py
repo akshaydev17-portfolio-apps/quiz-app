@@ -336,14 +336,14 @@ class D1AttemptRepository(AttemptRepository):
     async def text_marks(self, attempt_id: str) -> dict[int, TextMark]:
         rows = (await self._db.prepare(
             "SELECT attempt_question_id, status, awarded, max_marks, level, feedback, reason, "
-            "provider, model, failed_at FROM attempt_text_marks WHERE attempt_id = ?"
+            "provider, model, failed_at, next_try_at FROM attempt_text_marks WHERE attempt_id = ?"
         ).bind(attempt_id).all()).results
         return {
             row["attempt_question_id"]: TextMark(
                 question_id=row["attempt_question_id"], status=row["status"],
                 awarded=row["awarded"], max_marks=row["max_marks"], level=row["level"],
                 feedback=row["feedback"], reason=row["reason"], provider=row["provider"],
-                model=row["model"], failed=row["failed_at"] is not None,
+                model=row["model"], failed=row["failed_at"] is not None, next_try_at=row["next_try_at"],
             )
             for row in rows
         }

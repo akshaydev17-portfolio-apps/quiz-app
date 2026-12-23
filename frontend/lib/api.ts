@@ -10,6 +10,7 @@ import type {
   PublicTopicsResponse,
   EntryFields,
   KeyUpdate,
+  Marking,
   NewKey,
   RerunResult,
   Results,
@@ -212,6 +213,12 @@ export const pauseAttempt = (attemptId: string, answers: PendingAnswer[] = []) =
 export const resumeAttempt = (attemptId: string) =>
   send<AttemptSession>('POST', `/attempts/${id(attemptId)}/resume`);
 export const getResults = (attemptId: string) => request<Results>(`/attempts/${id(attemptId)}/results`);
+/**
+ * The score and the written answers' marks of a finished attempt as they stand now: what the
+ * results page asks again while marks are still to come (`lib/marking.ts`). The server only
+ * reads for it; it never starts marking.
+ */
+export const getMarking = (attemptId: string) => request<Marking>(`/attempts/${id(attemptId)}/marking`);
 export const getHistory = () => request<History>('/attempts');
 
 export const adminListSets = () => request<AdminSets>('/admin/sets');

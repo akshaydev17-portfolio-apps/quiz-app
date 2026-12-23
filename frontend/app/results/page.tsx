@@ -2,11 +2,12 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { countUnanswered } from '../../lib/answers';
-import { ApiError, getMe, getResults, isSessionExpired, signOut } from '../../lib/api';
+import { ApiError, getMarking, getMe, getResults, isSessionExpired, signOut } from '../../lib/api';
 import { letter } from '../../lib/letters';
-import { formatScore, isMarked, NOT_MARKED, percent, writtenAnswers } from '../../lib/score';
+import { markingNote, markingOf, MarkPoller, STATUS_BADGE, STATUS_NOTE, statusOf, withMarking } from '../../lib/marking';
+import { formatScore, isMarked, NOT_MARKED, percent, scoreLabel } from '../../lib/score';
 import { clearReauthFlag, handleSessionExpired } from '../../lib/session';
 import type { ChoiceResult, Me, Results, SubjectiveResult } from '../../lib/types';
 import Markdown from '../components/Markdown';
@@ -34,19 +35,20 @@ function optionMark(o: Option, reveal: boolean): { cls: string; tag: string } {
   return { cls: '', tag: '' };
 }
 
-/** The badge a written answer carries, by how it stands (see `WrittenEvaluation`). */
+/**
+ * The badge a written answer carries, by how it stands (see `WrittenEvaluation`). One without a
+ * mark says in words which of the five it is (`MarkingStatus`), never by colour alone.
+ */
 function writtenMark(q: SubjectiveResult): { cls: string; text: string } {
   const outOf = q.points === null ? '' : `/${formatScore(q.points)}`;
   const got = q.awarded_points ?? 0;
+  const status = statusOf(q);
+  if (status) return { cls: 'wait', text: `${STATUS_BADGE[status]} · –${outOf}` };
   switch (q.evaluation) {
     case 'marked': {
       const cls = q.points !== null && got >= q.points ? 'ok' : got > 0 ? 'part' : 'bad';
       return { cls, text: `AI-marked · ${formatScore(got)}${outOf}` };
     }
-    case 'awaiting':
-      return { cls: 'wait', text: `Awaiting evaluation · –${outOf}` };
-    case 'unmarked':
-      return { cls: 'wait', text: `Couldn’t be marked · –${outOf}` };
     case 'flagged':
       return { cls: 'bad', text: `Flagged for review · 0${outOf}` };
     case 'blank':
@@ -56,12 +58,8 @@ function writtenMark(q: SubjectiveResult): { cls: string; text: string } {
   }
 }
 
-/** What the solver is told about an answer the evaluator has not marked. */
-const WRITTEN_NOTE: Partial<Record<NonNullable<SubjectiveResult['evaluation']>, string>> = {
-  awaiting: 'Waiting for the AI evaluator. It adds to your score once marked; until then it counts nothing.',
-  unmarked: 'The AI evaluator couldn’t mark this answer. It counts nothing towards your score; it was not scored 0.',
-  flagged: 'The AI evaluator could not mark this answer, so it scores 0 and is flagged for review.',
-};
+/** What the solver is told under an answer flagged before "couldn’t be marked" existed. */
+const FLAGGED_NOTE = 'The AI evaluator could not mark this answer, so it scores 0 and is flagged for review.';
 
 /**
  * A written (subjective) question: its marks out of 4 from the AI evaluator, never below 0, with
@@ -70,7 +68,8 @@ const WRITTEN_NOTE: Partial<Record<NonNullable<SubjectiveResult['evaluation']>, 
  */
 function WrittenCard({ q, index, reveal }: { q: SubjectiveResult; index: number; reveal: boolean }) {
   const mark = writtenMark(q);
-  const note = q.evaluation ? WRITTEN_NOTE[q.evaluation] : undefined;
+  const status = statusOf(q);
+  const note = status ? STATUS_NOTE[status] : q.evaluation === 'flagged' ? FLAGGED_NOTE : undefined;
   return (
     <div className="card rq">
       <div className="rq-head">
@@ -148,6 +147,10 @@ function ResultsView() {
   const [results, setResults] = useState<Results | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expired, setExpired] = useState(false);
+  // Is the page still asking for new marks? While it is, it says that it updates by itself.
+  const [watching, setWatching] = useState(false);
+  const loaded = useRef<Results | null>(null);
+  const isLoaded = results !== null;
 
   useEffect(() => {
     if (!attemptId) {
@@ -158,6 +161,7 @@ function ResultsView() {
       ([m, r]) => {
         clearReauthFlag();
         setMe(m);
+        loaded.current = r;
         setResults(r);
       },
       (err) => {
@@ -172,10 +176,35 @@ function ResultsView() {
     );
   }, [attemptId, router]);
 
+  // While a written answer is still to be marked, ask for the marks again and lay each new
+  // reading over the page: marks and score change in place, and nothing reloads. The request is
+  // a read (the server never starts marking for it) and it ends by itself; see `MarkPoller`.
+  useEffect(() => {
+    const first = loaded.current;
+    if (!attemptId || !isLoaded || !first) return;
+    const poller = new MarkPoller(markingOf(first), {
+      read: () => getMarking(attemptId),
+      onChange: (marking) => setResults((r) => r && withMarking(r, marking)),
+      onStop: (why) => {
+        setWatching(false);
+        // No reload here: the banner's link is the way back in, when the reader wants it.
+        if (why === 'signed_out') setExpired(true);
+      },
+      hidden: () => document.visibilityState === 'hidden',
+    });
+    const onVisibility = () => poller.visibilityChanged();
+    document.addEventListener('visibilitychange', onVisibility);
+    poller.start();
+    setWatching(poller.active);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      poller.stop();
+    };
+  }, [attemptId, isLoaded]);
+
   // Every blank question: a choice one (it cost −2) and a written one (it scored 0, never less).
   const unanswered = results ? countUnanswered(results.questions) : 0;
-  const awaiting = results?.attempt.awaiting_count ?? 0;
-  const unmarked = results?.attempt.unmarked_count ?? 0;
+  const note = results ? markingNote(markingOf(results).answers) : [];
 
   return (
     <div className="frame">
@@ -190,19 +219,15 @@ function ResultsView() {
           {results.attempt.status === 'expired' && (
             <div className="banner">Time’s up — your saved answers were submitted automatically</div>
           )}
-          {awaiting > 0 && (
-            <p className="written-note provisional">
-              {awaiting === 1 ? 'One written answer is' : `${awaiting} written answers are`} still waiting for the
-              AI evaluator, so this score is provisional. Written answers only add marks, never take them away.
-              Marking carries on by itself; reload this page to see new marks.
-            </p>
-          )}
-          {unmarked > 0 && (
-            <p className="written-note provisional">
-              {writtenAnswers(unmarked)} couldn’t be marked, so this is the score so far. Nothing was scored 0
-              for {unmarked === 1 ? 'it' : 'them'}.
-            </p>
-          )}
+          {/* Always in the page, so a screen reader hears it change as marks arrive. */}
+          <div aria-live="polite">
+            {note.length > 0 && (
+              <p className="written-note provisional">
+                {note.join(' ')}
+                {watching && ' This page updates by itself as marks arrive.'}
+              </p>
+            )}
+          </div>
           <div className="stats">
             {isMarked(results.attempt.max_score) ? (
               <>
@@ -212,7 +237,7 @@ function ResultsView() {
                     <span className="nw">{formatScore(results.attempt.score)}</span>{' '}
                     <span className="nw">/ {formatScore(results.attempt.max_score)}</span>
                   </span>
-                  <span className="k">{results.attempt.provisional ? 'Score so far' : 'Score'}</span>
+                  <span className="k">{scoreLabel(results.attempt.provisional)}</span>
                 </div>
                 <div>
                   <span className="v">{formatScore(percent(results.attempt.score, results.attempt.max_score))}%</span>
