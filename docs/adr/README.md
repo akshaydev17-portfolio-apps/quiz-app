@@ -18,7 +18,7 @@ or *Open questions*).
 | 0008 | The plugin ships a public Google OAuth client | 2026-10-25 | Superseded by 0014 |
 | 0009 | The signed-out View is a fixed Access Bypass list; the Worker still owns refusal | 2026-11-12 | Accepted |
 | 0010 | Subjective answers are marked by an AI evaluator, out of 4 and never below 0 | 2026-11-13 | Accepted (amended 2026-12-23 by 0029: one call per answer replaces the one bundled call; and by 0030: marking runs in the background, and nothing is scored 0 for a reply that cannot be used) |
-| 0011 | Evaluator keys are entered on the admin page and sealed; money shown is real or the app's own tracking | 2026-11-14 | Accepted (amended 2026-12-23 by 0029: a call carries one answer and takes one of its endpoint's five slots) |
+| 0011 | Evaluator keys are entered on the admin page and sealed; money shown is real or the app's own tracking | 2026-11-14 | Accepted (amended 2026-12-23 by 0029: a call carries one answer and takes one of its endpoint's five slots; and by 0030: only a key that cannot be used or a reached cap sends an answer to the next entry, and waiting answers are retried by rule) |
 | 0012 | Admin authoring moves from two skills to an MCP server in the plugin; both skills retire and the server serves the writing craft | 2026-12-22 | Accepted (amended 2026-12-22: the first writes, the guide gate and the write allowlist; the skills were removed at 0.7.0, by 0014) |
 | 0013 | The MCP server signs in through `cloudflared`, with a person at the browser | 2026-12-22 | Accepted |
 | 0014 | The two skills, the Gmail server and the shipped OAuth client are removed at 0.7.0 | 2026-12-22 | Accepted |

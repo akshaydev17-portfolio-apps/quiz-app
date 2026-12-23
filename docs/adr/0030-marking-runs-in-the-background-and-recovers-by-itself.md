@@ -1,6 +1,6 @@
 # 30. Marking runs in the background and recovers by itself: a head start after submit, and a sweep every minute
 
-Status: Accepted. Amends [ADR 0029](0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md) (marking no longer runs inside the submit request, and "retry" now has rules), [ADR 0010](0010-subjective-answers-are-marked-by-an-evaluator.md) (an answer the evaluator cannot mark is no longer scored 0) and [ADR 0028](0028-the-test-alert-its-trigger-and-its-admin-panel-are-removed-and-the-sending-code-stays.md) (the Worker has a scheduled job again)
+Status: Accepted. Amends [ADR 0029](0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md) (marking no longer runs inside the submit request, and "retry" now has rules), [ADR 0010](0010-subjective-answers-are-marked-by-an-evaluator.md) (an answer the evaluator cannot mark is no longer scored 0), [ADR 0011](0011-evaluator-keys-are-entered-on-the-admin-page-and-sealed.md) (which failures go to the next entry) and [ADR 0028](0028-the-test-alert-its-trigger-and-its-admin-panel-are-removed-and-the-sending-code-stays.md) (the Worker has a scheduled job again)
 Date: 2026-12-23
 
 ## Context

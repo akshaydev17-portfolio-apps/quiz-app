@@ -59,8 +59,8 @@ thinking. No one-answer call has been measured on a real model."""
 TIMEOUT_S = 17.5
 """How long an adapter waits for the reply: what the bundled call allowed for one answer
 (15 s + 2.5 s). The measured bundled call took 10.8 s for 9 answers, about 1.2 s each. A
-call that times out is not retried, on its entry or the next (it may already have been
-billed); its answer waits for the next submit or re-run. The cap's lease
+call that times out is not passed to the next entry (it may already have been billed); it
+is counted on its answer, which waits and is tried again (ADR 0030). The cap's lease
 (``evaluation.SLOT_LEASE_MS``) must outlast this."""
 
 

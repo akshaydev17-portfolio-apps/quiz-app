@@ -267,7 +267,8 @@ class GradeResult:
 BLANK, AWAITING, MARKED, FLAGGED = "blank", "awaiting", "marked", "flagged"
 """A marked attempt's subjective question is one of these (``attempt_text_marks.status``):
 left blank (0), awaiting evaluation (nothing counted yet), marked by the evaluator, or
-flagged for review because the evaluator's reply was unusable (0)."""
+flagged for review because the evaluator's reply was unusable (0; only on answers flagged
+before ADR 0030, nothing writes it now)."""
 
 
 @dataclass(frozen=True)
