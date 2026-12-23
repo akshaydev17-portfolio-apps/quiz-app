@@ -6,8 +6,9 @@
 // scrollWidth and innerWidth must both equal the phone's width (a mobile
 // browser widens innerWidth along with the layout when it zooms a too-wide
 // page out, so innerWidth alone cannot catch it). A failure names the widest
-// element that sticks out past the phone's width. The quiz API is answered from the fixtures
-// below.
+// element that sticks out past the phone's width. A further test holds the results score to one
+// line in its tile and the history to the phone's width, at 320 and 390 px. The quiz API is
+// answered from the fixtures below.
 //
 //   SITE_THEMES_DIR=/path/to/site-themes npm run test:overflow
 import assert from 'node:assert/strict';
@@ -317,6 +318,60 @@ test('every page type lays out at exactly the phone width (360, 390, 412 px; bot
     }
   }
   assert.deepEqual(failures, []);
+});
+
+test('on a phone the score is one line in its tile, and History shows quiz, status and score with no sideways scroll', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  // The widest scores a quiz gives: three digits, and a decimal below zero.
+  const scored = (score, max_score) => ({ ...results, attempt: { ...results.attempt, score, max_score } });
+  const SCORES = { wide: scored(127, 246), negative: scored(-13.5, 24) };
+  const longName = { ...history.attempts[3], id: 'a9', name: 'Chunking strategies for long technical documents with tables and code · Set 12' };
+  for (const width of [320, 390]) {
+    const context = await browser.newContext({ viewport: { width, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+    await context.route((url) => url.pathname.startsWith('/quiz/api/'), (route) => {
+      const path = new URL(route.request().url()).pathname.slice('/quiz/api'.length);
+      const [, id, part] = path.match(/^\/attempts\/(\w+)\/(results|marking)$/) ?? [];
+      const body = SCORES[id] ? (part === 'results' ? SCORES[id] : markingOf(SCORES[id]))
+        : path === '/attempts' ? { attempts: [...history.attempts, longName] } : API[path];
+      return body ? route.fulfill({ json: body }) : route.fulfill({ status: 404, json: { error: 'not found' } });
+    });
+    const page = await context.newPage();
+    /** The boxes of an element's own text as drawn, one per line. */
+    const textBoxes = (locator) => locator.evaluateAll((els) => els.map((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const tile = el.parentElement.getBoundingClientRect();
+      const boxes = [...range.getClientRects()].filter((b) => b.width > 0);
+      return { text: el.textContent, lines: new Set(boxes.map((b) => Math.round(b.top))).size,
+        left: Math.min(...boxes.map((b) => b.left)), right: Math.max(...boxes.map((b) => b.right)),
+        top: Math.min(...boxes.map((b) => b.top)), tile: [tile.left, tile.right] };
+    }));
+
+    for (const id of ['a1', ...Object.keys(SCORES)]) {
+      await page.goto(`${s.base}/quiz/results?attempt=${id}`, { waitUntil: 'load' });
+      await page.waitForSelector('.stats .v');
+      const values = await textBoxes(page.locator('.stats .v'));
+      assert.equal(values.length, 3, `@${width} ${id}: three tiles`);
+      for (const v of values) {
+        assert.equal(v.lines, 1, `@${width} ${id}: "${v.text}" is one line`);
+        assert.ok(v.left >= v.tile[0] - 0.5 && v.right <= v.tile[1] + 0.5, `@${width} ${id}: "${v.text}" stays inside its tile`);
+      }
+      assert.equal(new Set(values.map((v) => Math.round(v.top))).size, 1, `@${width} ${id}: the three tiles share one row`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, `@${width} ${id}: the page is no wider than the phone`);
+    }
+
+    await page.goto(`${s.base}/quiz/history`, { waitUntil: 'load' });
+    await page.waitForSelector('.table td');
+    const scroll = await page.locator('.table-scroll').evaluate((el) => [el.scrollWidth, el.clientWidth]);
+    assert.equal(scroll[0], scroll[1], `@${width}: the history does not scroll sideways`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, `@${width}: history is no wider than the phone`);
+    for (const row of await page.locator('.table tbody tr').all()) {
+      for (const cell of await textBoxes(row.locator('td'))) {
+        assert.ok(cell.left >= -0.5 && cell.right <= width + 0.5, `@${width}: "${cell.text}" is on screen`);
+      }
+    }
+    await context.close();
+  }
 });
 
 test('a set with nothing marked reads Not marked wherever its score shows: results, set card, history', async (t) => {

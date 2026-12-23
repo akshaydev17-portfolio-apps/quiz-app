@@ -232,10 +232,8 @@ function ResultsView() {
             {isMarked(results.attempt.max_score) ? (
               <>
                 <div>
-                  {/* Two unbreakable halves: a narrow column wraps "−4 / 22" before the slash, never inside it. */}
                   <span className="v">
-                    <span className="nw">{formatScore(results.attempt.score)}</span>{' '}
-                    <span className="nw">/ {formatScore(results.attempt.max_score)}</span>
+                    {formatScore(results.attempt.score)} / {formatScore(results.attempt.max_score)}
                   </span>
                   <span className="k">{scoreLabel(results.attempt.provisional)}</span>
                 </div>
