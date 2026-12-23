@@ -199,6 +199,18 @@ test('a status that changes with no mark yet is handed over too, and sets the pa
   assert.equal(poller.delay(), SLOW_MS);
 });
 
+test('one paused answer beside others still being marked keeps the fast pace', async () => {
+  const { server, state, poller, pass } = watch(reading(waiting(1), waiting(2), waiting(3)));
+  poller.start();
+  server.now = reading(waiting(1, 'paused'), waiting(2), waiting(3));
+  await pass(FAST_MS);
+  assert.equal(poller.delay(), FAST_MS);
+  server.now = reading(waiting(1, 'paused'), marked(2), marked(3));
+  await pass(FAST_MS);
+  assert.deepEqual(state.seen.at(-1), server.now);
+  assert.equal(poller.delay(), SLOW_MS);
+});
+
 test('being marked with no change for five minutes slows to once a minute, and a change is fast again', async () => {
   const { server, state, poller, pass } = watch(reading(waiting(1), waiting(2)));
   poller.start();

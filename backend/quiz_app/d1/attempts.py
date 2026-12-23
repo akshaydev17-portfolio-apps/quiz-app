@@ -338,7 +338,7 @@ class D1AttemptRepository(AttemptRepository):
             self._db.prepare(f"{_SELECT} WHERE id = ?").bind(attempt_id),
             self._db.prepare(
                 "SELECT attempt_question_id, status, awarded, max_marks, level, feedback, reason, "
-                "provider, model, failed_at, next_try_at FROM attempt_text_marks WHERE attempt_id = ?"
+                "provider, model, failed_at, next_try_at, claimed_at FROM attempt_text_marks WHERE attempt_id = ?"
             ).bind(attempt_id),
         ])
         return _attempt(results[0].results[0]), {
@@ -347,6 +347,7 @@ class D1AttemptRepository(AttemptRepository):
                 awarded=row["awarded"], max_marks=row["max_marks"], level=row["level"],
                 feedback=row["feedback"], reason=row["reason"], provider=row["provider"],
                 model=row["model"], failed=row["failed_at"] is not None, next_try_at=row["next_try_at"],
+                claimed_at=row["claimed_at"],
             )
             for row in results[1].results
         }

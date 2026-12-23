@@ -130,7 +130,8 @@ def set_intro(
 ) -> dict:
     """``marking_unavailable`` is why written answers could not be marked right now, as a
     taker is told (``not_set_up``, ``paused`` or ``limit_reached``): what the start page
-    warns about. ``None`` when they could be, and for a set with no written question."""
+    warns about. ``None`` when they could be, and when the paper it leads to (the open
+    attempt's, else the set's) has no written question."""
     return {
         "id": info.id,
         "topic": info.topic_name,

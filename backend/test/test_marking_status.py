@@ -40,6 +40,7 @@ from test_marking_recovery import (  # noqa: E402
     NOT_A_VERDICT,
     OUTAGE,
     TIMED_OUT,
+    GoneD1,
     RecoveryCase,
     always,
     in_turn,
@@ -144,6 +145,59 @@ class BeingMarkedTest(StatusCase):
             self.first.end(0)
             await self.idle()
         self.assertEqual(await self.shown(aid), [None] * 7)
+
+    async def test_an_answer_in_flight_is_being_marked_though_the_cap_has_no_room_for_a_second_call(self):
+        await self.add_entry()
+        sid = await self.publish(1)
+        await self.take(1, taker(9), sid)                       # one marked call, to read what a call reserves
+        [first] = await self.ledger()
+        await self.set_cap(first["cost_micros"] + first["reserved_micros"])
+        aid = await self.answer(sid, ME)
+        self.first.hold = True
+        head_start = asyncio.create_task(self.submit(aid, ME, self.invocation(sleep=self.slot_wait)))
+        await self.idle()
+        self.assertEqual(self.first.in_flight(), 1)
+        self.assertEqual(await self.shown(aid), [BEING_MARKED])
+        due = await self.lose_head_start(1, taker(1))           # an answer that would need a new call
+        self.assertEqual(await self.shown(due, taker(1)), [LIMIT_REACHED])
+        self.first.end(0)
+        await head_start
+        self.assertEqual(await self.shown(aid), [None])
+
+    async def test_calls_still_in_flight_are_being_marked_after_one_beside_them_paused_the_model(self):
+        await self.add_entry()
+        aid = await self.answer(await self.publish(5), ME)
+        self.first.hold = True
+        head_start = asyncio.create_task(self.submit(aid, ME, self.invocation(sleep=self.slot_wait)))
+        await self.idle()
+        self.assertEqual(self.first.in_flight(), 5)
+        self.first.end(0, rate_limited(600))
+        await self.idle()
+        self.assertEqual(sorted(await self.shown(aid)), [BEING_MARKED] * 4 + [MARKING_PAUSED])
+        for _ in range(4):
+            self.first.end(0)
+        await head_start
+        self.assertEqual(sorted(await self.shown(aid), key=str), [None] * 4 + [MARKING_PAUSED])
+
+    async def test_a_claim_left_by_a_run_that_was_cut_off_counts_as_held_for_three_minutes_only(self):
+        await self.add_entry()
+        aid = await self.answer(await self.publish(1), ME)
+        gone = GoneD1(self.db)
+        self.first.hold = True
+        head_start = asyncio.create_task(self.submit(aid, ME, self.invocation(gone, sleep=self.slot_wait)))
+        await self.idle()
+        gone.end()
+        self.first.end(0)
+        await head_start
+        self.first.hold = False
+        self.first.answer = always(rate_limited(900))
+        await self.take(1, taker(1))                            # somebody else's call pauses the model
+        self.clock.advance(3 * MIN - 1)
+        self.assertEqual(await self.shown(aid), [BEING_MARKED])
+        self.clock.advance(1)
+        [mark] = await self.marks(aid)
+        self.assertIsNotNone(mark["claim"])
+        self.assertEqual(await self.shown(aid), [MARKING_PAUSED])
 
     async def test_an_unusable_reply_that_will_be_tried_again_is_still_being_marked(self):
         await self.add_entry()
@@ -1019,6 +1073,14 @@ class StartWarningTest(StartWarningCase):
         await self.set_cap(1_900)
         self.assertEqual(await self.warning(sid), LIMIT_REACHED)
         self.assertIsNone(await self.warning(sid, taker(1)))
+
+    async def test_resuming_a_paper_with_a_written_question_the_set_has_since_lost_still_warns(self):
+        sid = await self.publish(1)
+        await self.assert_start_is_not_blocked(sid)
+        await self.db.prepare("DELETE FROM questions WHERE set_id = ? AND kind = 'subjective'").bind(
+            sid).run()                                          # by hand, in place of an admin's edit
+        self.assertEqual(await self.warning(sid), NOT_SET_UP)
+        self.assertIsNone(await self.warning(sid, taker(1)))    # a new start has nothing to mark
 
 
 class StartWarningDailyLimitTest(StartWarningCase):

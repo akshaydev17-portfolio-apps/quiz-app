@@ -60,8 +60,12 @@ mark (`evaluation` is `awaiting` or `unmarked`), and `null` otherwise. It is one
 2. **It waits for a later time (`next_try_at` is in the future) for a reason about marking
    as a whole: that stored `reason`, through `TAKER_STATUS`.** The reason is what the last
    run wrote when it handed the answer back.
-3. **Otherwise (it waits after a call of its own that was lost or brought no usable reply,
-   it is due, or a run holds it): what a run would meet now with this answer**
+3. **A run holds it: `being_marked`.** The stored claim says that its call is out or about to
+   be. A claim counts only while it is younger than the base takeover wait of ADR 0030 (the
+   3 minutes of a first claim, `CUT_OFF_WAITS_MS`). An older one was left by a run that was
+   cut off, and falls to rule 4.
+4. **Otherwise (it waits after a call of its own that was lost or brought no usable reply,
+   or it is due): what a run would meet now with this answer**
    (`marking_now`), and `being_marked` when a call could be made.
 
 | Stored reason of an answer that waits (admin's words) | Taker's status |
@@ -72,15 +76,22 @@ mark (`evaluation` is `awaiting` or `unmarked`), and `null` otherwise. It is one
 | provider rate limit; provider failing; entry refused by provider; marking paused at this model; out of credit at provider; key refused by provider | paused |
 
 "All 5 marking slots busy" and "not reached in this run" are stored on answers that are due
-at the next run, so rule 3 covers them. "Too long to evaluate" is stored only with
+at the next run, so rule 4 covers them. "Too long to evaluate" is stored only with
 `failed_at`, so rule 1 does. A reason that is not in the table, one added later included,
-falls to rule 3.
+falls to rule 4.
 
 The first row of the table is about one answer, not about marking: its wait (up to 16
 minutes after a lost call) can outlast the pause that call caused, while its siblings are
 marked as usual. So a lost call reads *Marking paused* only while its model really is
 paused, and an answer waiting after an unusable reply reads *Marking paused* or *AI marking
 not set up* if marking became unavailable meanwhile.
+
+Rule 3 does not ask `marking_now`, because that says whether a *new* call could be made.
+The spend it reads already holds the reservation of a call in flight, so near the cap an
+answer being marked would read *Marking limit reached*; and when one of five calls in flight
+is refused and pauses the model, the other four are still running and may well succeed. The
+bound is there because the takeover wait grows to 60 minutes for an answer whose run keeps
+being cut off: nothing reads *Being marked* for an hour with nothing running.
 
 A due answer's stored reason is stale by definition: it is due
 because something may have changed (an admin saved a key or an entry, a pause ended, a
@@ -94,7 +105,7 @@ and text (*limit reached*); the first entry left is *paused*
 while its model endpoint's pause runs, and otherwise a call could be made. With every
 entry passed over, the status is the last one's reason, as a run stores it.
 
-Two choices inside rule 3, both accepted:
+Two choices inside rule 4, both accepted:
 
 - **A marked key reads *paused* even when its hourly test call is due.** The key is still
   marked; saying "being marked" for the minute before the test call would be a guess.
@@ -160,7 +171,7 @@ a sixth status for the queue would tell the taker nothing they can act on.
 
 **It only reads.** Beyond what every signed-in request does, it reads the
 attempt, to see whose it is, then the attempt and its marks in one batch and, only while an
-answer is under rule 3, the waiting answers with their questions and the one batch of five
+answer is under rule 4, the waiting answers with their questions and the one batch of five
 reads that `marking_now` needs. It does not start a run, does not
 schedule one for after the response, and does not close an attempt whose time ran out
 (it uses the read that never expires one). Watching a page therefore cannot spend the
@@ -205,10 +216,10 @@ each a Worker request of a few D1 reads. At the slow pace it is one a minute.
 
 ### The warning before a quiz is started
 
-`GET /sets/{id}` carries `marking_unavailable`: `null` for a set with no written
+`GET /sets/{id}` carries `marking_unavailable`: `null` when there is no written
 question and when a call could be made for this person now, else `not_set_up`, `paused`
 or `limit_reached`, from the same `marking_now`. Nothing is typed yet, so it is judged with
-the set's own written questions (on Resume, those of the paper already started), each at
+the set's own written questions (on Resume, those of the paper already started, whatever the set holds by now), each at
 the most a run could reserve for it: the longest answer a taker may type. It is
 `limit_reached` when the cap has no room for at least one of them. **The trade-off:** at the
 edge of a cap it may warn slightly early, when shorter answers would still be marked; it is
@@ -272,7 +283,9 @@ answer, and stops asking when the marking read answers 404.
   database, with a stand-in in place of the model, named as one in the file. Each stored
   cause and its status, before and after the first run; an answer that keeps losing its
   call, while its model is paused and while its siblings are marked; a cap with room for an
-  empty call but not for the real one; a mark saved between any two reads of a request; the mix of statuses in one
+  empty call but not for the real one; a mark saved between any two reads of a request; answers a run
+  holds, at the edge of the cap, beside a call that paused the model, and after their run
+  was cut off; the mix of statuses in one
   attempt; the JSON of every taker read in each state; the score through each mix on all
   four reads; 40 polls with answers due and an entry ready, asserting no row changed, no
   ledger row, no stand-in call and nothing left for after the response; the start warning

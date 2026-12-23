@@ -292,6 +292,9 @@ class TextMark:
     #: When background marking may next try an awaiting answer (``None``: now). It is in the
     #: future only while the answer waits for a later time, for the stored ``reason``.
     next_try_at: int | None = None
+    #: When the run that holds the answer claimed it (``None``: no run holds it). A run that
+    #: was cut off leaves it behind.
+    claimed_at: int | None = None
 
     @property
     def standing(self) -> str:

@@ -83,6 +83,7 @@ from uuid import uuid4
 
 from ..clock import Clock
 from ..d1.evaluations import (
+    CUT_OFF_WAITS_MS,
     LOST_CALL_LIMIT,
     REFUSED_BUSY,
     REFUSED_CAP,
@@ -591,9 +592,13 @@ class EvaluationService:
         * Waiting for a later time (``next_try_at`` ahead) for a reason about marking as a
           whole: that reason, stored at its hand-back, decides (``TAKER_STATUS``). Whatever
           ends such a wait early also makes the answer due, so the reason is current.
-        * Waiting after a call of its own that was lost or brought no usable reply, due, or
-          held by a run (a claim sets ``next_try_at`` to its own time): the stored reason
-          says nothing about marking now. So it reads as what marking could do with this
+        * Held by a run: ``BEING_MARKED``. Its call is out or about to be, so whether a new
+          one could be made says nothing about it. A claim counts only while it is younger
+          than the first of ``CUT_OFF_WAITS_MS``, which is longer than any run can hold one:
+          an older one was left behind by a run that was cut off, and its answer reads as a
+          due one does.
+        * Waiting after a call of its own that was lost or brought no usable reply, or due:
+          the stored reason says nothing about marking now. So it reads as what marking could do with this
           very answer right now (``marking_now``), and ``BEING_MARKED`` when a call could be
           made: it is tried by itself at its own time.
 
@@ -606,6 +611,8 @@ class EvaluationService:
                 continue
             if mark.failed:
                 statuses[question_id] = COULD_NOT_BE_MARKED
+            elif mark.claimed_at is not None and now - mark.claimed_at < CUT_OFF_WAITS_MS[0]:
+                statuses[question_id] = BEING_MARKED
             elif mark.next_try_at is not None and mark.next_try_at > now and mark.reason in TAKER_STATUS:
                 statuses[question_id] = TAKER_STATUS[mark.reason]
             else:
