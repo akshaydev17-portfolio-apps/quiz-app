@@ -383,8 +383,9 @@ export default function EvaluatorsPage() {
               </div>
               <p className="ev-lede">
                 <b>{state.queue.awaiting}</b> written {state.queue.awaiting === 1 ? 'answer' : 'answers'} awaiting
-                evaluation · <b>{state.queue.unmarked}</b> couldn’t be marked (not scored 0; only a re-run tries
-                {' '}{state.queue.unmarked === 1 ? 'it' : 'them'} again) · <b>{state.queue.flagged}</b> flagged for
+                evaluation · <b>{state.queue.unmarked}</b> couldn’t be marked (not scored 0; a re-run tries
+                {' '}{state.queue.unmarked === 1 ? 'it' : 'them'} again, and saving a key or an entry, or a check that
+                passes, does so after a “provider error”) · <b>{state.queue.flagged}</b> flagged for
                 review (scored 0 by an earlier version, and kept so).
               </p>
               {reasons.length > 0 && (

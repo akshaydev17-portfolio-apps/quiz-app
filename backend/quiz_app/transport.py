@@ -1,7 +1,8 @@
 """The one outbound-HTTP shape every provider adapter and billing reader uses.
 
-``send(method, url, headers, body, timeout_s)`` returns an ``HttpResponse`` and raises on a
-network failure or timeout. The Worker's ``send`` is ``worker_http.worker_send`` (the
+``send(method, url, headers, body, timeout_s)`` returns an ``HttpResponse``. It raises
+``TimeoutError`` when the call ran out of its own time (``timeout_s``), and anything else
+for any other failure of the network: marking treats the two differently (ADR 0030). The Worker's ``send`` is ``worker_http.worker_send`` (the
 runtime's ``fetch``); ``urllib_send`` serves ``local_server.py`` and dev tools; tests pass
 their own. Keys and tokens travel only in ``headers`` (or a form ``body`` for an OAuth token
 request), never in a URL, and nothing here logs.
@@ -29,7 +30,8 @@ class HttpResponse:
 
 
 HttpSend = Callable[[str, str, dict, "str | None", float], Awaitable[HttpResponse]]
-"""``send(method, url, headers, body, timeout_s)``. Raises on a network failure or timeout."""
+"""``send(method, url, headers, body, timeout_s)``. Raises ``TimeoutError`` when ``timeout_s``
+ran out, anything else when the network failed."""
 
 
 async def urllib_send(method: str, url: str, headers: dict, body: str | None, timeout_s: float) -> HttpResponse:
@@ -45,6 +47,10 @@ async def urllib_send(method: str, url: str, headers: dict, body: str | None, ti
                 status, raw, got = response.status, response.read(), response.headers
         except urllib.error.HTTPError as e:
             status, raw, got = e.code, e.read(), e.headers
+        except urllib.error.URLError as e:
+            if isinstance(e.reason, TimeoutError):  # urllib wraps one that struck before the reply
+                raise e.reason from None
+            raise
         kept = {h: got.get(h) for h in KEPT_HEADERS if got.get(h)}
         return HttpResponse(status, kept, raw.decode("utf-8", "replace"))
 

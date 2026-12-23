@@ -350,16 +350,14 @@ class D1AttemptRepository(AttemptRepository):
 
     async def written_standing(self, email: str) -> dict[str, WrittenStanding]:
         """The written answers of each of the person's attempts that have no mark: still
-        awaiting evaluation, and "couldn't be marked" (``failed_at`` set), with what those
-        were out of."""
+        awaiting evaluation, and "couldn't be marked" (``failed_at`` set)."""
         rows = (await self._db.prepare(
-            "SELECT m.attempt_id, SUM(m.failed_at IS NULL) AS awaiting, SUM(m.failed_at IS NOT NULL) AS unmarked, "
-            "SUM(CASE WHEN m.failed_at IS NOT NULL THEN m.max_marks ELSE 0 END) AS unmarked_marks "
+            "SELECT m.attempt_id, SUM(m.failed_at IS NULL) AS awaiting, SUM(m.failed_at IS NOT NULL) AS unmarked "
             "FROM attempt_text_marks m JOIN attempts a ON a.id = m.attempt_id "
             "WHERE a.user_email = ? AND m.status = ? GROUP BY m.attempt_id"
         ).bind(email, AWAITING).all()).results
         return {
-            row["attempt_id"]: WrittenStanding(row["awaiting"], row["unmarked"], row["unmarked_marks"])
+            row["attempt_id"]: WrittenStanding(row["awaiting"], row["unmarked"])
             for row in rows
         }
 

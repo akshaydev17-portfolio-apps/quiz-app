@@ -188,7 +188,7 @@ class AttemptService:
                 await self._finish(attempt, "submitted", now)
             attempt = await self._attempts.get(attempt_id)
         if self._evaluation is not None:
-            head_start = self._evaluation.evaluate(attempt, "submit", quota_exempt)
+            head_start = self._evaluation.evaluate(attempt, quota_exempt)
             if self._after is None:
                 await head_start
             else:

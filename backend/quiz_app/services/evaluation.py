@@ -20,7 +20,8 @@ One run:
 1. claims answers (``D1EvaluationRepository.claim``), each on its own row, so two runs
    never send the same answer. It claims no more than it has room to mark (``_BUDGET``);
    the rest stay as they were. A claim whose run never finished can be taken over after
-   ``CLAIM_STALE_MS``, and that counts on the answer as a call lost;
+   3 minutes, and after longer each time it happens to the same answer
+   (``CUT_OFF_WAITS_MS``); that never counts towards "couldn't be marked";
 2. reads the routing state once: the admin's ordered entries (a key and a model each),
    the keys, this month's spend, today's count for the daily quotas, and which endpoints
    are paused;
@@ -46,14 +47,17 @@ A valid verdict                                marked                 failures o
 Unusable reply: declined, cut off at           counted                failures over
 ``max_tokens``, no valid verdict               (``BAD_REPLY_LIMIT``)
 429, or 500 to 599                             waits, not counted     endpoint paused
-Timeout, no connection, unreadable body,       counted                endpoint paused
-another 4xx                                    (``LOST_CALL_LIMIT``)
+No connection or a lost one, 404 or another    waits, not counted     endpoint paused
+status about the entry
+Timeout, unreadable body, a status about the   counted                endpoint paused
+request (400, 413, 422)                        (``LOST_CALL_LIMIT``)
 Key refused (401, 403), no credit (402, the    goes to the next       key marked
 spend-limit 429)                               entry, not counted
 =============================================  =====================  ===================
 
 An answer that reaches a limit "couldn't be marked" (``failed_at``): no award is written,
-it is never scored 0, and background marking leaves it alone. A paused endpoint takes no
+it is never scored 0, and background marking leaves it alone. When the admin saves a key or
+an entry, or a check passes, one that failed for its calls lost is tried again. A paused endpoint takes no
 marking call from any run, and its answers wait for it: they do not go to the next entry.
 After its pause it takes one call at a time until one succeeds. A marked key takes one
 test call an hour, and only while an answer is waiting for it. Nothing here calls a model
@@ -75,6 +79,7 @@ from uuid import uuid4
 
 from ..clock import Clock
 from ..d1.evaluations import (
+    LOST_CALL_LIMIT,
     REFUSED_BUSY,
     REFUSED_CAP,
     REFUSED_KEY,
@@ -99,7 +104,9 @@ from ..d1.evaluations import (
 )
 from ..errors import Forbidden
 from ..evaluators import (
+    HTTP_ERROR,
     KEY_REFUSED,
+    NETWORK,
     OUT_OF_CREDIT,
     REFUSAL,
     TRUNCATED,
@@ -126,13 +133,6 @@ SUBMIT, RERUN, CHECK = "submit", "rerun", "check"
 SWEEP = "sweep"
 """The sweep, as a kind of run. Its calls are recorded with trigger ``submit``: a call the
 taker's submit caused, made after the response."""
-
-CLAIM_STALE_MS = 3 * 60 * 1000
-"""A claim older than this belongs to a run that never finished (the Worker was cut off)
-and any run may take it over. Longer than any run can hold a claim: a run starts no call
-after its deadline (``_DEADLINE_MS``, 60 s at most), a wait for a slot is one ask every
-``SLOT_WAIT_S``, and a call ends within ``rubric.TIMEOUT_S``. A late reply from the run
-that lost the claim cannot save or hand back: both are written under the claim."""
 
 RETRY_UNUSABLE_MS = 60 * 60 * 1000
 """A key marked out of credit or refused is passed over for this long, then takes one test
@@ -192,7 +192,9 @@ RERUN_DEADLINE_MS = 60_000
 work that outlives the response 30 seconds after it
 (https://developers.cloudflare.com/workers/runtime-apis/context/), so a head start's last
 call starts by 8 s and has ended, and been saved, by about 26 s. A sweep must be over before
-the next but one begins; a re-run before its claims could be taken for stale."""
+the next but one begins; a re-run before its claims could be taken for left behind
+(``CUT_OFF_WAITS_MS``, 3 minutes at first: a run starts no call after its deadline, and a
+call ends within ``rubric.TIMEOUT_S``)."""
 
 _DEADLINE_MS = {SUBMIT: HEAD_START_DEADLINE_MS, SWEEP: SWEEP_DEADLINE_MS, RERUN: RERUN_DEADLINE_MS}
 
@@ -202,14 +204,14 @@ BAD_REPLY_LIMIT = 3
 BAD_REPLY_WAITS_MS = (60_000, 5 * 60_000)
 """How long an answer waits after its first and its second unusable reply."""
 
-LOST_CALL_LIMIT = 6
-"""Calls with no usable response one answer may have, a run cut off while holding it
-included. The sixth makes it "couldn't be marked". These may have been billed (the
-reservation is kept as spend), which is why they are counted."""
+REQUEST_REFUSED = (400, 413, 422)
+"""Statuses that refuse the request itself, so perhaps this one answer: counted on it as a
+call lost, so that it can neither loop nor hold the others up for good. Every other refusal
+that is not for the key or for credit is about the entry or the provider."""
 
 LOST_CALL_WAITS_MS = (60_000, 2 * 60_000, 4 * 60_000, 8 * 60_000, 16 * 60_000)
-"""How long an answer waits after each call with no usable response, never less than its
-endpoint's pause."""
+"""How long an answer waits after each call lost, never less than its endpoint's pause. The
+sixth (``LOST_CALL_LIMIT``) makes it "couldn't be marked"."""
 
 ENDPOINT_BACKOFF = Backoff(
     first_ms=60_000, max_ms=60 * 60_000, long_after_ms=24 * 60 * 60_000, long_wait_ms=6 * 60 * 60_000,
@@ -236,11 +238,11 @@ QUOTA_GLOBAL = "daily limit for the site reached"
 PROVIDER_ERROR = "provider error"
 RATE_LIMITED = "provider rate limit, marking paused"
 PROVIDER_DOWN = "provider failing, marking paused"
+ENTRY_REFUSED = "entry refused by provider (check its model and address), marking paused"
 PAUSED = "marking paused at this model"
 CUT_OFF = "reply cut off"
 BUSY = "all 5 marking slots busy"
 NOT_REACHED = "not reached in this run"
-RUN_CUT_OFF = "marking run cut off"
 INVALID_REPLY = "invalid reply"
 REFUSED = "model declined"
 TOO_LONG = "too long to evaluate"
@@ -312,8 +314,9 @@ class _Walk:
 class _Back:
     """Why a claimed answer is handed back, and when it may be tried again: at ``until``
     (``None``: at the next run), never before ``endpoint``'s pause ends, and, when it was
-    passed over for marked keys (``keys``), at the earliest of their test calls, or at
-    once if one of them has been cleared by the time the run hands back."""
+    passed over for marked keys (``keys``), no later than the earliest of their test calls.
+    One woken while the run held it is due at once whatever this says
+    (``D1EvaluationRepository.release``)."""
 
     reason: str
     until: int | None = None
@@ -459,7 +462,7 @@ class EvaluationService:
 
     # -- marking -------------------------------------------------------------
 
-    async def evaluate(self, attempt: Attempt, trigger: str = SUBMIT, quota_exempt: bool = False) -> None:
+    async def evaluate(self, attempt: Attempt, quota_exempt: bool = False) -> None:
         """The head start: mark what the attempt has due, as far as one run has room and
         time. Never raises."""
         if attempt.subjective_marks is None or attempt.is_open:
@@ -493,13 +496,12 @@ class EvaluationService:
     async def _run(self, kind: str, attempt: Attempt | None, quota_exempt: bool) -> int:
         """One marking run. Returns how many attempts it claimed answers of."""
         now = self._clock.now_ms()
-        stale_before = now - CLAIM_STALE_MS
-        if kind == SWEEP and not await self._repo.due(now, stale_before):
+        if kind == SWEEP and not await self._repo.due(now):
             return 0
         token = uuid4().hex
         budget = _BUDGET[kind]
         claimed = await self._repo.claim(
-            token, now, budget // CALL_SUBREQUESTS, attempt.id if attempt else None, stale_before, rerun=kind == RERUN)
+            token, now, budget // CALL_SUBREQUESTS, attempt.id if attempt else None, rerun=kind == RERUN)
         if not claimed:
             return 0
         global_limit = None if kind == RERUN else self._settings.global_daily
@@ -546,19 +548,12 @@ class EvaluationService:
         return self._settings.user_daily
 
     def _can_be_sent(self, run: _Run, answer: ClaimedAnswer, now: int) -> bool:
-        """True when a call may be made for the answer. One too large to ever send, or one
-        whose counts are already at a limit (a run was cut off while holding it once too
-        often), "couldn't be marked": it is handed back so, with no call."""
-        if not fits(_item(answer)):
-            why = TOO_LONG
-        elif answer.lost_calls >= LOST_CALL_LIMIT:
-            why = RUN_CUT_OFF
-        elif answer.bad_replies >= BAD_REPLY_LIMIT:
-            why = INVALID_REPLY
-        else:
+        """True when a call may be made for the answer. One too large to ever send "couldn't
+        be marked": it is handed back so, with no call."""
+        if fits(_item(answer)):
             return True
-        run.handed_back[(answer.attempt_id, answer.question_id)] = _Back(why, failed_at=now)
-        self._gave_up(why)
+        run.handed_back[(answer.attempt_id, answer.question_id)] = _Back(TOO_LONG, failed_at=now)
+        self._gave_up(TOO_LONG)
         return False
 
     def _gave_up(self, reason: str) -> None:
@@ -567,17 +562,13 @@ class EvaluationService:
 
     def _hand_back(self, run: _Run | None, attempt_id: str, question_id: int, back: _Back) -> HandBack:
         """The hand-back to store, with its time settled now, at the end of the run: an
-        answer that was passed over for marked keys is due at once if one of them has been
-        cleared since (its test call worked), else at the earliest of their test calls."""
+        answer that was passed over for marked keys is due by the earliest of their test
+        calls. (A key cleared since has woken the answer in the store.)"""
         until = back.until
         if back.keys and run is not None:
-            marked = [run.keys[k] for k in back.keys if k in run.keys and run.keys[k].unusable]
-            if len(marked) < len(back.keys):
-                until = None
-            else:
-                due = min((k.unusable_at + RETRY_UNUSABLE_MS for k in marked if k.unusable_at is not None),
-                          default=None)
-                until = due if until is None or (due is not None and due < until) else until
+            tests = [run.keys[k].unusable_at + RETRY_UNUSABLE_MS for k in back.keys
+                     if run.keys[k].unusable_at is not None]
+            until = min(tests if until is None else [*tests, until], default=None)
         return HandBack(attempt_id, question_id, back.reason, next_try_at=until, endpoint=back.endpoint,
                         lost_calls=back.lost_calls, failed_at=back.failed_at)
 
@@ -704,7 +695,7 @@ class EvaluationService:
                 # Refused for the key or for credit: nothing was billed. Mark the key and go
                 # on down the list; the endpoint itself answered, so it is not paused.
                 run.keys[key.id] = replace(key, unusable=reply.outcome, unusable_at=now)
-                await self._repo.settle(call, settlement, KeyMark(key.id, reply.outcome, now))
+                await self._repo.settle(call, settlement, KeyMark(key.id, key.sealed_key, reply.outcome, now))
                 passed.over(UNUSABLE_REASONS[reply.outcome], key=key.id)
                 continue
             if not reply.answered:
@@ -712,7 +703,7 @@ class EvaluationService:
                 return None
             key_mark = None
             if key.unusable:  # the test call worked: the key has credit again
-                key_mark = KeyMark(key.id, None, None)
+                key_mark = KeyMark(key.id, key.sealed_key, None, None)
                 run.keys[key.id] = replace(key, unusable=None, unusable_at=None)
             run.answered(entry)
             run.resumed(endpoint, now)
@@ -748,14 +739,20 @@ class EvaluationService:
     async def _no_response(self, run: _Run, answer: ClaimedAnswer, call: str, settlement: Settlement,
                            reply: EvaluatorReply, endpoint: str, now: int) -> None:
         """Settle a call that brought nothing to judge, pause its endpoint for everyone and
-        hand its answer back, in one transaction. A 429 or a 5xx is the provider limiting or
-        failing: the answer is not at fault and waits for the endpoint, uncounted. Anything
-        else (a timeout, no connection, an unreadable body, an adapter that raised, another
-        4xx) may have been billed or may be this answer's own, so it counts on the answer."""
+        hand its answer back, in one transaction. When the provider is limiting, failing or
+        out of reach, or refuses the entry (a wrong model or address), the answer is not at
+        fault and waits for the endpoint, uncounted. A timeout, an unreadable body, an
+        adapter that raised, or a refusal of the request itself (``REQUEST_REFUSED``) may
+        be this answer's own doing, so it counts on the answer."""
         status = reply.http_status
         retry_after_ms = math.ceil((reply.retry_after_s or 0) * 1000)
-        if status == 429 or (status is not None and 500 <= status <= 599):
-            reason = RATE_LIMITED if status == 429 else PROVIDER_DOWN
+        if reply.outcome == NETWORK or (reply.outcome == HTTP_ERROR and status not in REQUEST_REFUSED):
+            if status == 429:
+                reason = RATE_LIMITED
+            elif status is None or 500 <= status <= 599:
+                reason = PROVIDER_DOWN
+            else:
+                reason = ENTRY_REFUSED
             back = HandBack(answer.attempt_id, answer.question_id, reason, endpoint=endpoint)
         else:
             reason = PROVIDER_ERROR

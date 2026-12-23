@@ -302,23 +302,17 @@ UNMARKED = "unmarked"
 @dataclass(frozen=True)
 class WrittenStanding:
     """An attempt's written answers that have no mark: how many are still ``awaiting`` the
-    evaluator, how many it ``unmarked`` ("couldn't be marked"), and what those were out
-    of (``unmarked_marks``)."""
+    evaluator, and how many are ``unmarked`` ("couldn't be marked")."""
 
     awaiting: int = 0
     unmarked: int = 0
-    unmarked_marks: float = 0
 
 
-def score_standing(score: float, max_score: float, written: WrittenStanding) -> tuple[float, float, bool]:
-    """What an attempt's score reads as, given its written answers without a mark: (score,
-    out of, provisional). The one place that decides what a "couldn't be marked" answer
-    does to a score (ADR 0030), for the results page and the history alike.
-
-    As decided: it counts like a waiting answer. Nothing is written for it (never a 0 as a
-    mark), its marks stay in what the score is out of, and the score stays provisional
-    ("so far") while any answer is awaiting or could not be marked.
-
-    The alternative, taking its marks out of the total, is this function and nothing else:
-    ``return score, max_score - written.unmarked_marks, written.awaiting > 0``."""
-    return score, max_score, written.awaiting > 0 or written.unmarked > 0
+def score_is_provisional(written: WrittenStanding) -> bool:
+    """May an attempt's score still change, given its written answers without a mark? The one
+    place that decides what a "couldn't be marked" answer does to a score (ADR 0030), for
+    the results page and the history alike: it counts like a waiting answer. Nothing is
+    written for it (never a 0 as a mark), its marks stay in what the score is out of, and
+    the score stays provisional ("so far") while any answer is awaiting or could not be
+    marked."""
+    return written.awaiting > 0 or written.unmarked > 0

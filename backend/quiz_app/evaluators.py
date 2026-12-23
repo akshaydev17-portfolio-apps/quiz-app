@@ -46,7 +46,8 @@ from .transport import REQUEST_ID_HEADERS, RETRY_AFTER_HEADER, HttpResponse, Htt
 
 __all__ = [
     "ANTHROPIC_VERSION", "EFFORT", "REQUEST_ID_HEADERS", "HttpResponse", "HttpSend", "urllib_send",
-    "OK", "REFUSAL", "TRUNCATED", "OUT_OF_CREDIT", "KEY_REFUSED", "EvaluatorReply", "Evaluator",
+    "OK", "REFUSAL", "TRUNCATED", "OUT_OF_CREDIT", "KEY_REFUSED", "HTTP_ERROR", "NETWORK", "TIMEOUT",
+    "EvaluatorReply", "Evaluator",
     "SPEND_LIMIT_CODE", "RETRY_AFTER_MAX_S", "retry_after_seconds", "failure_outcome",
     "MessagesApiEvaluator", "Field", "ProviderSpec", "PROVIDERS", "FAKE", "FAKE_LABEL",
     "fake_provider", "FakeEvaluator", "foundry_messages_url", "key_hint", "model_endpoint",
@@ -71,7 +72,10 @@ OK, REFUSAL, TRUNCATED = "ok", "refusal", "truncated"
 #: The provider refused the key's account for want of credit, or refused the key itself.
 #: Neither is billed; both mark the key and send marking down the list.
 OUT_OF_CREDIT, KEY_REFUSED = "out_of_credit", "key_refused"
-NO_ANSWER = ("http_error", "network", "bad_envelope", "error", OUT_OF_CREDIT, KEY_REFUSED)
+#: No response: the call ran out of its own time (``TIMEOUT``), or the connection could not
+#: be made or was lost (``NETWORK``). ``HTTP_ERROR`` is any other response but a 200.
+HTTP_ERROR, NETWORK, TIMEOUT = "http_error", "network", "timeout"
+NO_ANSWER = (HTTP_ERROR, NETWORK, TIMEOUT, "bad_envelope", "error", OUT_OF_CREDIT, KEY_REFUSED)
 
 
 @dataclass(frozen=True)
@@ -160,7 +164,7 @@ def failure_outcome(status: int, text: str) -> str:
         return OUT_OF_CREDIT
     if status in (401, 403) or kind in ("authentication_error", "permission_error"):
         return KEY_REFUSED
-    return "http_error"
+    return HTTP_ERROR
 
 
 class MessagesApiEvaluator(Evaluator):
@@ -208,8 +212,9 @@ class MessagesApiEvaluator(Evaluator):
         started = self._clock_ms()
         try:
             response = await self._send("POST", self._url, headers, json.dumps(body), timeout_s)
-        except Exception:  # network failure or timeout: the provider may still have billed
-            return EvaluatorReply("network", latency_ms=self._clock_ms() - started, usage_unknown=True)
+        except Exception as e:  # either way the provider may still have billed
+            return EvaluatorReply(TIMEOUT if isinstance(e, TimeoutError) else NETWORK,
+                                  latency_ms=self._clock_ms() - started, usage_unknown=True)
         latency = self._clock_ms() - started
         request_id = next((response.headers[h] for h in REQUEST_ID_HEADERS if response.headers.get(h)), None)
         if response.status != 200:

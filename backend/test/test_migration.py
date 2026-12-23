@@ -987,7 +987,7 @@ class PerQuestionMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
         repo = D1EvaluationRepository(db)
         # The claim the old Worker left is stale; a re-run takes it over, marks it, and the
         # score becomes the sum of the stored rows: 2 for the choice question, 3 + 0 + 2.
-        [answer] = await repo.claim("new-claim", 6200 + 11 * 60_000, 12, None, 6200 + 60_000)
+        [answer] = await repo.claim("new-claim", 6200 + 11 * 60_000, 12)
         self.assertEqual((answer.attempt_id, answer.question_id), ("written", 902))
         await repo.save_mark(MarkToSave("written", 902, "new-claim", "marked", 2.0, 700_000, level=2, feedback="Half."))
         self.assertEqual(await self.rows("SELECT score, max_score FROM attempts WHERE id = 'written'", db=db),
@@ -1053,13 +1053,14 @@ class PerQuestionMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
 
 
 class MarkingRecoveryMigrationTest(unittest.IsolatedAsyncioTestCase):
-    """0014 adds four columns, one table and two indexes (ADR 0030). No answer, mark, attempt
+    """0014 adds five columns, one table and two indexes (ADR 0030). No answer, mark, attempt
     or ledger row that exists is changed; an answer that was already awaiting is due at once
     for background marking; a 0 that was flagged before stays a flagged 0; and the Worker
     from before it keeps working."""
 
     FILE = "0014_marking_recovery.sql"
-    ADDED = {"attempt_text_marks": {"next_try_at": None, "bad_replies": 0, "lost_calls": 0, "failed_at": None}}
+    ADDED = {"attempt_text_marks": {"next_try_at": None, "bad_replies": 0, "lost_calls": 0, "cut_offs": 0,
+                                    "failed_at": None}}
     CLAIMED_AT = 6200          # when the old Worker's run claimed answer 902, and was cut off
 
     def database(self, migrated: bool = True) -> SqliteD1:
@@ -1079,7 +1080,7 @@ class MarkingRecoveryMigrationTest(unittest.IsolatedAsyncioTestCase):
     async def rows(self, sql, *params, db=None):
         return [dict(r) for r in (await (db or self.db).prepare(sql).bind(*params).all()).results]
 
-    async def test_it_is_four_added_columns_one_table_and_two_indexes_and_nothing_else(self):
+    async def test_it_is_five_added_columns_one_table_and_two_indexes_and_nothing_else(self):
         async def schema(db):
             objects = await self.rows("SELECT type, name, tbl_name, sql FROM sqlite_master", db=db)
             definitions = {(o["type"], o["name"], o["tbl_name"]): o["sql"] for o in objects}
@@ -1109,7 +1110,8 @@ class MarkingRecoveryMigrationTest(unittest.IsolatedAsyncioTestCase):
             {"cid": len(marks), "name": "next_try_at", "notnull": 0, "dflt_value": None, **column},
             {"cid": len(marks) + 1, "name": "bad_replies", "notnull": 1, "dflt_value": "0", **column},
             {"cid": len(marks) + 2, "name": "lost_calls", "notnull": 1, "dflt_value": "0", **column},
-            {"cid": len(marks) + 3, "name": "failed_at", "notnull": 0, "dflt_value": None, **column},
+            {"cid": len(marks) + 3, "name": "cut_offs", "notnull": 1, "dflt_value": "0", **column},
+            {"cid": len(marks) + 4, "name": "failed_at", "notnull": 0, "dflt_value": None, **column},
         ])
         self.assertEqual(
             [(c["name"], c["type"], c["notnull"], c["pk"]) for c in await self.rows("PRAGMA table_info(evaluation_endpoints)")],
@@ -1137,7 +1139,7 @@ class MarkingRecoveryMigrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.rows("PRAGMA foreign_key_check"), [])
 
     async def test_the_counts_are_never_negative_and_never_null(self):
-        for column in ("bad_replies", "lost_calls"):
+        for column in ("bad_replies", "lost_calls", "cut_offs"):
             for value, message in ((-1, "CHECK constraint failed"), (None, "NOT NULL constraint failed")):
                 with self.assertRaises(sqlite3.IntegrityError) as caught:
                     await self.db.prepare(
@@ -1182,11 +1184,11 @@ class MarkingRecoveryMigrationTest(unittest.IsolatedAsyncioTestCase):
         api, stand_in = self.worker(self.db, self.CLAIMED_AT + 181_000)
         self.assertEqual(await api.sweep(), 1)
         self.assertEqual(len(stand_in.calls), 1)
-        [mark] = await self.rows("SELECT status, awarded, level, claim, tries, lost_calls, failed_at, next_try_at "
+        [mark] = await self.rows("SELECT status, awarded, level, claim, tries, lost_calls, cut_offs, failed_at, next_try_at "
                                  "FROM attempt_text_marks WHERE attempt_question_id = 902")
-        self.assertEqual({k: mark[k] for k in ("status", "claim", "tries", "lost_calls", "failed_at", "next_try_at")},
-                         {"status": "marked", "claim": None, "tries": 1, "lost_calls": 1, "failed_at": None,
-                          "next_try_at": None})
+        self.assertEqual({k: mark[k] for k in ("status", "claim", "tries", "lost_calls", "cut_offs", "failed_at", "next_try_at")},
+                         {"status": "marked", "claim": None, "tries": 1, "lost_calls": 0, "cut_offs": 1,
+                          "failed_at": None, "next_try_at": None})
         self.assertEqual(mark["awarded"], mark["level"])       # out of 4, one mark a level
         self.assertEqual(await self.rows("SELECT score, max_score FROM attempts WHERE id = 'written'"),
                          [{"score": 2.0 + 3.0 + 0.0 + mark["awarded"], "max_score": 15.0}])

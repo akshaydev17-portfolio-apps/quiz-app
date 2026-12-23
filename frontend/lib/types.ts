@@ -195,7 +195,7 @@ export type AdminEvaluators = {
   entries: EvaluatorEntry[];            // in routing order: marking takes the first that can take the call
   defaults: { monthly_cap_usd: number };
   price_presets: PricePreset[];
-  /** `unmarked`: answers that couldn't be marked, which only a re-run tries again. */
+  /** `unmarked`: answers that couldn't be marked, which background marking leaves alone. */
   queue: { awaiting: number; flagged: number; awaiting_reasons: Record<string, number>;
            unmarked: number; unmarked_reasons: Record<string, number> };
   quotas: { per_user_daily: number; global_daily: number; calls_today: number };

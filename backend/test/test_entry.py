@@ -146,11 +146,45 @@ class WorkerPostTest(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual((got.status, got.headers, got.text), (200, {"request-id": "req_42"}, '{"ok": true}'))
 
+    async def test_its_own_timeout_is_told_apart_from_any_other_failure(self):
+        class JsError(Exception):
+            """What ``fetch`` rejects with, whatever went wrong."""
+
+        async def fetch(url, init):
+            raise JsError("the operation failed")
+
+        aborted = types.SimpleNamespace(aborted=True, reason=types.SimpleNamespace(name="TimeoutError"))
+        for signal, raised in ((aborted, TimeoutError), (types.SimpleNamespace(aborted=False), JsError)):
+            with self.subTest(raised=raised.__name__):
+                self.worker_http.fetch = fetch
+                self.worker_http.AbortSignal = types.SimpleNamespace(timeout=lambda ms: signal)
+                with self.assertRaises(raised):
+                    await self.worker_http.worker_send("POST", "https://api.example/v1/messages", {}, "{}", 1.0)
+
     async def test_a_get_sends_no_body(self):
         await self.worker_http.worker_send("GET", "https://management.example/budget", {"authorization": "b"},
                                            None, 10.0)
         [(_, init)] = self.sent
         self.assertEqual((init["method"], "body" in init), ("GET", False))
+
+
+class UrllibSendTest(unittest.IsolatedAsyncioTestCase):
+    """The local server's transport, against a socket on this machine: nothing leaves it."""
+
+    async def test_its_own_timeout_is_told_apart_from_a_refused_connection(self):
+        import socket
+
+        from quiz_app.transport import urllib_send
+
+        listening = socket.create_server(("127.0.0.1", 0))     # takes the connection and never replies
+        self.addCleanup(listening.close)
+        url = f"http://127.0.0.1:{listening.getsockname()[1]}/"
+        with self.assertRaises(TimeoutError):
+            await urllib_send("POST", url, {}, "{}", 0.05)
+        listening.close()
+        with self.assertRaises(OSError) as refused:
+            await urllib_send("POST", url, {}, "{}", 5.0)
+        self.assertNotIsInstance(refused.exception, TimeoutError)
 
 
 class FetchTest(unittest.IsolatedAsyncioTestCase):

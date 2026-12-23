@@ -206,8 +206,9 @@ Once a key and an entry exist, answers that waited are marked by themselves: sav
 a key, an entry or a cap makes them due, and the Worker's scheduled job marks up to
 13 a minute ([ADR 0030](adr/0030-marking-runs-in-the-background-and-recovers-by-itself.md)).
 **Re-run awaiting evaluations** on the same page does the same at once, up to 12
-answers a press, and is the only thing that tries an answer that "couldn't be marked"
-again.
+answers a press, and also tries every answer that "couldn't be marked" again. Saving a
+key or an entry, or a **Check now** that passes, does that only for the ones whose reason
+is `provider error`.
 
 **Rotating a key**: make the new key at the provider, **Replace** it on the admin
 page, press **Check now**, then disable the old key at the provider. **A suspected
@@ -397,9 +398,9 @@ cryptography`; a dev-only dependency, the Worker uses Web Crypto) under
 which loses stored keys on restart. For a real provider, use a separate dev key with
 a tiny spend limit, never the production key. Tests always use the fake.
 
-The local server marks in the background as the Worker does: after the submit's
-response, and from a sweep on a thread every `SWEEP_SECONDS` (default 60; `0` switches
-it off, and then only a submit or the admin re-run marks).
+The local server marks as the Worker does, with one difference: a submit's head start
+runs before the response, not after it, so a submit there waits for its marking. A sweep
+on a thread, every 60 seconds, stands in for the cron trigger.
 
 Frontend, pointed at that server:
 
@@ -564,9 +565,11 @@ Within about two minutes every answer must be marked, the first ten within secon
 the submit and the rest at the next minute, with nobody pressing anything. The Worker's
 logs show the scheduled runs (`wrangler tail`, or Workers → the Worker → Logs).
 
-*If not:* answers that stay *awaiting* carry their reason on the admin page. `marking
-run cut off` means runs are being ended by the runtime before they finish (the CPU or
-subrequest limit). Answers that stay `not yet tried`, or `not reached in this run`, for
-more than a few minutes were never taken by a scheduled run, so the trigger is not
-firing: check Workers → the Worker → Settings → Trigger Events for `* * * * *`, and
-allow 15 minutes after a deploy.
+*If not:* answers that stay *awaiting* carry their reason on the admin page. Answers that
+stay `not yet tried`, or `not reached in this run`, for more than a few minutes have one of
+two causes. Either no scheduled run takes them, because the trigger is not firing: check
+Workers → the Worker → Settings → Trigger Events for `* * * * *`, and allow 15 minutes
+after a deploy. Or runs take them and are ended by the runtime before they finish (the
+CPU or subrequest limit, which the Worker's logs name): each such run is counted in
+`attempt_text_marks.cut_offs`, the answer is taken over after 3 minutes and then after
+longer each time, up to an hour, and it never ends as "couldn't be marked" for it.

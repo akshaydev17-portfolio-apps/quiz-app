@@ -23,7 +23,7 @@ limit, never the production one.
 
 Marking runs as on the Worker (ADR 0030), with two stand-ins for its runtime: a submit's
 head start runs before the response instead of after it, and a thread does what the
-every-minute cron trigger does (SWEEP_SECONDS apart, default 60; 0 turns it off).
+every-minute cron trigger does.
 """
 
 from __future__ import annotations
@@ -136,20 +136,18 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def sweep_for_ever(every_s: float) -> None:
+def sweep_every_minute() -> None:
     """In place of the Worker's cron trigger: one sweep of the written answers that are due,
-    every ``every_s`` seconds. A sweep contains its own failures."""
+    every 60 seconds. A sweep contains its own failures."""
     while True:
-        time.sleep(every_s)
+        time.sleep(60)
         with LOCK:
             asyncio.run(API.sweep())
 
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8787"))
-    sweep_s = float(os.environ.get("SWEEP_SECONDS", "60"))
-    if sweep_s > 0:
-        threading.Thread(target=sweep_for_ever, args=(sweep_s,), daemon=True).start()
+    threading.Thread(target=sweep_every_minute, daemon=True).start()
     print(f"quiz backend listening on http://127.0.0.1:{port}/quiz/api")
     print(f"  db       : {DB_PATH}")
     print(f"  identity : {DEV_EMAIL}" + (" (admin)" if DEV_EMAIL in ADMIN_EMAILS else ""))
@@ -158,5 +156,5 @@ if __name__ == "__main__":
             else "sealed under KEY_ENCRYPTION_KEY" if master_key(os.environ.get(MASTER_KEY_SECRET))
             else "sealed under a key made at start (lost on restart)")
     print(f"  keys     : {keys}")
-    print("  marking  : " + (f"a sweep every {sweep_s:g} s" if sweep_s > 0 else "no sweep (SWEEP_SECONDS=0)"))
+    print("  marking  : a sweep every 60 s")
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

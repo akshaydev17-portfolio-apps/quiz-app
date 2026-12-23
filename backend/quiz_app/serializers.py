@@ -28,7 +28,7 @@ from .models import (
     TextMark,
     User,
     WrittenStanding,
-    score_standing,
+    score_is_provisional,
 )
 from .models import Moved, TopicInfo
 from .scoring import ScoringPolicyFactory
@@ -192,10 +192,9 @@ def results(view: ResultsView) -> dict:
                 for o in q.options
             ],
         })
-    unmarked = [m for m in view.marks.values() if m.standing == UNMARKED]
     written = WrittenStanding(
         awaiting=sum(1 for m in view.marks.values() if m.standing == AWAITING),
-        unmarked=len(unmarked), unmarked_marks=sum(m.max_marks for m in unmarked),
+        unmarked=sum(1 for m in view.marks.values() if m.standing == UNMARKED),
     )
     return {
         "attempt": {
@@ -220,14 +219,13 @@ def _score(score: float, max_score: float, written: WrittenStanding) -> dict:
     """An attempt's score as a response carries it. ``awaiting_count`` written answers are
     still to be marked, each adding to the score when it is; ``unmarked_count`` "couldn't
     be marked". ``provisional`` says whether the score may still change, which
-    ``models.score_standing`` decides."""
-    score, max_score, provisional = score_standing(score, max_score, written)
+    ``models.score_is_provisional`` decides."""
     return {
         "score": score,
         "max_score": max_score,
         "awaiting_count": written.awaiting,
         "unmarked_count": written.unmarked,
-        "provisional": provisional,
+        "provisional": score_is_provisional(written),
     }
 
 

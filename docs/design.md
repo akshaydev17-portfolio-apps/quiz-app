@@ -145,7 +145,7 @@ Design notes:
 | Time left is **computed by the server** wherever it is displayed | A paused attempt's `deadline_at` may already be in the past (the clock only extends on resume), so anything deriving a remainder from the deadline alone reads zero. The topics card carries `remaining_ms`, not `deadline_at`, for exactly this reason. |
 | Partial unique index: one `in_progress` attempt per (set, user) | Pressing "Start" twice, or in two tabs, resumes the same attempt instead of creating a second one. |
 | `attempt_selections` is one row per ticked option | Multi-select needs no JSON column. Saving an answer is a delete-then-insert of that question's rows in one D1 `batch()`. |
-| A **subjective** question (`kind = 'subjective'`) has no options and an authored `model_answer`; the solver's typed answer is one `attempt_text_answers` row | Typed answers get their own table because `attempt_selections` is keyed and foreign-keyed by option. Saving replaces the row; blank text deletes it. The importer accepts `"type": "subjective"` with a required `model_answer`, optional `key_points` and no `options` or `points`; the take page answers it in a text box, and the admin editor switches a question between choice and subjective. How it is marked, and the `attempt_text_marks` and `evaluation_calls` tables, are ADR 0010; the `evaluator_keys` and `evaluator_entries` tables are ADR 0011; when a waiting answer is tried again (`next_try_at`, `bad_replies`, `lost_calls`, `failed_at`) and the `evaluation_endpoints` table of paused model endpoints are ADR 0030. |
+| A **subjective** question (`kind = 'subjective'`) has no options and an authored `model_answer`; the solver's typed answer is one `attempt_text_answers` row | Typed answers get their own table because `attempt_selections` is keyed and foreign-keyed by option. Saving replaces the row; blank text deletes it. The importer accepts `"type": "subjective"` with a required `model_answer`, optional `key_points` and no `options` or `points`; the take page answers it in a text box, and the admin editor switches a question between choice and subjective. How it is marked, and the `attempt_text_marks` and `evaluation_calls` tables, are ADR 0010; the `evaluator_keys` and `evaluator_entries` tables are ADR 0011; when a waiting answer is tried again (`next_try_at`, `bad_replies`, `lost_calls`, `cut_offs`, `failed_at`) and the `evaluation_endpoints` table of paused model endpoints are ADR 0030. |
 | `scheduled_test_alert` holds at most one row (`CHECK (id = 1)`): `send_id`, `started_at`, `outcome` (`accepted`, `failed` or NULL), `finished_at`, `message_id`, `error` | No code reads or writes it. It is the record of the one test email the live Worker's scheduled job sent on 2026-12-23 (ADR 0027); the code that used it is removed and the table and its row are left in place (ADR 0028). |
 | `attempt_results` is written **once**, at grading | Scores never move afterwards, even if an author later edits the question. |
 | An attempt **owns its paper**: `attempt_questions`/`attempt_options` are copied at start | Editing or deleting a set must never rewrite a solver's record. Everything after "start" reads the paper, never `questions`/`options`, so the live set can change freely. `source_*_id` is provenance only, deliberately without a foreign key. |
@@ -377,14 +377,17 @@ saves, closes and responds; the same invocation then marks up to 10 of the attem
 answers after the response (`ctx.waitUntil`). The Worker's `scheduled` handler, on the
 cron trigger `* * * * *`, marks whatever is due, 13 answers a run: the rest of a long
 attempt, an attempt that a read closed as expired, a run that was cut off, and answers
-whose wait is over. A 429 or a 5xx pauses the model endpoint for every run (the
-provider's `retry-after`, else 1, 2, 4 … 60 minutes; 6 hours once it has failed for a
-day) and costs the answer nothing. A timeout or an unreadable response pauses it too and
-counts on the answer; six of those, or three replies that cannot be used, and it
-couldn't be marked. A key refused or out of credit sends the call to the next entry and
+whose wait is over. A 429, a 5xx, a failed connection or a refusal of the entry (a 404
+for a wrong model) pauses the model endpoint for every run (the provider's `retry-after`,
+else 1, 2, 4 … 60 minutes; 6 hours once it has failed for a day) and counts nothing on the
+answer. A timeout, an unreadable response or a refusal of the request itself (400, 413,
+422) pauses it too and counts on the answer; six of those, or three replies that cannot be
+used, and it couldn't be marked. A run that is cut off never ends an answer: another takes
+it over after 3 minutes, and after longer each time (`cut_offs`), up to an hour. A key refused or out of credit sends the call to the next entry and
 is tried again once an hour while an answer waits for it. With no entry, a reached cap
 or a daily limit, no call is made and the answer is looked at again within the hour, or
-at once when the admin saves a key, an entry or a cap. The admin re-run does the same on
+at once when the admin saves a key, an entry or a cap, which also revives an answer that
+couldn't be marked because its calls were lost. The admin re-run does the same on
 a click and also takes answers that couldn't be marked.
 An attempt started before written answers were marked (`subjective_marks` `NULL`) keeps
 them unmarked: they add nothing to its score or `max_score`, and results show `points`,

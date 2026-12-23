@@ -13,7 +13,8 @@
   credential.
 * Whatever the admin saves here (a key, an entry, a cap, the order), and a check that
   passes, makes every waiting answer due at once (ADR 0030): the next sweep, within a
-  minute, looks at each again under the new state. A check that passes also ends its
+  minute, looks at each again under the new state. It also revives the answers that
+  "couldn't be marked" because their calls were lost. A check that passes also ends its
   endpoint's pause.
 
 Money shown is what the provider reports where it can (a cloud budget), else the app's
@@ -34,6 +35,7 @@ from ..d1.evaluations import (
     D1EvaluationRepository,
     EvaluatorEntry,
     EvaluatorKey,
+    KeyMark,
     Reservation,
     Settlement,
     StoredBalance,
@@ -305,7 +307,6 @@ class EvaluatorAdmin:
         elif billing is not KEEP:
             sealed_billing = await self._seal_billing(spec, billing)
         await self._repo.update_key(key_id, self._clock.now_ms(), label=label, key=sealed_key, billing=sealed_billing)
-        await self._repo.wake_waiting()
 
     async def remove_key(self, user: User, key_id: int) -> None:
         require_admin(user)
@@ -378,12 +379,10 @@ class EvaluatorAdmin:
             reply.request_id, reply.outcome,
         ))
         if reply.outcome in (OUT_OF_CREDIT, KEY_REFUSED):
-            await self._repo.mark_key(key.id, reply.outcome, now)
+            await self._repo.mark_key(KeyMark(key.id, key.sealed_key, reply.outcome, now))
             return UNUSABLE_REASONS[reply.outcome]
         if reply.answered:
-            await self._repo.mark_key(key.id, None, None)
-            await self._repo.clear_endpoint(endpoint, now)
-            await self._repo.wake_waiting()
+            await self._repo.check_passed(key.id, key.sealed_key, endpoint, now)
             return CHECK_WORKING
         return f"provider error ({reply.http_status})" if reply.http_status else "the provider did not answer"
 

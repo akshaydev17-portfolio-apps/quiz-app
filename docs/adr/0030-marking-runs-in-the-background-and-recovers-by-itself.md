@@ -21,7 +21,7 @@ scored 0 and flagged.
 
 Decided with this item: submit returns as soon as the answers are saved; an attempt of
 more than 10 written answers finishes with nobody clicking (the owner's own example has
-11); the app must run on the Workers Free plan; and because the live app now has a key
+11); the design keeps to the Workers Free plan; and because the live app now has a key
 and one entry with a monthly cap, every retry is bounded, respects that cap and the cap
 of 5 calls per model endpoint, and never loops on a failure that will not go away.
 
@@ -75,8 +75,11 @@ An attempt of 11 written answers: the head start marks 10, the next sweep marks 
 eleventh. One of 46: the head start marks 10 and the sweeps 13 a minute, so about three
 more minutes, if every call succeeds.
 
-A claim whose run never finished can be taken over after 3 minutes. That is longer than
-any run can hold one.
+A claim whose run never finished can be taken over after 3 minutes, which is longer than
+any run can hold one. If the answer's runs are cut off again and again the wait grows: 3,
+6, 12, 24, 48, then 60 minutes, by how often it has happened to that answer (`cut_offs`).
+The same rule holds for a sweep, a head start and the admin re-run. Being cut off is
+never the answer's fault, so it never makes it "couldn't be marked".
 
 ### What a call's result does
 
@@ -85,13 +88,27 @@ any run can hold one.
 | A valid verdict | marked | failures over |
 | Unusable reply: the model declined, the reply was cut off at `max_tokens`, or it holds no valid verdict | counted as an unusable reply (limit 3) | failures over |
 | 429 (rate limit), or 500 to 599 (outage, overload) | waits; nothing is counted on it | endpoint paused for everyone |
-| Timeout, no connection, an unreadable body, any other 4xx | counted as a call lost (limit 6) | endpoint paused for everyone |
-| Key refused (401, 403) or no credit (402, or the provider's spend-limit 429) | goes to the next entry; nothing is counted on it | key marked |
+| No connection, or one lost after the request was sent | waits; nothing is counted on it; the call's reservation is kept as spend | endpoint paused for everyone |
+| A refusal of the entry: 404 (model or address not found) and every other status not named in this table | waits; nothing is counted on it | endpoint paused for everyone |
+| A refusal of the request itself: 400, 413, 422 | counted as a call lost (limit 6) | endpoint paused for everyone |
+| The call's own timeout (17.5 s), a 200 whose body cannot be read, an adapter that raised | counted as a call lost (limit 6); the call's reservation is kept as spend | endpoint paused for everyone |
+| Key refused (401, 403) or no credit (402, a 400 about the credit balance, or the provider's spend-limit 429) | goes to the next entry; nothing is counted on it | key marked |
 | No call possible: no entry, every cap reached, a key that cannot be opened, a daily limit | waits; no call is made | none |
 
-A 429 or a 5xx is the provider limiting or failing, so it is never the answer's fault and
-never moves it towards "couldn't be marked". A timeout or an unreadable body may have
-been billed, or may be caused by the answer itself, so it is counted.
+What is counted on an answer is what the answer itself may have caused:
+
+- **Not counted: 429, 500 to 599, a failed connection, 404 and the other refusals.** They
+  are about the provider, the network or the entry, and would meet any answer. However
+  long a wrong model or an outage lasts, no answer is given up on for it.
+- **Counted: 400, 413 and 422.** They refuse this request, so one bad answer can neither
+  loop for ever nor hold up the others for good.
+- **Counted: a timeout, an unreadable body, an adapter that raised.** The call was sent and
+  may have been billed, and a long answer may be what made it slow.
+
+The transport says whether a call ran out of its own time or failed otherwise; when it
+cannot tell, the call reads as a failed connection. A connection lost after the request
+was sent is therefore on the "not counted" side. The app cannot prove that nothing was
+billed for it, so its reservation stays as spend, as a timeout's does.
 
 A paused endpoint takes no marking call from any run. Its answers wait for it; they do
 not move to the next entry, because that would change which model marks an answer
@@ -106,6 +123,7 @@ because of load (ADR 0029 made the same choice for a full endpoint).
 | An endpoint failing for 24 hours without one success | 6 hours between calls: four a day |
 | An answer's 1st and 2nd unusable reply | 1 minute, 5 minutes |
 | An answer's 1st to 5th call lost | 1, 2, 4, 8, 16 minutes, and never less than its endpoint's pause |
+| An answer whose run was cut off | 3, 6, 12, 24, 48, then 60 minutes each before another run takes it over |
 | A key marked refused or out of credit | 1 hour, then one test call |
 | No call possible | 1 hour, or the next UTC midnight if that is sooner (the day and the month roll over then) |
 | Every slot at the endpoint busy | 5 asks, 5 s apart, then the next sweep |
@@ -115,13 +133,20 @@ ends the failures and marking is five at a time again. Calls that were already i
 together when the first of them failed count as one failure, not five.
 
 A marked key takes one test call an hour, made by the first answer that reaches it. If
-the call is answered, the mark is cleared and the answers behind it are due at once.
+the call is answered, the mark is cleared and, in the same transaction, every waiting
+answer is due at once, except the one that made the call, which waits as its own reply
+decides. A key is marked or cleared only while it is still the key the call was made with:
+a late refusal of a replaced key does not touch the new one.
 The app cannot see a credit top-up, so this is how marking resumes with nobody touching
 it. With no answer waiting, no call is made.
 
 Saving a key, an entry, a cap or the order on the admin page makes every waiting answer
 due at once. So does a "Check now" that passes, which also clears the key's mark and the
 endpoint's pause. A "Check now" ignores a pause and a mark: it is the admin asking.
+
+None of these is lost to a run already under way. A claim sets the answer's `next_try_at`
+to the time of the claim, and a wake sets it back. The hand-back sees that and leaves the
+answer due at once, whatever the run had decided from the state it read earlier.
 
 ### "Couldn't be marked"
 
@@ -132,11 +157,15 @@ call at all when it is too long to send. Then:
   `awaiting`, with the time it was given up on (`failed_at`).
 - It counts like a waiting answer: the marks of the other answers stay in the total, and
   the score stays labelled as not final.
-- Background marking leaves it alone for good.
+- Background marking leaves it alone.
 - The admin re-run takes it and gives it its full count of tries again.
+- Saving a key or an entry (add, change, remove, reorder, cap), or a "Check now" that
+  passes, revives an answer that failed for its calls lost: it waits again, due at once,
+  with that count back to 0. One that failed for three unusable replies, or for being too
+  long to send, stays as it is: nothing about it has changed.
 
-That it counts like a waiting answer is one rule in one place (`models.score_standing`),
-so it is cheap to change.
+That it counts like a waiting answer is one rule in one place
+(`models.score_is_provisional`).
 
 Nothing writes the old `flagged` state any more. Answers flagged by an earlier version
 keep their 0 and their flag.
@@ -149,12 +178,20 @@ cap of 5 calls in flight at the model endpoint, the endpoint's pause and the key
 and writes the ledger row only if all of them allow it. There is no other path to a
 model, and nothing calls a model without an answer to mark.
 
-**Calls that can be billed, for one answer: at most 8.** Two unusable replies, five calls
-lost, and one more, which either marks it or takes it to a limit. After that background
-marking never calls for it again. A click on the admin re-run allows 8 more.
+**Calls counted on one answer: at most 8.** Two unusable replies, five calls lost, and one
+more, which either marks it or takes it to a limit. After that background marking never
+calls for it again. A click on the admin re-run allows 8 more. Each time the admin saves a
+key or an entry, or a check passes, an answer that had failed for its calls lost gets that
+count again: at most 6 more calls for each such revival, and none without the admin
+acting.
 
-**Calls the provider refuses and does not bill** (429, 5xx, a refused key, no credit) are
-not counted on an answer. They are bounded by rate instead:
+**Calls lost to a run that was cut off** may have been billed too, and nobody recorded how
+they ended. They are bounded by rate, not by a count: at most one per answer after each of
+the waits above, so at the long end one an hour, each kept as spend under the monthly cap.
+
+**Calls not counted on an answer** (429, 5xx, a failed connection, a refused entry, a
+refused key, no credit) are bounded by rate as well. Only a failed connection keeps its
+reservation as spend; the others are settled at 0:
 
 - At one failing endpoint: the calls in flight together at the first failure (5 at most),
   then one call after each pause. That is at most 28 more in the first 24 hours, then 4 a
@@ -162,19 +199,20 @@ not counted on an answer. They are bounded by rate instead:
 - At one marked key: the calls in flight together when it was first refused (5 at most),
   then one an hour, and only while an answer is waiting for it.
 
-**What stops a loop.** A failure that never goes away meets one of four ends: the answer
+**What stops a loop.** A failure that never goes away meets one of five ends: the answer
 reaches a limit (unusable replies, calls lost); the endpoint's pause grows to an hour and
-then to six; the key is marked and tried once an hour; or no call is made at all (cap,
-no entry, daily limit) and the answer is looked at once an hour with one database read
-and write, no model call. The last two are bounded rates, not a stop: the owner chose
-that marking resumes by itself.
+then to six; the key is marked and tried once an hour; runs that are always cut off take
+the answer over at most once an hour; or no call is made at all (cap, no entry, daily
+limit) and the answer is looked at once an hour with one database read and write, no
+model call. Only the first is a stop. The others are bounded rates, under the monthly cap
+as always: the owner chose that marking resumes by itself.
 
 At the price the app holds for `claude-haiku-5-5` ($0.10 in and $0.50 out per million
 tokens), one call reserves between $0.0017 and $0.0022 against the entry's cap, depending
 on the answer's length, and settles to its real token cost, which is lower. An attempt of
 11 written answers therefore reserves at most $0.024 when every call succeeds, and at
-most 88 billable calls, $0.19, if every answer goes the worst way. The entry's monthly cap
-is the ceiling on everything.
+most 88 counted calls, $0.19, if every answer goes the worst way with no run cut off and
+nothing revived. The entry's monthly cap is the ceiling on everything.
 
 ### What the taker and the admin see
 
@@ -196,8 +234,8 @@ built. The existing pages are kept truthful with the smallest change:
 
 ### The migration
 
-`0014_marking_recovery.sql` only adds: four columns on `attempt_text_marks`
-(`next_try_at`, `bad_replies`, `lost_calls`, `failed_at`), the table
+`0014_marking_recovery.sql` only adds: five columns on `attempt_text_marks`
+(`next_try_at`, `bad_replies`, `lost_calls`, `cut_offs`, `failed_at`), the table
 `evaluation_endpoints` (one row per model endpoint that has failed: its pause, reason,
 failures in a row and since when), and two partial indexes. No existing row is changed.
 
@@ -224,21 +262,22 @@ app's deploy token, watched for 35 minutes and then deleted, with its deletion c
 - A sweep-sized run (13 answers five at a time, 42 subrequests, the real marking request
   built and a reply parsed for each) took 4.5 s and 38 to 119 ms of CPU, six times.
 
-**The account did not behave as a Workers Free account.** With no limit set, 300
-subrequests in one invocation all succeeded; a deploy that set a limit of 100 was
-accepted and enforced at exactly 100; a run using 2.1 s of CPU ended normally. The
-documentation gives 50 subrequests and 10 ms as the Free limits. The plan itself could
-not be read (the deploy token may not read billing). That the account has paid limits is
-an inference from this behaviour, not a reading of the bill. **Nothing in this design
-relies on it:** every budget above is set to the documented Free limits and counted in
+**The account is on the paid Workers plan**, by the owner's word (2026-12-23). The probe
+agrees: with no limit set, 300 subrequests in one invocation all succeeded; a deploy that
+set a limit of 100 was accepted and enforced at exactly 100; a run using 2.1 s of CPU
+ended normally. The Free plan's 10 ms of CPU therefore does not apply. Neither
+`backend/wrangler.jsonc` nor `frontend/wrangler.jsonc` sets `limits`, so the paid plan's
+default does, 30 seconds of CPU, and the measured 38 to 119 ms per 13-answer run is well
+inside it. The design still keeps to the Free plan's budget of 50 subrequests per
+invocation, by choice and not by need: every budget above is set to it and counted in
 tests.
 
 ### Cloudflare's and the provider's documentation (read 2026-12-23)
 
 - [Workers limits](https://developers.cloudflare.com/workers/platform/limits/): 50
   subrequests per invocation on Free; 5 cron triggers per account on Free; 10 ms of CPU
-  per cron run on Free, with "some built-in flexibility to allow for cases where your
-  Worker infrequently runs over the configured limit"; a cron run may last 15 minutes.
+  per cron run on Free; "On Workers Paid, HTTP requests and Cron Triggers with intervals
+  under one hour default to 30 seconds of CPU time"; a cron run may last 15 minutes.
 - [Context (`waitUntil`)](https://developers.cloudflare.com/workers/runtime-apis/context/):
   "`waitUntil` has a 30-second time limit after invocation end".
 - [Cron triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/):
@@ -291,9 +330,9 @@ endpoint on the same machine in place of the provider. No provider was called.
 ## Decided where the plan was silent
 
 - The admin re-run retries a "couldn't be marked" answer, with a full count of tries.
-- A run that was cut off counts as one call lost on every answer it held, whether or not
-  the call had been sent. It cannot be known which were sent, and a count is what keeps
-  a run that always dies from repeating without end.
+- A run that was cut off is counted on every answer it held, whether or not the call had
+  been sent (it cannot be known which were), and only lengthens the wait before the next
+  take-over. No run lowers that count.
 - A `retry-after` longer than an hour is treated as an hour.
 - An answer too long to send is "couldn't be marked" at once, with no call.
 - A sweep's calls are recorded in the ledger with the trigger `submit`: a call the
@@ -302,7 +341,7 @@ endpoint on the same machine in place of the provider. No provider was called.
 - A sweep has no signed-in user, so the per-person daily limit exempts admins by their
   email, from the same list the app already uses.
 - The local development server runs the sweep on a thread, once a minute, so local runs
-  behave like the deployed app (`SWEEP_SECONDS`, 0 to switch it off).
+  behave like the deployed app.
 
 ## Alternatives rejected
 
@@ -319,8 +358,7 @@ endpoint on the same machine in place of the provider. No provider was called.
 - **Workflows.** The most moving parts and the least proven in a Python Worker. Instance
   state is kept 3 days on the Free plan, so a longer wait again needs a sweep.
 - **Raising the Worker's limits** (`limits.subrequests`). The account accepted it in the
-  probe, which is how the plan finding was made. The app must run on the Free plan, so
-  the budget stays at the documented 50.
+  probe. The runs fit the Free plan's documented 50, so the budget stays there by choice.
 - **Passing a rate-limited or failing endpoint's answers to the next entry.** It would
   quietly change which model marks an answer because of load, and spend from a second
   entry's cap for a fault that passes by itself.
@@ -351,14 +389,14 @@ endpoint on the same machine in place of the provider. No provider was called.
 - **Real provider errors.** The 429, the `retry-after` header, the spend-limit code, 402,
   401, 529 and a timeout are scripted by the stand-in from the provider's documentation.
   None was seen from the provider.
-- **The Free plan's limits under enforcement.** The subrequest budgets are counted in
-  tests and were not run under a limit of 50, because the account does not enforce one.
-  CPU is the open one: the probe's sweep-sized runs used 38 to 119 ms, over the Free
-  plan's 10 ms. The limits page allows infrequent overruns; a sweep every minute while
-  answers wait may not be infrequent. If the runtime ended marking sweeps for CPU,
-  answers would be held by runs that never finish and end "couldn't be marked", with the
-  reason `marking run cut off`, after six of them. Never a 0.
+- **The Free plan's subrequest limit under enforcement.** The budgets are counted in tests
+  and were not run under an enforced limit of 50, because the account, on the paid plan,
+  does not enforce one. CPU is not in question: see "Evidence".
 - **A call that outlives its abort**, as in ADR 0029.
+- **The timeout signal in the deployed runtime.** That a call which ran out of its time is
+  told apart from a failed connection is tested with stubs of the runtime's `fetch` and
+  `AbortSignal`. If it were not told apart there, a timeout would read as a failed
+  connection: not counted, its reservation still kept as spend.
 - **Items 3, 4 and 5 of the plan are not built:** a "Retry marking" button for takers and
   an admin list of failed answers (3); new status wording, "27 / 46 marked so far" and
   live updates (4); alerts by email and banner (5). Marking quality is untouched.

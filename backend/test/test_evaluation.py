@@ -48,7 +48,8 @@ from quiz_app.evaluators import (
     foundry_messages_url,
 )
 from quiz_app.keycipher import CannotOpen, KeyCipher
-from quiz_app.services.evaluation import CLAIM_STALE_MS, RETRY_UNUSABLE_MS, SLOT_LEASE_MS, EvaluationSettings
+from quiz_app.d1.evaluations import CUT_OFF_WAITS_MS
+from quiz_app.services.evaluation import RETRY_UNUSABLE_MS, SLOT_LEASE_MS, EvaluationSettings
 from quiz_app.validation import QuestionImport, QuizValidator
 
 ADMIN = Identity("admin@example.com")
@@ -159,11 +160,11 @@ class RequestTest(unittest.TestCase):
         self.assertEqual((rubric.MAX_OUTPUT_TOKENS, rubric.TIMEOUT_S), (2_000 + 600, 15.0 + 2.5))
 
     def test_the_longest_call_ends_before_its_slot_or_its_claim_could_be_taken_over(self):
-        # A slot is given up for lost after SLOT_LEASE_MS, and a claim after STALE_MS may be
+        # A slot is given up for lost after SLOT_LEASE_MS, and a claim after 3 minutes or more may be
         # taken over by a re-run. A call still in flight must never be that old, or a sixth
         # call could start at its endpoint, or two calls could mark the same answer.
         self.assertLessEqual(rubric.TIMEOUT_S * 1000 * 2, SLOT_LEASE_MS)
-        self.assertLess(SLOT_LEASE_MS, CLAIM_STALE_MS)
+        self.assertLess(SLOT_LEASE_MS, min(CUT_OFF_WAITS_MS))
 
     def test_only_an_answer_too_large_for_any_call_cannot_be_sent(self):
         self.assertTrue(rubric.fits(item(answer="y" * (rubric.MAX_CALL_CHARS - 100))))
@@ -588,7 +589,8 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
             (HttpResponse(402, {}, '{"type": "error", "error": {"type": "billing_error"}}'), "out_of_credit", False, False),
             (HttpResponse(401, {}, '{"error": {"type": "authentication_error"}}'), "key_refused", False, False),
             (HttpResponse(200, {}, "<html>not json</html>"), "bad_envelope", False, True),
-            (TimeoutError("took too long"), "network", False, True),
+            (TimeoutError("took too long"), "timeout", False, True),
+            (ConnectionRefusedError("refused"), "network", False, True),
         ]
         for response, outcome, answered, unknown in cases:
             with self.subTest(outcome=outcome):
@@ -1010,7 +1012,7 @@ class AwaitingTest(EvalCase):
 
     async def test_a_timeout_keeps_its_reservation_as_spend(self):
         await self.add_entry()
-        self.fake._respond = lambda req, model: EvaluatorReply("network", usage_unknown=True)
+        self.fake._respond = lambda req, model: EvaluatorReply("timeout", usage_unknown=True)
         await self.take({FIRST.prompt: GOOD_FIRST})
         [call] = await self.ledger()
         self.assertEqual(call["cost_micros"], call["reserved_micros"])
@@ -1091,16 +1093,17 @@ class RoutingTest(EvalCase):
         await self.add_entry(SECOND_FAKE, "mistyped-model")
         await self.add_entry()
         self.second._respond = lambda req, model: EvaluatorReply("http_error", http_status=404)
+        refused = "entry refused by provider (check its model and address), marking paused"
         aid = await self.take({FIRST.prompt: GOOD_FIRST})
         self.assertEqual((await self.written(aid))["evaluation"], "awaiting")
-        self.assertEqual((await self.reason(aid))["reason"], "provider error")
+        self.assertEqual((await self.reason(aid))["reason"], refused)
         [failed] = await self.ledger()
         self.assertEqual((failed["provider"], failed["outcome"], failed["cost_micros"]), (SECOND_FAKE, "http_error", 0))
         self.assertEqual((len(self.second.calls), len(self.fake.calls)), (1, 0))
         page = await self.page()
         self.assertEqual({k["provider"]: k["state"] for k in page["keys"]}, {SECOND_FAKE: "ready", FAKE: "ready"})
         self.assertEqual([(e["model"], e["paused_until"], e["pause_reason"]) for e in page["entries"]],
-                         [("mistyped-model", START + 60_000, "provider error"), ("fake-overlap", None, None)])
+                         [("mistyped-model", START + 60_000, refused), ("fake-overlap", None, None)])
         self.assertEqual(page["quotas"]["calls_today"], 0)      # a call the provider refused marks nobody
 
     async def test_a_cut_off_reply_counts_on_the_answer_and_the_attempt_counts_once_toward_the_quotas(self):
@@ -1130,14 +1133,14 @@ class RoutingTest(EvalCase):
     async def test_a_timeout_ends_the_walk_and_leaves_the_answer_awaiting(self):
         await self.add_entry(SECOND_FAKE, "second-model")
         await self.add_entry()
-        self.second._respond = lambda req, model: EvaluatorReply("network", usage_unknown=True)
+        self.second._respond = lambda req, model: EvaluatorReply("timeout", usage_unknown=True)
         aid = await self.take({FIRST.prompt: GOOD_FIRST})
         self.assertEqual((await self.written(aid))["evaluation"], "awaiting")
         self.assertEqual((await self.reason(aid))["reason"], "provider error")
         self.assertEqual((len(self.second.calls), len(self.fake.calls)), (1, 0))
         self.assertEqual((await self.page())["queue"]["awaiting_reasons"], {"provider error": 1})
         [timed_out] = await self.ledger()
-        self.assertEqual((timed_out["outcome"], timed_out["cost_micros"]), ("network", timed_out["reserved_micros"]))
+        self.assertEqual((timed_out["outcome"], timed_out["cost_micros"]), ("timeout", timed_out["reserved_micros"]))
         self.assertEqual({k["provider"]: k["state"] for k in (await self.page())["keys"]},
                          {SECOND_FAKE: "ready", FAKE: "ready"})
 
@@ -1226,7 +1229,7 @@ class StaleClaimTest(EvalCase):
             "UPDATE attempt_text_marks SET status = 'awaiting', awarded = 0, level = NULL, feedback = NULL, "
             "claim = 'dead', claimed_at = ? WHERE attempt_id = ?"
         ).bind(START, aid).run()
-        self.clock.advance(CLAIM_STALE_MS)
+        self.clock.advance(CUT_OFF_WAITS_MS[0])
         for run in ("a head start", "a re-run", "a sweep"):   # at the stale time exactly: still held
             await {"a head start": lambda: self.ok("POST", f"/attempts/{aid}/submit"),
                    "a re-run": lambda: self.ok("POST", "/admin/evaluations/rerun", None, ADMIN),
@@ -1236,9 +1239,10 @@ class StaleClaimTest(EvalCase):
         await self.api.sweep()                                 # nobody clicks: the sweep takes it over
         self.assertEqual(len(self.fake.calls), 2)
         self.assertEqual((await self.written(aid))["evaluation"], "marked")
-        # The run that was cut off may have made a call nobody recorded: it is counted.
-        row = await self.db.prepare("SELECT lost_calls FROM attempt_text_marks WHERE attempt_id = ?").bind(aid).first()
-        self.assertEqual(row["lost_calls"], 1)
+        # The run that was cut off is counted, apart from the calls the answer itself lost.
+        row = await self.db.prepare(
+            "SELECT lost_calls, cut_offs FROM attempt_text_marks WHERE attempt_id = ?").bind(aid).first()
+        self.assertEqual((row["lost_calls"], row["cut_offs"]), (0, 1))
 
 
 class LegacyAttemptTest(EvalCase):

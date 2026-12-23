@@ -12,7 +12,8 @@ middle of one.
   claimed them too long ago to still be running), then reads back only the rows carrying
   that token. Two runs can never both send the same answer. A background run takes only
   answers that are due (``next_try_at``) and have not failed for good (``failed_at``); an
-  admin re-run takes those too, and starts a failed answer's counts again.
+  admin re-run takes those too, and starts a failed answer's counts again. How long a claim
+  must have stood before it counts as left behind is one rule (``_FREE``).
 * ``reserve`` inserts the call's ledger row only if this month's spend of the entry plus
   the reservation stays within the entry's cap (when it has one), the daily quotas still
   have room, and fewer than the cap of calls are in flight at the call's model endpoint. A
@@ -28,7 +29,8 @@ middle of one.
   totals over all of them, in any order.
 * ``release`` and ``settle`` hand a claimed answer back, still awaiting, also under the
   claim, with when it may be tried again, its counts of failed calls, and ``failed_at``
-  once it "couldn't be marked". Neither ever writes an award.
+  once it "couldn't be marked". Neither ever writes an award, and neither undoes a wake
+  (``wake_waiting``, or a key's mark cleared) that came while the answer was held.
 
 Key values reach this module only sealed (``keycipher``); it never sees a plaintext key.
 """
@@ -235,9 +237,11 @@ class Routing:
 @dataclass(frozen=True)
 class KeyMark:
     """A key to mark refused for credit or refused outright (``unusable``, at ``at``), or
-    whose mark to clear (``unusable`` ``None``)."""
+    whose mark to clear (``unusable`` ``None``). It applies only while the key is still the
+    one that was used (``sealed_key``): one replaced since is left alone."""
 
     key_id: int
+    sealed_key: str
     unusable: str | None
     at: int | None
 
@@ -279,6 +283,18 @@ class Settlement:
     request_id: str | None
     outcome: str
 
+
+LOST_CALL_LIMIT = 6
+"""Calls lost (no usable response) one answer may have. The sixth makes it "couldn't be
+marked". An answer that failed with this many is one that a wake by the admin revives."""
+
+_MINUTE_MS = 60 * 1000
+CUT_OFF_WAITS_MS = tuple(minutes * _MINUTE_MS for minutes in (3, 6, 12, 24, 48, 60))
+"""How old a claim must be before it is taken for one whose run never finished (the Worker
+was cut off) and any run may take it over: by how often the answer's run was cut off before
+(``cut_offs``), the last for every time after. The first is longer than any run can hold a
+claim. A late reply from the run that lost the claim cannot save or hand back: both are
+written under the claim."""
 
 #: ``update_key``'s billing argument: leave the billing credential as it is.
 KEEP = object()
@@ -350,6 +366,11 @@ _ENDPOINT_COLUMNS = "endpoint, paused_until, reason, streak, failing_since"
 #: Answers a background run may take, as SQL over ``attempt_text_marks`` (alias ``m`` or
 #: none). The literals match ``idx_attempt_text_marks_due``, so the index serves it.
 _OPEN = f"status = '{AWAITING}' AND failed_at IS NULL"
+#: Answers no run holds: unclaimed, or claimed longer ago than ``CUT_OFF_WAITS_MS`` allows.
+#: Binds: now.
+_FREE = ("(claim IS NULL OR claimed_at < ? - CASE cut_offs "
+         + " ".join(f"WHEN {n} THEN {wait}" for n, wait in enumerate(CUT_OFF_WAITS_MS[:-1]))
+         + f" ELSE {CUT_OFF_WAITS_MS[-1]} END)")
 
 
 class D1EvaluationRepository:
@@ -392,7 +413,8 @@ class D1EvaluationRepository:
     ) -> None:
         """Change the label; replace the key (sealed value, hint, settings), which clears its
         "unusable" mark; and replace (sealed value, settings) or remove (``None``) the billing
-        credential, which clears the last reading. Unnamed parts stay as they are."""
+        credential, which clears the last reading. Unnamed parts stay as they are. The same
+        transaction wakes the waiting answers (``wake_waiting``)."""
         await self.get_key(key_id)
         sets: list[str] = []
         values: list = []
@@ -412,9 +434,10 @@ class D1EvaluationRepository:
         sets.append("updated_at = ?")
         values.append(now)
         try:
-            await self._db.prepare(
-                f"UPDATE evaluator_keys SET {', '.join(sets)} WHERE id = ?"
-            ).bind(*values, key_id).run()
+            await self._db.batch([
+                self._db.prepare(f"UPDATE evaluator_keys SET {', '.join(sets)} WHERE id = ?").bind(*values, key_id),
+                self._wake_waiting(),
+            ])
         except Exception as e:
             if _unique_clash(e):
                 raise Conflict("another key already has that label") from None
@@ -428,12 +451,21 @@ class D1EvaluationRepository:
             self._db.prepare("DELETE FROM evaluator_keys WHERE id = ?").bind(key_id),
         ])
 
-    async def mark_key(self, key_id: int, unusable: str | None, at: int | None) -> None:
-        """Mark the key refused for credit or refused outright (``unusable``), or clear the
-        mark (``None``)."""
-        await self._db.prepare(
-            "UPDATE evaluator_keys SET unusable = ?, unusable_at = ? WHERE id = ?"
-        ).bind(unusable, at if unusable else None, key_id).run()
+    async def mark_key(self, mark: KeyMark) -> None:
+        """Mark the key refused, as an admin's check of it found."""
+        await self._mark_key(mark).run()
+
+    async def check_passed(self, key_id: int, sealed_key: str, endpoint: str, now: int) -> None:
+        """The key and the endpoint answered an admin's check: in one transaction, clear the
+        key's mark, end the endpoint's pause and failures, and wake the waiting answers."""
+        await self._db.batch([
+            self._mark_key(KeyMark(key_id, sealed_key, None, None)),
+            self._db.prepare(
+                "UPDATE evaluation_endpoints SET paused_until = NULL, reason = NULL, streak = 0, "
+                "failing_since = NULL, updated_at = ? WHERE endpoint = ?"
+            ).bind(now, endpoint),
+            self._wake_waiting(),
+        ])
 
     async def record_check(self, key_id: int, at: int, result: str) -> None:
         await self._db.prepare(
@@ -660,8 +692,8 @@ class D1EvaluationRepository:
 
     def _mark_key(self, mark: KeyMark):
         return self._db.prepare(
-            "UPDATE evaluator_keys SET unusable = ?, unusable_at = ? WHERE id = ?"
-        ).bind(mark.unusable, mark.at if mark.unusable else None, mark.key_id)
+            "UPDATE evaluator_keys SET unusable = ?, unusable_at = ? WHERE id = ? AND sealed_key = ?"
+        ).bind(mark.unusable, mark.at if mark.unusable else None, mark.key_id, mark.sealed_key)
 
     def _endpoint_failed(self, f: EndpointFailure):
         """Pause the endpoint. A first failure, or one after its pause had ended (the test
@@ -703,27 +735,48 @@ class D1EvaluationRepository:
         return self._endpoint_failed(endpoint) if isinstance(endpoint, EndpointFailure) else self._endpoint_ok(endpoint)
 
     def _hand_back(self, claim: str, b: HandBack):
+        """Hand one answer back under the claim. ``claim`` set ``next_try_at`` to the time of
+        the claim, so an earlier time or none means the answer was woken while it was held:
+        it stays due at once, whatever the run decided before it could know. When the admin
+        woke it (none) and its calls lost have just reached the limit, it is revived, as it
+        would have been had it failed a moment sooner."""
+        woken = "COALESCE(next_try_at, 0) < claimed_at"
+        revived = f"next_try_at IS NULL AND ? >= {LOST_CALL_LIMIT}"
         return self._db.prepare(
             "UPDATE attempt_text_marks SET claim = NULL, claimed_at = NULL, reason = ?, "
-            "next_try_at = NULLIF(MAX(COALESCE(?, 0), COALESCE("
-            "(SELECT paused_until FROM evaluation_endpoints WHERE endpoint = ?), 0)), 0), "
-            "bad_replies = COALESCE(?, bad_replies), lost_calls = COALESCE(?, lost_calls), failed_at = ? "
+            f"next_try_at = CASE WHEN {woken} THEN NULL ELSE NULLIF(MAX(COALESCE(?, 0), COALESCE("
+            "(SELECT paused_until FROM evaluation_endpoints WHERE endpoint = ?), 0)), 0) END, "
+            "bad_replies = COALESCE(?, bad_replies), "
+            f"lost_calls = CASE WHEN {revived} THEN 0 ELSE COALESCE(?, lost_calls) END, "
+            f"failed_at = CASE WHEN {revived} THEN NULL ELSE ? END "
             f"WHERE attempt_id = ? AND attempt_question_id = ? AND claim = ? AND status = '{AWAITING}'"
-        ).bind(b.reason, b.next_try_at, b.endpoint, b.bad_replies, b.lost_calls, b.failed_at,
-               b.attempt_id, b.question_id, claim)
+        ).bind(b.reason, b.next_try_at, b.endpoint, b.bad_replies, b.lost_calls, b.lost_calls,
+               b.lost_calls, b.failed_at, b.attempt_id, b.question_id, claim)
+
+    def _wake_for_key(self, own: HandBack | None = None):
+        """A key's mark was cleared by a call that worked: every waiting answer is due now,
+        except ``own``, the one that made the call, which waits as its own reply decides. The
+        time is set to 0, not to none: due all the same, but not the admin's doing, so it
+        revives nothing (``_hand_back``)."""
+        return self._db.prepare(
+            f"UPDATE attempt_text_marks SET next_try_at = 0 WHERE {_OPEN} AND next_try_at IS NOT NULL "
+            "AND NOT (attempt_id = ? AND attempt_question_id = ?)"
+        ).bind(own.attempt_id if own else "", own.question_id if own else 0)
 
     async def settle(
         self, token: str, s: Settlement, key_mark: KeyMark | None = None,
         endpoint: EndpointFailure | EndpointOk | None = None, back: tuple[str, HandBack] | None = None,
     ) -> None:
         """Record how a call ended, which frees its slot. In the same transaction: with
-        ``key_mark``, mark or clear its key; with ``endpoint``, pause its endpoint or end
-        the endpoint's failures; with ``back`` (the claim and the hand-back), hand its
-        answer back under the claim, after the endpoint's pause is stored so that the
-        answer can wait for it."""
+        ``key_mark``, mark its key, or clear it and wake the answers waiting; with
+        ``endpoint``, pause its endpoint or end the endpoint's failures; with ``back`` (the
+        claim and the hand-back), hand its answer back under the claim, after the endpoint's
+        pause is stored so that the answer can wait for it."""
         statements = [self._settle(token, s)]
         if key_mark is not None:
             statements.append(self._mark_key(key_mark))
+            if key_mark.unusable is None:
+                statements.append(self._wake_for_key(back[1] if back else None))
         if endpoint is not None:
             statements.append(self._endpoint_statement(endpoint))
         if back is not None:
@@ -739,62 +792,52 @@ class D1EvaluationRepository:
         ).all()).results
         return {row["endpoint"]: _endpoint(row) for row in rows}
 
-    async def clear_endpoint(self, endpoint: str, now: int) -> None:
-        """The endpoint answered an admin's check: end its pause and its failures at once."""
-        await self._db.prepare(
-            "UPDATE evaluation_endpoints SET paused_until = NULL, reason = NULL, streak = 0, "
-            "failing_since = NULL, updated_at = ? WHERE endpoint = ?"
-        ).bind(now, endpoint).run()
-
     # -- awaiting answers --------------------------------------------------
 
-    async def due(self, now: int, stale_before: int) -> bool:
+    async def due(self, now: int) -> bool:
         """Is any answer waiting for a background run at ``now``: awaiting, not failed for
-        good, due, and held by nobody (or by a claim older than ``stale_before``)? Two
-        probes of ``idx_attempt_text_marks_due``, so it reads no row when nothing is due."""
-        free = "(claim IS NULL OR claimed_at < ?)"
+        good, due, and held by no run (``_FREE``)? Two probes of
+        ``idx_attempt_text_marks_due``, so it reads no row when nothing is due."""
         row = await self._db.prepare(
-            f"SELECT EXISTS (SELECT 1 FROM attempt_text_marks WHERE {_OPEN} AND next_try_at IS NULL AND {free}) "
-            f"OR EXISTS (SELECT 1 FROM attempt_text_marks WHERE {_OPEN} AND next_try_at <= ? AND {free}) AS due"
-        ).bind(stale_before, now, stale_before).first()
+            f"SELECT EXISTS (SELECT 1 FROM attempt_text_marks WHERE {_OPEN} AND next_try_at IS NULL AND {_FREE}) "
+            f"OR EXISTS (SELECT 1 FROM attempt_text_marks WHERE {_OPEN} AND next_try_at <= ? AND {_FREE}) AS due"
+        ).bind(now, now, now).first()
         return bool(row["due"])
 
     async def claim(
-        self, token: str, now: int, limit: int, attempt_id: str | None = None, stale_before: int | None = None,
-        rerun: bool = False,
+        self, token: str, now: int, limit: int, attempt_id: str | None = None, rerun: bool = False,
     ) -> list[ClaimedAnswer]:
-        """Take up to ``limit`` awaiting answers of closed attempts that nobody holds (or,
-        with ``stale_before``, whose holder claimed them before that time and never
-        finished): one attempt's, in served order, or with no ``attempt_id`` anyone's, the
-        attempt that closed first coming first. Each answer is claimed on its own row, so
-        each is later saved or handed back on its own.
+        """Take up to ``limit`` awaiting answers of closed attempts that no run holds
+        (``_FREE``: nobody, or a run that never finished): one attempt's, in served order,
+        or with no ``attempt_id`` anyone's, the attempt that closed first coming first. Each
+        answer is claimed on its own row, so each is later saved or handed back on its own.
 
         A background run takes only answers that are due at ``now`` and have not failed for
         good. An admin re-run (``rerun``) takes those too, due or not, and a failed answer
         it takes starts again: ``failed_at`` cleared and both counts back to 0. Taking over
-        a claim adds one to the answer's ``lost_calls``."""
-        # A claim that is being taken over belongs to a run that never finished: whatever
-        # call it made for the answer was never recorded, so it is counted as a call lost.
-        taken_over = "lost_calls + (claim IS NOT NULL)"
+        a claim adds one to the answer's ``cut_offs``, which only ever lengthens the wait
+        before the next one is taken over. ``next_try_at`` becomes the time of the claim, so
+        that a wake while the answer is held can be told (``_hand_back``)."""
         if rerun:
             sets = (", bad_replies = CASE WHEN failed_at IS NULL THEN bad_replies ELSE 0 END, "
-                    f"lost_calls = CASE WHEN failed_at IS NULL THEN {taken_over} ELSE 0 END, failed_at = NULL")
+                    "lost_calls = CASE WHEN failed_at IS NULL THEN lost_calls ELSE 0 END, failed_at = NULL")
             which, binds = f"m.status = '{AWAITING}'", []
         else:
-            sets = f", lost_calls = {taken_over}"
+            sets = ""
             which = f"m.status = '{AWAITING}' AND m.failed_at IS NULL AND (m.next_try_at IS NULL OR m.next_try_at <= ?)"
             binds = [now]
         results = await self._db.batch([
             self._db.prepare(
-                f"UPDATE attempt_text_marks SET claim = ?, claimed_at = ?{sets} WHERE rowid IN ("
+                f"UPDATE attempt_text_marks SET claim = ?, claimed_at = ?, next_try_at = ?, "
+                f"cut_offs = cut_offs + (claim IS NOT NULL){sets} WHERE rowid IN ("
                 " SELECT m.rowid FROM attempt_text_marks m"
                 " JOIN attempts a ON a.id = m.attempt_id"
                 " JOIN attempt_questions aq ON aq.id = m.attempt_question_id"
                 f" WHERE {which} AND a.status <> 'in_progress'"
-                " AND (m.claim IS NULL OR (? IS NOT NULL AND m.claimed_at < ?))"
+                f" AND {_FREE}"
                 " AND (? IS NULL OR m.attempt_id = ?)"
                 " ORDER BY a.finished_at, a.id, aq.position LIMIT ?)"
-            ).bind(token, now, *binds, stale_before, stale_before, attempt_id, attempt_id, limit),
+            ).bind(token, now, now, *binds, now, attempt_id, attempt_id, limit),
             self._db.prepare(
                 "SELECT m.attempt_id, m.attempt_question_id, m.max_marks, m.bad_replies, m.lost_calls, "
                 "a.user_email, a.reveal_answers, aq.prompt, aq.model_answer, aq.key_points, t.body "
@@ -827,12 +870,20 @@ class D1EvaluationRepository:
 
     async def wake_waiting(self) -> None:
         """Make every answer that is waiting for a later time due now: the admin has added
-        or changed a key, an entry or a cap, or a check has passed, so whatever each was
-        waiting for may be over. Only ``next_try_at`` changes; an answer that "couldn't be
-        marked" stays so, and a paused endpoint stays paused."""
-        await self._db.prepare(
-            f"UPDATE attempt_text_marks SET next_try_at = NULL WHERE {_OPEN} AND next_try_at IS NOT NULL"
-        ).run()
+        or changed a key, an entry or a cap, so whatever each was waiting for may be over.
+        An answer a run holds is woken too: its hand-back keeps it due. An answer that
+        "couldn't be marked" because its calls were lost is revived, with that count back
+        to 0; one that failed for its replies or its length stays so. A paused endpoint
+        stays paused."""
+        await self._wake_waiting().run()
+
+    def _wake_waiting(self):
+        lost = f"failed_at IS NOT NULL AND lost_calls >= {LOST_CALL_LIMIT}"
+        return self._db.prepare(
+            "UPDATE attempt_text_marks SET next_try_at = NULL, "
+            f"lost_calls = CASE WHEN {lost} THEN 0 ELSE lost_calls END, failed_at = NULL "
+            f"WHERE status = '{AWAITING}' AND ((failed_at IS NULL AND next_try_at IS NOT NULL) OR ({lost}))"
+        )
 
     async def save_mark(
         self, mark: MarkToSave, call: tuple[str, Settlement] | None = None, key_mark: KeyMark | None = None,
@@ -847,14 +898,14 @@ class D1EvaluationRepository:
         order, leave a score equal to the sum of the stored rows.
 
         ``call`` settles the model call that produced the mark (freeing its slot),
-        ``key_mark`` clears its key's mark and ``endpoint`` ends its endpoint's failures,
-        in the same transaction."""
+        ``key_mark`` clears its key's mark and wakes the answers waiting, and ``endpoint``
+        ends its endpoint's failures, in the same transaction."""
         m = mark
         statements = []
         if call is not None:
             statements.append(self._settle(*call))
         if key_mark is not None:
-            statements.append(self._mark_key(key_mark))
+            statements += [self._mark_key(key_mark), self._wake_for_key()]
         if endpoint is not None:
             statements.append(self._endpoint_ok(endpoint))
         statements.append(self._db.prepare(

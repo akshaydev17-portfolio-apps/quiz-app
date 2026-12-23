@@ -382,7 +382,7 @@ class Case(unittest.IsolatedAsyncioTestCase):
 
     async def marks(self, aid: str) -> list[dict]:
         return await self.rows(
-            "SELECT m.status, m.awarded, m.reason, m.tries, m.claim, m.bad_replies, m.lost_calls, m.failed_at, "
+            "SELECT m.status, m.awarded, m.reason, m.tries, m.claim, m.bad_replies, m.lost_calls, m.cut_offs, m.failed_at, "
             "m.next_try_at, aq.prompt FROM attempt_text_marks m "
             "JOIN attempt_questions aq ON aq.id = m.attempt_question_id WHERE m.attempt_id = ? "
             "ORDER BY aq.prompt", aid)
@@ -857,7 +857,7 @@ class CapTest(Case):
         # A call the provider fails, and one that times out, free their slots as well. They
         # also pause the endpoint, so nothing new is reserved there (test_marking_recovery).
         for n, failure in enumerate((EvaluatorReply("http_error", http_status=529),
-                                     EvaluatorReply("network", usage_unknown=True)), start=1):
+                                     EvaluatorReply("timeout", usage_unknown=True)), start=1):
             self.first.end(0, failure)
             await self.idle()
             self.assertEqual(self.first.in_flight(), SLOT_LIMIT - n)

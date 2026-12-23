@@ -126,8 +126,7 @@ cd frontend && npm install && NEXT_PUBLIC_API_BASE=http://127.0.0.1:8787 npx nex
 
 The dev server signs you in as `DEV_EMAIL` (default `dev@example.com`) and treats
 that address as an admin, so `/admin` works without Cloudflare Access. It also runs
-the marking sweep once a minute, as the deployed Worker's cron trigger does
-(`SWEEP_SECONDS`, `0` to switch it off).
+the marking sweep once a minute, as the deployed Worker's cron trigger does.
 
 ## Deploy
 

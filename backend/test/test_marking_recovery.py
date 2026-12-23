@@ -25,6 +25,7 @@ Run:  python3 test/test_marking_recovery.py
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import unittest
 
@@ -45,6 +46,7 @@ from test_marking_parallel import (  # noqa: E402
     written,
 )
 
+from quiz_app import keycipher
 from quiz_app.evaluators import (
     FAKE,
     OUT_OF_CREDIT,
@@ -56,11 +58,11 @@ from quiz_app.evaluators import (
     model_endpoint,
     retry_after_seconds,
 )
-from quiz_app.models import WrittenStanding, score_standing
+from quiz_app.d1.evaluations import CUT_OFF_WAITS_MS
+from quiz_app.models import WrittenStanding, score_is_provisional
 from quiz_app.services.evaluation import (
     BAD_REPLY_LIMIT,
     CALL_SUBREQUESTS,
-    CLAIM_STALE_MS,
     LOST_CALL_LIMIT,
     SLOT_LIMIT,
     SUBMIT_SUBREQUESTS,
@@ -75,7 +77,10 @@ DAY = 24 * HOUR
 ENDPOINT = model_endpoint(FAKE, {}, "stand-in-model")
 
 # What the stand-in is scripted to reply, as the adapter reports each to the service.
-TIMED_OUT = EvaluatorReply("network", usage_unknown=True)
+TIMED_OUT = EvaluatorReply("timeout", usage_unknown=True)
+NO_CONNECTION = EvaluatorReply("network", usage_unknown=True)
+NO_SUCH_MODEL = EvaluatorReply("http_error", http_status=404)
+BAD_REQUEST = EvaluatorReply("http_error", http_status=400)
 OUTAGE = EvaluatorReply("http_error", http_status=503)
 OVERLOADED = EvaluatorReply("http_error", http_status=529)
 KEY_REFUSED = EvaluatorReply("key_refused", http_status=401)
@@ -320,16 +325,21 @@ class SubmitTest(RecoveryCase):
         self.assertEqual(len(self.first.calls), 3)
 
     async def test_whether_anything_is_due_is_read_from_an_index_not_from_the_table(self):
-        plan = await self.rows(
-            "EXPLAIN QUERY PLAN SELECT EXISTS (SELECT 1 FROM attempt_text_marks WHERE status = 'awaiting' "
-            "AND failed_at IS NULL AND next_try_at IS NULL AND (claim IS NULL OR claimed_at < ?)) "
-            "OR EXISTS (SELECT 1 FROM attempt_text_marks WHERE status = 'awaiting' AND failed_at IS NULL "
-            "AND next_try_at <= ? AND (claim IS NULL OR claimed_at < ?)) AS due", 0, 0, 0)
+        sent = []
+
+        class Reading:
+            def prepare(_, sql):
+                sent.append(sql)
+                return self.db.prepare(sql)
+
+        await self.sweep(Reading())
+        [asked] = sent                                         # an idle sweep sends this and nothing else
+        plan = await self.rows(f"EXPLAIN QUERY PLAN {asked}", 0, 0, 0)
         steps = [row["detail"] for row in plan if "attempt_text_marks" in row["detail"]]
         self.assertEqual(len(steps), 2)
         for step in steps:
             self.assertIn("USING INDEX idx_attempt_text_marks_due", step)
-        # And it is the statement the sweep sends: with marked answers only, one read.
+        # With marked answers only, it is one read too.
         await self.add_entry()
         await self.take(3)
         idle = CountingD1(self.db)
@@ -538,7 +548,7 @@ class TimeoutTest(RecoveryCase):
         self.assertEqual((mark["status"], mark["reason"], mark["lost_calls"], mark["next_try_at"], mark["failed_at"]),
                          ("awaiting", "provider error", 1, START + MIN, None))
         [call] = await self.ledger()
-        self.assertEqual((call["outcome"], call["cost_micros"]), ("network", call["reserved_micros"]))
+        self.assertEqual((call["outcome"], call["cost_micros"]), ("timeout", call["reserved_micros"]))
         self.assertEqual((await self.endpoint())["paused_until"], START + MIN)
         await self.minutes(1)
         self.assertEqual(await self.state(aid), [("marked", 3, None)])
@@ -572,10 +582,213 @@ class TimeoutTest(RecoveryCase):
         self.assertEqual((queue["awaiting"], queue["unmarked"], queue["unmarked_reasons"], queue["flagged"]),
                          (0, 1, {"provider error": 1}, 0))
         # Each of the six may have been billed, so each is kept as spend at its full estimate.
-        timed_out = [c for c in await self.ledger() if c["outcome"] == "network"]
+        timed_out = [c for c in await self.ledger() if c["outcome"] == "timeout"]
         self.assertEqual(len(timed_out), LOST_CALL_LIMIT)
         self.assertTrue(all(c["cost_micros"] == c["reserved_micros"] for c in timed_out))
         self.assertIn('{"event": "evaluation_gave_up", "reason": "provider error"}', self.logs)
+
+
+# -- failures that are not the answer's fault, and what brings a failed answer back ------
+
+class NotTheAnswersFaultTest(RecoveryCase):
+    LONG = 6 * 60      # minutes: far longer than the 31 that six calls once took to end an answer
+
+    async def replace_entry(self, model: str) -> None:
+        """What an admin does about a wrong model: remove the entry and add the right one."""
+        [entry] = (await self.page())["entries"]
+        await self.ok(self.api, "DELETE", f"/admin/evaluators/{entry['id']}")
+        await self.add_entry(model=model)
+
+    async def test_a_wrong_model_ends_no_answer_and_the_corrected_entry_marks_them_all(self):
+        await self.add_entry(model="no-such-model")
+        self.first.answer = always(NO_SUCH_MODEL)
+        aid = await self.take(4)
+        await self.minutes(self.LONG)
+        self.assertGreater(len(self.first.calls), LOST_CALL_LIMIT)
+        self.assertEqual({(m["status"], m["lost_calls"], m["failed_at"], m["reason"]) for m in await self.marks(aid)},
+                         {("awaiting", 0, None,
+                           "entry refused by provider (check its model and address), marking paused")})
+        self.assertEqual(await self.spent(), 0)
+        self.first.answer = works
+        await self.replace_entry("stand-in-model")
+        await self.minutes(1)
+        self.assertEqual(await self.state(aid), [("marked", 2, None)] * 4)
+        self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 8)
+
+    async def test_an_outage_of_refused_connections_ends_no_answer_and_is_recovered_from_alone(self):
+        await self.add_entry()
+        self.first.answer = always(NO_CONNECTION)
+        aid = await self.take(4)
+        await self.minutes(self.LONG)
+        self.assertGreater(len(self.first.calls), LOST_CALL_LIMIT)
+        self.assertEqual({(m["status"], m["lost_calls"], m["failed_at"], m["reason"]) for m in await self.marks(aid)},
+                         {("awaiting", 0, None, "provider failing, marking paused")})
+        # Nobody can prove that nothing was billed, so each reservation stays as spend.
+        self.assertTrue(all(c["cost_micros"] == c["reserved_micros"] > 0 for c in await self.ledger()))
+        self.first.answer = works
+        await self.minutes(61)
+        self.assertEqual(await self.state(aid), [("marked", 2, None)] * 4)
+        self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 8)
+
+    async def test_a_refusal_of_one_answers_request_ends_that_answer_only(self):
+        await self.add_entry()
+        self.first.answer = lambda request: BAD_REQUEST if request.item.answer.startswith("1") else works(request)
+        aid = await self.take(4, levels=[1, 4, 3, 2])
+        await self.minutes(self.LONG)
+        self.assertEqual([(m["status"], m["awarded"], m["lost_calls"], m["failed_at"] is not None)
+                          for m in await self.marks(aid)],
+                         [("awaiting", 0, LOST_CALL_LIMIT, True), ("marked", 4, 0, False), ("marked", 3, 0, False),
+                          ("marked", 2, 0, False)])
+        self.assertEqual(await self.standing(aid), (CHOICE_MAX + 9, CHOICE_MAX + 16, 0, 1, True))
+
+    async def two_failed(self) -> str:
+        """An attempt whose answer "1 ..." failed by timeouts and "3 ..." by three unusable replies."""
+        await self.add_entry()
+        self.first.answer = lambda request: (
+            TIMED_OUT if request.item.answer.startswith("1") else NOT_A_VERDICT)
+        aid = await self.take(2, levels=[1, 3])
+        await self.minutes(self.LONG)
+        self.assertEqual([(m["lost_calls"], m["bad_replies"], m["failed_at"] is not None) for m in await self.marks(aid)],
+                         [(LOST_CALL_LIMIT, 0, True), (0, BAD_REPLY_LIMIT, True)])
+        self.first.answer = works
+        await self.minutes(self.LONG)                          # by itself, neither is ever tried again
+        self.assertEqual((await self.standing(aid))[2:], (0, 2, True))
+        return aid
+
+    async def assert_only_the_timed_out_one_is_revived(self, aid: str) -> None:
+        self.assertEqual([(m["lost_calls"], m["bad_replies"], m["failed_at"] is not None, m["next_try_at"])
+                          for m in await self.marks(aid)], [(0, 0, False, None), (0, BAD_REPLY_LIMIT, True, None)])
+        await self.minutes(61)
+        self.assertEqual(await self.state(aid), [("marked", 1, None), ("awaiting", 0, "invalid reply")])
+        self.assertEqual(await self.standing(aid), (CHOICE_MAX + 1, CHOICE_MAX + 8, 0, 1, True))
+
+    async def test_saving_an_entry_revives_an_answer_that_failed_by_timeouts_and_no_other(self):
+        aid = await self.two_failed()
+        [entry] = (await self.page())["entries"]
+        await self.ok(self.api, "PUT", f"/admin/evaluators/{entry['id']}", {
+            "monthly_cap_usd": 5, "input_price_per_mtok": 0.10, "output_price_per_mtok": 0.50})
+        await self.assert_only_the_timed_out_one_is_revived(aid)
+
+    async def test_a_check_that_passes_revives_an_answer_that_failed_by_timeouts_and_no_other(self):
+        aid = await self.two_failed()
+        [key] = (await self.page())["keys"]
+        self.first.answer = always(OUTAGE)
+        await self.ok(self.api, "POST", f"/admin/evaluators/keys/{key['id']}/check")
+        self.assertEqual((await self.standing(aid))[2:], (0, 2, True))     # one that fails revives nothing
+        self.first.answer = works
+        await self.ok(self.api, "POST", f"/admin/evaluators/keys/{key['id']}/check")
+        await self.assert_only_the_timed_out_one_is_revived(aid)
+
+
+# -- a cause fixed while a run is under way ----------------------------------------------
+
+class WakeDuringARunTest(RecoveryCase):
+    async def held(self, answers: int = 1) -> tuple[str, asyncio.Task]:
+        """An attempt whose head start is under way, its calls held open by the test."""
+        aid = await self.answer(await self.publish(answers), taker(0))
+        self.first.hold = True
+        run = asyncio.create_task(self.submit(aid, taker(0), self.invocation(sleep=self.slot_wait)))
+        await self.idle()
+        return aid, run
+
+    async def set_cap(self, usd: float) -> None:
+        [entry] = (await self.page())["entries"]
+        await self.ok(self.api, "PUT", f"/admin/evaluators/{entry['id']}", {
+            "monthly_cap_usd": usd, "input_price_per_mtok": 0.10, "output_price_per_mtok": 0.50})
+
+    async def test_a_cap_raised_while_a_run_holds_answers_it_refused_leaves_them_due_at_once(self):
+        await self.add_entry()
+        await self.take(1, taker(9))
+        [first] = await self.ledger()
+        await self.set_cap((first["cost_micros"] + first["reserved_micros"] * 1.5) / 1_000_000)   # room for one call
+        aid, run = await self.held(3)
+        self.assertEqual(self.first.in_flight(), 1)
+        await self.set_cap(5)
+        self.first.end(0)
+        await run
+        waiting = [m for m in await self.marks(aid) if m["status"] == "awaiting"]
+        self.assertEqual([(m["reason"], m["next_try_at"]) for m in waiting], [("monthly cap reached", None)] * 2)
+        self.first.hold = False
+        await self.minutes(1)
+        self.assertEqual(await self.state(aid), [("marked", 2, None)] * 3)
+
+    async def test_an_answers_last_lost_call_does_not_undo_a_save_made_while_it_was_in_flight(self):
+        await self.add_entry()
+        aid, run = await self.held()
+        await self.db.prepare("UPDATE attempt_text_marks SET lost_calls = ?").bind(LOST_CALL_LIMIT - 1).run()
+        self.first.end(0, OUTAGE)                              # hand it back, five calls lost
+        await run
+        self.clock.advance(MIN)
+        sweep = asyncio.create_task(self.sweep())
+        await self.idle()
+        await self.set_cap(5)
+        self.first.end(0, TIMED_OUT)
+        await sweep
+        [mark] = await self.marks(aid)
+        self.assertEqual((mark["failed_at"], mark["lost_calls"], mark["next_try_at"]), (None, 0, None))
+
+    async def test_a_key_that_works_again_wakes_the_answers_another_run_passed_over(self):
+        await self.add_entry()
+        self.first.answer = always(NO_CREDIT)
+        mine = await self.take(1, taker(0))                    # the key is marked
+        self.clock.advance(HOUR)
+        self.first.hold = True
+        sweep = asyncio.create_task(self.sweep())              # the hour's test call, in flight
+        await self.idle()
+        self.assertEqual(self.first.in_flight(), 1)
+        theirs = await self.take(1, taker(1))                  # another run passes the key over
+        [passed] = await self.marks(theirs)
+        self.assertEqual((passed["reason"], passed["next_try_at"]), ("out of credit at provider", START + 2 * HOUR))
+        self.first.end(0, verdict(2))
+        await sweep
+        self.assertEqual(await self.state(mine), [("marked", 2, None)])
+        self.first.hold, self.first.answer = False, works
+        await self.minutes(1)
+        self.assertEqual(await self.state(theirs), [("marked", 2, None)])
+
+    async def test_a_key_that_works_again_revives_no_failed_answer_and_the_testing_answer_keeps_its_own_wait(self):
+        await self.add_entry()
+        failed = await self.take(1, taker(1))
+        await self.db.prepare(
+            "UPDATE attempt_text_marks SET status = 'awaiting', awarded = 0, failed_at = ?, lost_calls = ?"
+        ).bind(START, LOST_CALL_LIMIT).run()
+        self.first.answer = always(NO_CREDIT)
+        aid = await self.take(1, taker(0))
+        self.first.answer = always(NOT_A_VERDICT)              # the key works; the reply is unusable
+        await self.minutes(60)
+        [mark] = await self.marks(aid)
+        self.assertEqual((mark["bad_replies"], mark["next_try_at"]), (1, self.clock.now_ms() + MIN))
+        self.assertEqual((await self.page())["keys"][0]["state"], "ready")
+        self.assertEqual((await self.marks(failed))[0]["failed_at"], START)
+
+    async def test_a_refusal_of_the_old_key_does_not_mark_the_one_that_replaced_it(self):
+        await self.add_entry()
+        fresh = itertools.count(1)
+        seal = self.cipher.seal
+
+        async def seal_anew(plaintext, aad):                   # as the real cipher: no two seals are alike
+            sealed = keycipher.unpack(await seal(plaintext, aad))[1]
+            return keycipher.pack(next(fresh).to_bytes(keycipher.IV_BYTES, "big"), sealed)
+
+        self.cipher.seal = seal_anew
+        [key] = (await self.page())["keys"]
+        replace = f"/admin/evaluators/keys/{key['id']}"
+        aid, run = await self.held()
+        await self.ok(self.api, "PUT", replace, {"fields": {}})
+        self.first.end(0, KEY_REFUSED)
+        await run
+        self.assertEqual((await self.page())["keys"][0]["state"], "ready")
+        self.assertEqual((await self.marks(aid))[0]["next_try_at"], None)
+        # The same for an admin's check of the old key.
+        check = asyncio.create_task(self.ok(self.api, "POST", replace + "/check"))
+        await self.idle()
+        await self.ok(self.api, "PUT", replace, {"fields": {}})
+        self.first.end(0, KEY_REFUSED)
+        await check
+        self.assertEqual((await self.page())["keys"][0]["state"], "ready")
+        self.first.hold = False
+        await self.minutes(1)
+        self.assertEqual(await self.state(aid), [("marked", 2, None)])
 
 
 # -- a refused key, no credit ------------------------------------------------------------
@@ -990,11 +1203,12 @@ class CutOffTest(RecoveryCase):
         self.assertEqual([(m["status"], m["awarded"]) for m in marks], [("marked", float(level)) for level in levels])
         self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + sum(levels))
         self.assertEqual(await self.standing(aid), (CHOICE_MAX + sum(levels), CHOICE_MAX + 32, 0, 0, False))
-        # The five that were in flight were sent twice, and the call nobody recorded is
-        # counted on each; so is the answer that was held and never sent, which is the
-        # cautious reading. Each has exactly one mark.
+        # The five that were in flight were sent twice. The run that never finished is
+        # counted on every answer it held, sent or not, and as no lost call. Each has
+        # exactly one mark.
         expected = {**{p: (1, 0) for p in saved}, **{p: (2, 1) for p in in_flight}, not_started: (1, 1)}
-        self.assertEqual({m["prompt"]: (m["tries"], m["lost_calls"]) for m in marks}, expected)
+        self.assertEqual({m["prompt"]: (m["tries"], m["cut_offs"]) for m in marks}, expected)
+        self.assertEqual({m["lost_calls"] for m in marks}, {0})
         sent = [request.item.question for request, _ in self.first.calls]
         self.assertEqual({prompt: sent.count(prompt) for prompt in prompts},
                          {prompt: tries for prompt, (tries, _) in expected.items()})
@@ -1029,7 +1243,7 @@ class CutOffTest(RecoveryCase):
         self.first.hold = True
         slow = asyncio.create_task(self.submit(aid, taker(0), self.invocation(sleep=self.slot_wait)))
         await self.idle()
-        self.clock.advance(CLAIM_STALE_MS + 1)                  # longer than a real call can last
+        self.clock.advance(CUT_OFF_WAITS_MS[0] + 1)             # longer than a real call can last
         sweep = asyncio.create_task(self.sweep())
         await self.idle()
         self.assertEqual(self.first.in_flight(), 2)             # the same answer, sent by both
@@ -1044,21 +1258,57 @@ class CutOffTest(RecoveryCase):
         self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 2)
         self.assertEqual([c["outcome"] for c in await self.ledger()], ["ok", "ok"])   # both calls are on the books
 
-    async def test_an_answer_held_by_six_runs_that_never_finished_couldnt_be_marked_and_no_call_is_made(self):
+    async def test_a_claim_left_behind_is_taken_over_after_3_6_12_24_48_then_60_minutes_by_any_run(self):
         await self.add_entry()
-        aid = await self.answer(await self.publish(1), taker(0))
-        await self.close_only(aid, taker(0))
-        for run in range(LOST_CALL_LIMIT):
-            # A run claims it and is never heard of again.
-            self.assertEqual(len(await self.repo.claim(f"lost-{run}", self.clock.now_ms(), 10, None,
-                                                       self.clock.now_ms() - CLAIM_STALE_MS)), 1)
-            self.clock.advance(CLAIM_STALE_MS + 1)
-        await self.sweep()
+        for n, take_over in enumerate(("a sweep", "a re-run", "a submit")):
+            aid = await self.answer(await self.publish(1), taker(n))
+            await self.close_only(aid, taker(n))
+            runs = {"a sweep": self.sweep, "a re-run": self.rerun,
+                    "a submit": lambda: self.submit(aid, taker(n), self.invocation(sleep=self.slot_wait))}
+            for cut_offs, wait in enumerate((3, 6, 12, 24, 48, 60, 60)):
+                with self.subTest(take_over, cut_offs=cut_offs):
+                    # A run claims it and is never heard of again.
+                    self.assertEqual(len(await self.repo.claim(f"lost-{cut_offs}", self.clock.now_ms(), 10)), 1)
+                    before = len(self.first.calls)
+                    self.clock.advance(wait * MIN)             # at the time exactly: still held
+                    await runs[take_over]()
+                    self.assertEqual(await self.repo.claim("early", self.clock.now_ms(), 10), [])
+                    self.assertEqual(len(self.first.calls), before)
+                    self.clock.advance(1)
+            await runs[take_over]()
+            [mark] = await self.marks(aid)
+            self.assertEqual((mark["status"], mark["cut_offs"], mark["lost_calls"], mark["tries"]), ("marked", 7, 0, 1))
+
+    async def test_runs_cut_off_again_and_again_never_end_an_answer(self):
+        await self.add_entry()
+        aid = await self.take(1, db=self.dying_db())
+        calls_at = [0]
+        for minute in range(1, 24 * 60 + 1):
+            before = len(self.first.calls)
+            await self.minutes(1, self.dying_db())
+            if len(self.first.calls) > before:
+                calls_at.append(minute)
+        # Every run dies with its call in flight. Each is taken over later than the last, and
+        # at the long end the answer is sent at most once an hour.
+        waits = [later - earlier for earlier, later in zip(calls_at, calls_at[1:])]
+        self.assertEqual(waits[:5], [4, 7, 13, 25, 49])
+        self.assertEqual(set(waits[5:]), {61})
+        self.assertGreater(len(calls_at), 3 * LOST_CALL_LIMIT)
         [mark] = await self.marks(aid)
-        self.assertEqual((mark["status"], mark["reason"], mark["lost_calls"], mark["tries"], mark["failed_at"]),
-                         ("awaiting", "marking run cut off", LOST_CALL_LIMIT, 0, self.clock.now_ms()))
-        self.assertEqual(len(self.first.calls), 0)
-        self.assertEqual(await self.standing(aid), (CHOICE_MAX, CHOICE_MAX + 4, 0, 1, True))
+        self.assertEqual((mark["status"], mark["failed_at"], mark["lost_calls"], mark["cut_offs"]),
+                         ("awaiting", None, 0, len(calls_at) - 1))
+        self.assertEqual(await self.standing(aid), (CHOICE_MAX, CHOICE_MAX + 4, 1, 0, True))
+        # The runs live again: the next one to take it over marks it.
+        self.first.answer = works
+        await self.minutes(61)
+        self.assertEqual(await self.state(aid), [("marked", 2, None)])
+        self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 2)
+
+    def dying_db(self) -> GoneD1:
+        """The binding of an invocation that the runtime ends as its first call replies."""
+        db = GoneD1(self.db)
+        self.first.answer = lambda request: db.end() or works(request)
+        return db
 
 
 # -- the background run and the admin re-run, at the same moment -------------------------
@@ -1141,10 +1391,9 @@ class SweepAndRerunOnSeparateConnectionsTest(FileCase):
 
 class ScoreStandingTest(unittest.TestCase):
     def test_a_couldnt_be_marked_answer_counts_like_a_waiting_one(self):
-        self.assertEqual(score_standing(12, 20, WrittenStanding()), (12, 20, False))
-        self.assertEqual(score_standing(12, 20, WrittenStanding(awaiting=2)), (12, 20, True))
-        # Its marks stay in what the score is out of, and the score is not final.
-        self.assertEqual(score_standing(12, 20, WrittenStanding(unmarked=1, unmarked_marks=4)), (12, 20, True))
+        self.assertFalse(score_is_provisional(WrittenStanding()))
+        self.assertTrue(score_is_provisional(WrittenStanding(awaiting=2)))
+        self.assertTrue(score_is_provisional(WrittenStanding(unmarked=1)))
 
     def test_when_an_answer_is_looked_at_again_with_no_call_made(self):
         self.assertEqual(recheck_at(START), START + HOUR)
