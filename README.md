@@ -44,6 +44,11 @@ count — until the solver submits or the clock runs out.
   until every answer is marked, the open results page shows new marks without a
   reload, and the start page says so when AI marking is not available
   ([ADR 0031](docs/adr/0031-a-written-answer-without-a-mark-says-which-of-five-statuses-it-is-in.md)).
+  An answer that couldn't be marked has a **Retry marking** button, on the results page
+  and in History: five tries a day for each answer, with the tries left shown; a retry
+  that cannot run now says so and uses no try. The admin has a list of all such answers
+  with a retry that has no limit
+  ([ADR 0032](docs/adr/0032-an-answer-that-couldnt-be-marked-can-be-set-to-be-marked-again.md)).
   The admin adds the keys (Anthropic API, Amazon Bedrock, Azure AI Foundry) on the
   admin page, where they are stored sealed and never shown again, and orders the
   key · model entries marking tries, each with an optional monthly cap

@@ -1,7 +1,14 @@
 # 31. A written answer without a mark says which of five statuses it is in, and the open results page asks for new marks with a read that never starts marking
 
-Status: Accepted. Amends [ADR 0030](0030-marking-runs-in-the-background-and-recovers-by-itself.md) ("What the taker and the admin see": the taker's wording, the score line and the reload)
+Status: Accepted (amended 2026-12-23 by [ADR 0032](0032-an-answer-that-couldnt-be-marked-can-be-set-to-be-marked-again.md)). Amends [ADR 0030](0030-marking-runs-in-the-background-and-recovers-by-itself.md) ("What the taker and the admin see": the taker's wording, the score line and the reload)
 Date: 2026-12-23
+
+Amended: item 3 of the plan is built. An answer that reads *Couldn't be marked* offers
+**Retry marking** on the results page and in History, and a retry starts the page's poll
+again. History's score is laid out in two lines: the score, then the counts under it
+(`12 / 20 so far`, then `2 awaiting · 1 couldn't be marked`)
+([ADR 0032](0032-an-answer-that-couldnt-be-marked-can-be-set-to-be-marked-again.md)). The five
+statuses, their words and the read the page repeats are unchanged.
 
 ## Context
 

@@ -6,7 +6,16 @@
 
 import { ApiError, isSessionExpired } from './api.ts';
 import { writtenAnswers } from './score.ts';
-import type { Marking, MarkingStatus, MarkingUnavailable, Results, SubjectiveResult, WrittenMark } from './types.ts';
+import type {
+  AskAgain,
+  Marking,
+  MarkingStatus,
+  MarkingUnavailable,
+  Results,
+  RetryRefusal,
+  SubjectiveResult,
+  WrittenMark,
+} from './types.ts';
 
 /** The badge an answer without a mark carries, before its "· –/4". */
 export const STATUS_BADGE: Record<MarkingStatus, string> = {
@@ -92,8 +101,8 @@ export function markingOf(results: Results): Marking {
     attempt: { id, score, max_score, awaiting_count, unmarked_count, provisional },
     answers: results.questions
       .filter((q): q is SubjectiveResult => q.kind === 'subjective')
-      .map(({ id: qid, points, awarded_points, evaluation, marking_status, feedback }) =>
-        ({ id: qid, points, awarded_points, evaluation, marking_status, feedback })),
+      .map(({ id: qid, points, awarded_points, evaluation, marking_status, feedback, ask_again }) =>
+        ({ id: qid, points, awarded_points, evaluation, marking_status, feedback, ask_again })),
   };
 }
 
@@ -111,10 +120,133 @@ export function withMarking(results: Results, marking: Marking): Results {
     questions: results.questions.map((q) => {
       const now = q.kind === 'subjective' ? byId.get(q.id) : undefined;
       if (q.kind !== 'subjective' || !now) return q;
-      const { points, awarded_points, evaluation, marking_status, feedback } = now;
-      return { ...q, points, awarded_points, evaluation, marking_status, feedback };
+      const { points, awarded_points, evaluation, marking_status, feedback, ask_again } = now;
+      return { ...q, points, awarded_points, evaluation, marking_status, feedback, ask_again };
     }),
   };
+}
+
+// -- retry marking (ADR 0032) -------------------------------------------------------------------
+
+/** The button on an answer that couldn't be marked, and in the History row of an attempt with one. */
+export const RETRY_LABEL = 'Retry marking';
+/** Under an answer too long to send to the evaluator: it has no button. */
+export const TOO_LONG_NOTE = 'This answer is too long to be marked.';
+/** When the request itself did not get through. Nothing is known to have changed. */
+export const RETRY_FAILED = 'The retry could not be sent. Check your connection and try again.';
+
+/** "5 tries left today", "1 try left today". */
+export function triesLeft(left: number): string {
+  return `${left} ${left === 1 ? 'try' : 'tries'} left today`;
+}
+
+/**
+ * When the tries return, in the reader's own time and words: "Thu 5:30 am" (how the hour is
+ * written follows the reader's language). `locale` and `timeZone` are for tests.
+ */
+export function returnTime(backAt: number, locale?: string, timeZone?: string): string {
+  return new Intl.DateTimeFormat(locale, { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone })
+    .format(new Date(backAt));
+}
+
+/** Said in place of the button once the day's tries for an answer are used. */
+export function usedUp(again: Pick<AskAgain, 'per_day' | 'back_at'>, locale?: string, timeZone?: string): string {
+  const all = `All ${again.per_day} tries for this answer are used for today.`;
+  return again.back_at === null ? all : `${all} You can retry from ${returnTime(again.back_at, locale, timeZone)}.`;
+}
+
+/**
+ * What an answer that couldn't be marked offers its taker: the button with the tries left, or a
+ * sentence in its place (the tries are used up; the answer is too long). `null` for every other
+ * answer, and for one whose server says nothing about retrying (the minute of a deploy).
+ */
+export type RetryOffer = { button: true; left: string } | { button: false; text: string };
+export function retryOffer(
+  mark: Pick<WrittenMark, 'evaluation' | 'ask_again'>, locale?: string, timeZone?: string,
+): RetryOffer | null {
+  const again = mark.ask_again;
+  if (mark.evaluation !== 'unmarked' || !again) return null;
+  if (again.too_long) return { button: false, text: TOO_LONG_NOTE };
+  if (again.left <= 0) return { button: false, text: usedUp(again, locale, timeZone) };
+  return { button: true, left: triesLeft(again.left) };
+}
+
+const CANNOT_NOW: Record<MarkingUnavailable, string> = {
+  not_set_up: 'AI marking isn’t set up yet',
+  paused: 'AI marking is paused for now',
+  limit_reached: 'The limit on AI marking has been reached for now',
+};
+
+/**
+ * What is said under an answer whose retry the server refused, or `null` when the answer already
+ * says it by itself (its tries are used up, it is too long: `retryOffer`). A refused retry uses
+ * no try, and the sentence says so.
+ */
+export function refusalNote(why: RetryRefusal): string | null {
+  switch (why) {
+    case 'not_set_up':
+    case 'paused':
+    case 'limit_reached':
+      return `${CANNOT_NOW[why]}, so this answer can’t be retried now. No try was used.`;
+    case 'not_needed':
+      return 'This answer no longer needs a retry. No try was used.';
+    default:                                       // none_left, too_long, and any word not known yet
+      return null;
+  }
+}
+
+/** Does anything of the attempt offer a retry right now? History shows its button only then. */
+export function canRetry(attempt: { status: string; ask_again_count?: number }): boolean {
+  return attempt.status !== 'in_progress' && (attempt.ask_again_count ?? 0) > 0;
+}
+
+/** The little of `Storage` the hand-over below uses. */
+type Kept = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+const refusedKey = (attemptId: string) => `quiz.retry-refused.${attemptId}`;
+
+/**
+ * History's button retries an attempt's answers and then opens its results. What the server
+ * refused goes along (in the tab's own storage), so the results page can say it under each answer.
+ * Storage that is full or switched off loses the sentences, never the retry.
+ */
+export function keepRefusals(store: Kept, attemptId: string, refused: Record<string, RetryRefusal>): void {
+  try {
+    if (Object.keys(refused).length > 0) store.setItem(refusedKey(attemptId), JSON.stringify(refused));
+    else store.removeItem(refusedKey(attemptId));
+  } catch {
+    // The results page still shows every answer's own status.
+  }
+}
+
+/** The refusals `keepRefusals` left for this attempt, by question id, read once and removed. */
+export function takeRefusals(store: Kept, attemptId: string): Record<string, RetryRefusal> {
+  try {
+    const kept = store.getItem(refusedKey(attemptId));
+    store.removeItem(refusedKey(attemptId));
+    const read: unknown = kept ? JSON.parse(kept) : {};
+    if (!read || typeof read !== 'object' || Array.isArray(read)) return {};
+    return Object.fromEntries(Object.entries(read).filter(([, why]) => typeof why === 'string')) as Record<string, RetryRefusal>;
+  } catch {
+    return {};
+  }
+}
+
+/** The sentences to show under the answers of a results page, by question id, for these refusals. */
+export function refusalNotes(refused: Record<string, RetryRefusal>): Record<number, string> {
+  const notes: Record<number, string> = {};
+  for (const [qid, why] of Object.entries(refused)) {
+    const note = refusalNote(why);
+    if (note) notes[Number(qid)] = note;
+  }
+  return notes;
+}
+
+/** What the admin page says after its retry of one answer. */
+export function adminRetryNote(retry: { refused: RetryRefusal | null; waits_for: MarkingUnavailable | null }): string {
+  if (retry.refused === 'too_long') return 'Not retried: this answer is too long to send to a model.';
+  if (retry.refused) return 'Not retried: this answer is already marked, or is waiting to be.';
+  if (retry.waits_for) return `Set to be marked again. Marking cannot take it now (${STATUS_BADGE[retry.waits_for]}); it is marked when that clears.`;
+  return 'Set to be marked again.';
 }
 
 // -- asking again -----------------------------------------------------------------------------
@@ -155,7 +287,10 @@ function fingerprint(marking: Marking): string {
   const { score, max_score, awaiting_count, unmarked_count, provisional } = marking.attempt;
   return JSON.stringify([
     score, max_score, awaiting_count, unmarked_count, provisional,
-    marking.answers.map((a) => [a.id, a.evaluation, statusOf(a), a.awarded_points, a.feedback]),
+    marking.answers.map((a) => [
+      a.id, a.evaluation, statusOf(a), a.awarded_points, a.feedback,
+      a.ask_again ? [a.ask_again.left, a.ask_again.back_at, a.ask_again.too_long] : null,
+    ]),
   ]);
 }
 

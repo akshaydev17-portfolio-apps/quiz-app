@@ -33,7 +33,7 @@ from dataclasses import dataclass, field, replace
 from uuid import uuid4
 
 from ..clock import Clock
-from ..errors import Conflict, Invalid, NotFound
+from ..errors import Conflict, Forbidden, Invalid, NotFound
 from ..grading import grade
 from ..models import (
     AWAITING,
@@ -42,14 +42,18 @@ from ..models import (
     CHOICE,
     COULD_NOT_BE_MARKED,
     MAX_TEXT_ANSWER,
+    NOT_NEEDED,
     SUBJECTIVE,
     SUBJECTIVE_MARKS,
+    UNMARKED,
+    AskAgain,
     Attempt,
     QuestionForSolver,
     QuestionResult,
     QuizSetInfo,
     ReviewQuestion,
     TextMark,
+    User,
     WrittenStanding,
 )
 from ..ports import AttemptRepository, PaperSource, QuizCatalog
@@ -79,6 +83,9 @@ class ResultsView:
     #: What each written answer without a mark tells its taker, by question id: one of the
     #: five statuses of ``models`` (``EvaluationService.taker_statuses``).
     statuses: dict[int, str] = field(default_factory=dict)
+    #: What the taker may still do about each answer that "couldn't be marked", by question
+    #: id (``EvaluationService.ask_again``).
+    ask_again: dict[int, AskAgain] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -89,6 +96,18 @@ class MarkingView:
     attempt: Attempt
     marks: dict[int, TextMark]
     statuses: dict[int, str]
+    ask_again: dict[int, AskAgain] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RetryView:
+    """What a taker's retry came to (``AttemptService.retry_marking``): for each answer it
+    asked about, ``None`` when the answer waits to be marked again, else why it was refused
+    (``models``: one of ``MARKING_UNAVAILABLE``, ``NONE_LEFT``, ``NOT_NEEDED``,
+    ``TOO_LONG_TO_SEND``); and how the attempt's written answers stand now."""
+
+    refused: dict[int, str | None]
+    marking: MarkingView
 
 
 class AttemptService:
@@ -204,13 +223,18 @@ class AttemptService:
             else:
                 await self._finish(attempt, "submitted", now)
             attempt = await self._attempts.get(attempt_id)
+        await self._head_start(attempt, quota_exempt)
+        return attempt
+
+    async def _head_start(self, attempt: Attempt, quota_exempt: bool) -> None:
+        """Hand the marking of the attempt's due answers to ``after``, so that it does not
+        hold up the response; with no ``after``, do it now."""
         if self._evaluation is not None:
             head_start = self._evaluation.evaluate(attempt, quota_exempt)
             if self._after is None:
                 await head_start
             else:
                 self._after(head_start)
-        return attempt
 
     async def results(self, email: str, attempt_id: str) -> ResultsView:
         attempt = await self._read(email, attempt_id)
@@ -225,6 +249,7 @@ class AttemptService:
             results=await self._attempts.results(attempt.id),
             marks=marks,
             statuses=await self._statuses(attempt, marks),
+            ask_again=self._ask_again(marks),
         )
 
     async def marking(self, email: str, attempt_id: str) -> MarkingView:
@@ -241,8 +266,78 @@ class AttemptService:
         attempt = await self._owned(email, attempt_id)
         if attempt.is_open:
             raise Conflict("attempt in progress")
-        attempt, marks = await self._attempts.with_marks(attempt.id)
-        return MarkingView(attempt, marks, await self._statuses(attempt, marks))
+        return await self._marking(attempt.id)
+
+    async def _marking(self, attempt_id: str) -> MarkingView:
+        attempt, marks = await self._attempts.with_marks(attempt_id)
+        return MarkingView(attempt, marks, await self._statuses(attempt, marks), self._ask_again(marks))
+
+    def _ask_again(self, marks: dict[int, TextMark]) -> dict[int, AskAgain]:
+        return self._evaluation.ask_again(marks) if self._evaluation is not None else {}
+
+    async def retry_marking(
+        self, email: str, attempt_id: str, question_id: int | None = None, quota_exempt: bool = False,
+    ) -> RetryView:
+        """The taker asks for an answer of their own finished attempt that "couldn't be
+        marked" to be marked again (ADR 0032): the one named, or with no ``question_id``
+        every such answer of the attempt that a retry can be asked for now (one is left for
+        it today, and it is not too long to send).
+
+        Returns at once. An answer that was accepted waits again, due now, and one head
+        start for the attempt is handed to ``after`` as a submit's is: the same marking,
+        under the same slots, waits, cap and daily limits. Nothing is marked here, and an
+        answer that is already marked is never touched: the write itself refuses it
+        (``D1EvaluationRepository.retry``). A refused answer is unchanged and uses up
+        nothing. Somebody else's attempt is not found, as on every other route."""
+        attempt = await self._owned(email, attempt_id)
+        if attempt.is_open:
+            raise Conflict("attempt in progress")
+        _, marks = await self._attempts.with_marks(attempt.id)
+        if question_id is None:
+            asked = sorted(qid for qid, again in self._ask_again(marks).items() if again.possible)
+        else:
+            if question_id not in marks:
+                raise NotFound("answer not found")
+            asked = [question_id]
+        refused = await self._retry(attempt, marks, asked, quota_exempt)
+        return RetryView(refused, await self._marking(attempt.id))
+
+    async def admin_retry_marking(self, user: User, attempt_id: str, question_id: int) -> tuple[str | None, str | None]:
+        """An admin asks for anyone's answer that "couldn't be marked" to be marked again
+        (ADR 0032): (why it was refused, why marking cannot take it at this moment), each
+        ``None`` when that is not so. No daily count, the taker's is left alone, and it is
+        accepted whatever marking could do now: the answer waits, and marking takes it when
+        it can. It then goes through marking as any waiting answer does, under the answer's
+        owner's daily limit too (the admin re-run is the one that skips those)."""
+        if not user.can_edit_sets:
+            raise Forbidden("admin only")
+        attempt = await self._attempts.get(attempt_id)
+        if attempt is None or attempt.is_open:
+            raise NotFound("answer not found")
+        _, marks = await self._attempts.with_marks(attempt.id)
+        if question_id not in marks or self._evaluation is None:
+            raise NotFound("answer not found")
+        outcome = await self._evaluation.retry(attempt, [question_id], by_admin=True)
+        retried = outcome[question_id]
+        if retried.refused is None:
+            await self._head_start(attempt, quota_exempt=False)
+        return retried.refused, retried.waits_for
+
+    async def _retry(
+        self, attempt: Attempt, marks: dict[int, TextMark], asked: list[int], quota_exempt: bool,
+    ) -> dict[int, str | None]:
+        """Retry ``asked`` for the taker and start the attempt's marking if any of them now waits."""
+        if self._evaluation is None:
+            raise NotFound("answer not found")
+        # An answer that is marked, blank or already waiting needs no read to refuse.
+        refused: dict[int, str | None] = {qid: NOT_NEEDED for qid in asked if marks[qid].standing != UNMARKED}
+        left = [qid for qid in asked if qid not in refused]
+        if left:
+            outcome = await self._evaluation.retry(attempt, left)
+            refused.update({qid: retried.refused for qid, retried in outcome.items()})
+            if any(retried.refused is None for retried in outcome.values()):
+                await self._head_start(attempt, quota_exempt)
+        return refused
 
     async def _statuses(self, attempt: Attempt, marks: dict[int, TextMark]) -> dict[int, str]:
         if self._evaluation is not None:
@@ -341,11 +436,15 @@ class AttemptService:
                      else await self._papers.paper_source(set_id))
         return [question for question in questions if question.kind == SUBJECTIVE]
 
-    async def history(self, email: str) -> tuple[list[Attempt], dict[str, WrittenStanding]]:
-        """The person's attempts, newest first, and how the written answers of each that
-        have no mark stand (absent when it has none)."""
+    async def history(self, email: str) -> tuple[list[Attempt], dict[str, WrittenStanding], dict[str, int]]:
+        """The person's attempts, newest first; how the written answers of each that have
+        no mark stand (absent when it has none); and, per attempt, how many of its answers
+        that "couldn't be marked" a retry can be asked for now (absent when none)."""
         await self.expire_due_for(email)
-        return await self._attempts.for_user(email)
+        attempts, written, unmarked = await self._attempts.for_user(email)
+        can_ask = {attempt_id: sum(1 for again in self._ask_again(marks).values() if again.possible)
+                   for attempt_id, marks in unmarked.items()}
+        return attempts, written, {attempt_id: n for attempt_id, n in can_ask.items() if n}
 
     async def _owned(self, email: str, attempt_id: str) -> Attempt:
         """The caller's attempt; anyone else's is indistinguishable from a missing one."""

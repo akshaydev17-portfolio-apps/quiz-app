@@ -295,6 +295,10 @@ class TextMark:
     #: When the run that holds the answer claimed it (``None``: no run holds it). A run that
     #: was cut off leaves it behind.
     claimed_at: int | None = None
+    #: The UTC day of its taker's last accepted retry, and how many were accepted on that
+    #: day (ADR 0032). On any other day the count stands for nothing.
+    retry_day: str | None = None
+    retry_count: int = 0
 
     @property
     def standing(self) -> str:
@@ -316,6 +320,33 @@ is for admins only."""
 
 MARKING_UNAVAILABLE = (NOT_SET_UP, MARKING_PAUSED, LIMIT_REACHED)
 """The three of those that say no marking call could be made right now."""
+
+
+NONE_LEFT, NOT_NEEDED, TOO_LONG_TO_SEND = "none_left", "not_needed", "too_long"
+"""Why a retry of an answer that "couldn't be marked" was refused, as its taker is told
+(ADR 0032), beside the three of ``MARKING_UNAVAILABLE`` (marking could not take the call
+now): the taker has had every retry of the day for it; it is not such an answer (any more:
+it is marked, waiting again, or a run holds it); it is too long to send, which no retry can
+change. A refused retry changes nothing and counts nothing."""
+
+
+@dataclass(frozen=True)
+class AskAgain:
+    """What the taker of an answer that "couldn't be marked" may still do about it today
+    (ADR 0032): ask ``left`` more times for it to be marked again, of the ``per_day`` a
+    taker has for each answer. With none left, ``back_at`` is when they return (epoch
+    milliseconds), else ``None``. ``too_long`` says the answer is too long to send at all:
+    it has none left and none will return."""
+
+    left: int
+    per_day: int
+    back_at: int | None = None
+    too_long: bool = False
+
+    @property
+    def possible(self) -> bool:
+        """Can a retry be asked for right now, by its count and the answer's length?"""
+        return self.left > 0 and not self.too_long
 
 
 @dataclass(frozen=True)

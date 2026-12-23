@@ -3,7 +3,8 @@
 adds the scheduled test alert's one-row table, 0013 adds what marking one answer per call
 keeps (tries, and a ledger row's endpoint), 0014 adds what marking in the background keeps
 (when an answer is next due, its two counts, when it "couldn't be marked", and the paused
-endpoints).
+endpoints), 0015 adds what a retry of an answer that "couldn't be marked" keeps (its
+taker's count for the day).
 
 0003 is the one migration that touches data it did not create, so it gets its own
 test: build a pre-0003 database by hand, seed it the way the old schema would have,
@@ -1063,14 +1064,14 @@ class MarkingRecoveryMigrationTest(unittest.IsolatedAsyncioTestCase):
                                     "failed_at": None}}
     CLAIMED_AT = 6200          # when the old Worker's run claimed answer 902, and was cut off
 
-    def database(self, migrated: bool = True) -> SqliteD1:
-        """The seeded database just before 0014 with marking's rows in it, then 0014 and
-        every later migration (unless ``migrated`` is off)."""
+    def database(self, migrated: bool = True, head: bool = True) -> SqliteD1:
+        """The seeded database just before 0014 with marking's rows in it, then 0014 (unless
+        ``migrated`` is off) and every later migration (unless ``head`` is off)."""
         db = _migrated_from("0003_attempt_papers.sql", SEED, stop_before=self.FILE)
         db.executescript(MARKING_SEED)
         names = sorted(path.name for path in MIGRATIONS.glob("*.sql"))
         if migrated:
-            for name in names[names.index(self.FILE):]:
+            for name in names[names.index(self.FILE):] if head else [self.FILE]:
                 db.executescript((MIGRATIONS / name).read_text())
         return db
 
@@ -1088,7 +1089,7 @@ class MarkingRecoveryMigrationTest(unittest.IsolatedAsyncioTestCase):
             return definitions, await self.rows("PRAGMA table_info(attempt_text_marks)", db=db)
 
         definitions_before, marks = await schema(self.database(migrated=False))
-        definitions_after, marks_after = await schema(self.db)
+        definitions_after, marks_after = await schema(self.database(head=False))
         added = {key: sql for key, sql in definitions_after.items() if key not in definitions_before}
         self.assertEqual({key: sql for key, sql in definitions_after.items() if key in definitions_before},
                          definitions_before)
@@ -1126,17 +1127,18 @@ class MarkingRecoveryMigrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue({"attempts", "attempt_text_answers", "attempt_text_marks", "attempt_results",
                          "evaluation_calls", "evaluator_keys", "evaluator_entries"} <= set(tables))
         seen = 0
+        after = self.database(head=False)
         for table in tables:
             was = await self.rows(f"SELECT * FROM {table} ORDER BY 1, 2", db=before)
-            now = await self.rows(f"SELECT * FROM {table} ORDER BY 1, 2")
+            now = await self.rows(f"SELECT * FROM {table} ORDER BY 1, 2", db=after)
             added = self.ADDED.get(table, {})
             # Every existing row reads the new columns as documented: due now, nothing counted, not failed.
             self.assertEqual([{k: row[k] for k in added} for row in now], [added] * len(was), table)
             self.assertEqual([{k: v for k, v in row.items() if k not in added} for row in now], was, table)
             seen += len(was)
         self.assertGreater(seen, 30)
-        self.assertEqual(await self.rows("SELECT * FROM evaluation_endpoints"), [])
-        self.assertEqual(await self.rows("PRAGMA foreign_key_check"), [])
+        self.assertEqual(await self.rows("SELECT * FROM evaluation_endpoints", db=after), [])
+        self.assertEqual(await self.rows("PRAGMA foreign_key_check", db=after), [])
 
     async def test_the_counts_are_never_negative_and_never_null(self):
         for column in ("bad_replies", "lost_calls", "cut_offs"):
@@ -1278,6 +1280,141 @@ class MarkingRecoveryMigrationTest(unittest.IsolatedAsyncioTestCase):
         _, results = await api.handle("GET", "/quiz/api/attempts/written/results", None, Identity("a@x.com"))
         self.assertEqual({q["id"]: q["evaluation"] for q in results["questions"] if q["kind"] == "subjective"}[902], "marked")
         self.assertEqual((results["attempt"]["score"], results["attempt"]["unmarked_count"]), (9.0, 0))
+
+
+class RetryMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
+    """0015 adds two columns (ADR 0032). No answer, mark, attempt or ledger row
+    that exists is changed; every existing answer reads as never retried; and the Worker
+    from before it keeps working."""
+
+    FILE = "0015_retry_marking.sql"
+    ADDED = {"attempt_text_marks": {"retry_day": None, "retry_count": 0}}
+
+    def database(self, migrated: bool = True) -> SqliteD1:
+        """The seeded database just before 0015 with marking's rows in it, then 0015 (unless
+        ``migrated`` is off)."""
+        db = _migrated_from("0003_attempt_papers.sql", SEED, stop_before="0014_marking_recovery.sql")
+        db.executescript(MARKING_SEED)
+        db.executescript((MIGRATIONS / "0014_marking_recovery.sql").read_text())
+        # An answer the Worker of ADR 0030 gave up on, as that Worker left it.
+        db.executescript(
+            "UPDATE attempt_text_marks SET claim = NULL, claimed_at = NULL, failed_at = 7000, bad_replies = 3, "
+            "reason = 'invalid reply' WHERE attempt_question_id = 902;")
+        if migrated:
+            db.executescript((MIGRATIONS / self.FILE).read_text())
+        return db
+
+    async def asyncSetUp(self):
+        self.db = self.database()
+
+    async def rows(self, sql, *params, db=None):
+        return [dict(r) for r in (await (db or self.db).prepare(sql).bind(*params).all()).results]
+
+    def test_it_is_the_last_migration_so_the_database_here_is_the_one_the_worker_runs_on(self):
+        self.assertEqual(sorted(path.name for path in MIGRATIONS.glob("*.sql"))[-1], self.FILE)
+
+    async def test_it_is_two_added_columns_and_nothing_else(self):
+        async def schema(db):
+            objects = await self.rows("SELECT type, name, tbl_name, sql FROM sqlite_master", db=db)
+            definitions = {(o["type"], o["name"], o["tbl_name"]): o["sql"] for o in objects}
+            del definitions["table", "attempt_text_marks", "attempt_text_marks"]  # compared column by column
+            return definitions, await self.rows("PRAGMA table_info(attempt_text_marks)", db=db)
+
+        definitions_before, marks = await schema(self.database(migrated=False))
+        definitions_after, marks_after = await schema(self.db)
+        self.assertEqual(definitions_after, definitions_before)
+        self.assertEqual(marks_after, marks + [
+            {"cid": len(marks), "name": "retry_day", "type": "TEXT", "notnull": 0, "dflt_value": None, "pk": 0},
+            {"cid": len(marks) + 1, "name": "retry_count", "type": "INTEGER", "notnull": 1, "dflt_value": "0", "pk": 0},
+        ])
+
+    async def test_no_row_that_existed_is_changed(self):
+        before = self.database(migrated=False)
+        tables = [r["name"] for r in await self.rows(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            db=before)]
+        self.assertTrue({"attempts", "attempt_text_answers", "attempt_text_marks", "attempt_results",
+                         "evaluation_calls", "evaluation_endpoints", "evaluator_keys", "evaluator_entries"} <= set(tables))
+        seen = 0
+        for table in tables:
+            was = await self.rows(f"SELECT * FROM {table} ORDER BY 1, 2", db=before)
+            now = await self.rows(f"SELECT * FROM {table} ORDER BY 1, 2")
+            added = self.ADDED.get(table, {})
+            # Every existing row reads the new columns as documented: never retried.
+            self.assertEqual([{k: row[k] for k in added} for row in now], [added] * len(was), table)
+            self.assertEqual([{k: v for k, v in row.items() if k not in added} for row in now], was, table)
+            seen += len(was)
+        self.assertGreater(seen, 30)
+        self.assertEqual(await self.rows("PRAGMA foreign_key_check"), [])
+
+    async def test_the_count_is_never_negative_and_never_null(self):
+        for value, message in ((-1, "CHECK constraint failed"), (None, "NOT NULL constraint failed")):
+            with self.assertRaises(sqlite3.IntegrityError) as caught:
+                await self.db.prepare(
+                    "UPDATE attempt_text_marks SET retry_count = ? WHERE attempt_question_id = 902").bind(value).run()
+            self.assertIn(message, str(caught.exception))
+
+    async def test_the_admins_list_reads_the_answers_without_a_mark_through_an_index(self):
+        plan = await self.rows(
+            "EXPLAIN QUERY PLAN SELECT attempt_question_id FROM attempt_text_marks "
+            "WHERE status = 'awaiting' AND failed_at IS NOT NULL ORDER BY failed_at DESC LIMIT 200")
+        self.assertIn("USING INDEX idx_attempt_text_marks_status", plan[0]["detail"])
+
+    async def test_an_answer_given_up_on_before_the_migration_can_be_retried_with_a_full_count(self):
+        # Answer 902 "couldn't be marked" under the Worker of ADR 0030. To the new Worker it
+        # is an answer its taker has never retried: five left today, and the first accepted
+        # retry is the first of the day.
+        from quiz_app.auth import Identity
+
+        worker = MarkingRecoveryMigrationTest.worker
+        api, stand_in = worker(self, self.db, 9_000)
+        owner = Identity("a@x.com")
+        _, results = await api.handle("GET", "/quiz/api/attempts/written/results", None, owner)
+        shown = {q["id"]: (q["evaluation"], q["ask_again"]) for q in results["questions"] if q["kind"] == "subjective"}
+        self.assertEqual(shown[902], ("unmarked", {"left": 5, "per_day": 5, "back_at": None, "too_long": False}))
+        status, got = await api.handle("POST", "/quiz/api/attempts/written/answers/902/retry-marking", None, owner)
+        self.assertEqual((status, got["waiting_again"], got["refused"]), (200, [902], {}))
+        self.assertEqual(len(stand_in.calls), 1)               # the head start, in this request's own invocation
+        [mark] = await self.rows("SELECT status, awarded, level, failed_at, bad_replies, retry_day, retry_count "
+                                 "FROM attempt_text_marks WHERE attempt_question_id = 902")
+        self.assertEqual({k: mark[k] for k in ("status", "failed_at", "bad_replies", "retry_day", "retry_count")},
+                         {"status": "marked", "failed_at": None, "bad_replies": 0, "retry_day": "1970-01-01",
+                          "retry_count": 1})
+        self.assertEqual(await self.rows("SELECT score, max_score FROM attempts WHERE id = 'written'"),
+                         [{"score": 2.0 + 3.0 + 0.0 + mark["awarded"], "max_score": 15.0}])
+
+    async def test_a_worker_from_before_the_migration_still_reads_and_writes_marks(self):
+        # If the deploy stops between the migration and the Worker, or the Worker is rolled
+        # back, the Worker of ADR 0031 runs against the new columns. These are its statements
+        # on this table as they were before this change. Each names its columns and never the
+        # new ones, which keep their defaults.
+        self.assertEqual(len(await self.rows(
+            "SELECT attempt_question_id, status, awarded, max_marks, level, feedback, reason, "
+            "provider, model, failed_at, next_try_at, claimed_at FROM attempt_text_marks WHERE attempt_id = ?",
+            "written")), 3)
+        self.assertEqual(
+            await self.rows(
+                "SELECT m.attempt_id, SUM(m.failed_at IS NULL) AS awaiting, SUM(m.failed_at IS NOT NULL) AS unmarked "
+                "FROM attempt_text_marks m JOIN attempts a ON a.id = m.attempt_id "
+                "WHERE a.user_email = ? AND m.status = ? GROUP BY m.attempt_id", "a@x.com", "awaiting"),
+            [{"attempt_id": "written", "awaiting": 0, "unmarked": 1}])
+        await self.db.batch([
+            self.db.prepare(
+                "UPDATE attempt_text_marks SET claim = ?, claimed_at = ?, next_try_at = ?, "
+                "cut_offs = cut_offs + (claim IS NOT NULL), bad_replies = CASE WHEN failed_at IS NULL THEN bad_replies ELSE 0 END, "
+                "lost_calls = CASE WHEN failed_at IS NULL THEN lost_calls ELSE 0 END, failed_at = NULL "
+                "WHERE attempt_question_id = 902 AND status = 'awaiting'"
+            ).bind("old-token", 8000, 8000),
+            self.db.prepare(
+                "UPDATE attempt_text_marks SET status = ?, level = ?, awarded = ?, feedback = ?, reason = ?, "
+                "provider = ?, model = ?, claim = NULL, claimed_at = NULL, marked_at = ?, next_try_at = NULL "
+                "WHERE attempt_id = ? AND attempt_question_id = ? AND claim = ? AND status = ?"
+            ).bind("marked", 4, 4.0, "Complete.", None, "anthropic", "m", 8200, "written", 902, "old-token", "awaiting"),
+        ])
+        self.assertEqual(
+            await self.rows("SELECT status, awarded, retry_day, retry_count FROM attempt_text_marks "
+                            "WHERE attempt_question_id = 902"),
+            [{"status": "marked", "awarded": 4.0, "retry_day": None, "retry_count": 0}])
 
 
 if __name__ == "__main__":

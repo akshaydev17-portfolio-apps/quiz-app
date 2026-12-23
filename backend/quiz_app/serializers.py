@@ -11,7 +11,9 @@ Which provider or model marked a written answer, and anything about budgets, pri
 spend, appear only in ``admin_evaluators``. A solver's results say an answer was marked by
 the AI evaluator and show its marks and feedback, nothing more. An answer without a mark
 carries one of five plain statuses (``marking_status``, ADR 0031) and never the reason
-stored for admins, a key, a provider, an error or a limit's amount.
+stored for admins, a key, a provider, an error or a limit's amount. One that "couldn't be
+marked" also carries how many retries its taker has left today (``ask_again``, ADR 0032),
+and a refused retry one plain word for why.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from .models import (
     MARKED,
     SUBJECTIVE,
     UNMARKED,
+    AskAgain,
     Attempt,
     QuestionResult,
     QuizSetInfo,
@@ -34,7 +37,7 @@ from .models import (
 )
 from .models import Moved, TopicInfo
 from .scoring import ScoringPolicyFactory
-from .services.attempts import AttemptSession, MarkingView, ResultsView
+from .services.attempts import AttemptSession, MarkingView, ResultsView, RetryView
 from .keycipher import MASTER_KEY_SECRET
 from .services.evaluator_admin import EvaluatorsOverview
 from .validation import QuestionImport
@@ -189,7 +192,8 @@ def results(view: ResultsView) -> dict:
     for q in view.questions:
         if q.kind == SUBJECTIVE:
             mark = view.marks.get(q.id) if attempt.subjective_marks is not None else None
-            questions.append(_subjective_result(q, view.texts.get(q.id), reveal, mark, view.statuses.get(q.id)))
+            questions.append(_subjective_result(
+                q, view.texts.get(q.id), reveal, mark, view.statuses.get(q.id), view.ask_again.get(q.id)))
             continue
         # Defensive: a missing result row reads as unanswered rather than failing the page.
         graded = view.results.get(q.id) or QuestionResult(q.id, 0, False)
@@ -235,7 +239,8 @@ def marking(view: MarkingView) -> dict:
     return {
         "attempt": {"id": attempt.id, **_score(attempt.score, attempt.max_score, _standing(view.marks))},
         "answers": [
-            {"id": question_id, **_written_mark(mark, view.statuses.get(question_id))}
+            {"id": question_id,
+             **_written_mark(mark, view.statuses.get(question_id), view.ask_again.get(question_id))}
             for question_id, mark in sorted(view.marks.items())
         ] if attempt.subjective_marks is not None else [],
     }
@@ -262,7 +267,22 @@ def _score(score: float, max_score: float, written: WrittenStanding) -> dict:
     }
 
 
-def _written_mark(mark: TextMark | None, status: str | None) -> dict:
+def retried(view: RetryView) -> dict:
+    """What a taker's retry came to (ADR 0032): the marking as it stands now, in the shape
+    of ``marking``, which the page lays over what it shows; ``waiting_again``, the ids of
+    the answers that now wait to be marked again; and ``refused``, by question id, why each
+    other answer was left as it was. A refusal is one plain word (``models``): ``not_set_up``,
+    ``paused`` or ``limit_reached`` (marking could not take it now), ``none_left`` (the
+    day's count is used), ``not_needed`` (it is marked, or already waiting) or ``too_long``.
+    Never a stored reason, a key, a provider or a model."""
+    return {
+        "waiting_again": sorted(qid for qid, why in view.refused.items() if why is None),
+        "refused": {str(qid): why for qid, why in sorted(view.refused.items()) if why is not None},
+        "marking": marking(view.marking),
+    }
+
+
+def _written_mark(mark: TextMark | None, status: str | None, again: AskAgain | None = None) -> dict:
     """How a written answer stands, for its taker.
 
     ``evaluation`` is ``blank`` (0), ``awaiting`` (nothing counted yet, so no
@@ -274,19 +294,30 @@ def _written_mark(mark: TextMark | None, status: str | None) -> dict:
     ``marking_status`` says where an answer without a mark is, one of the five statuses of
     ``models`` (ADR 0031): ``being_marked``, ``not_set_up``, ``paused`` or ``limit_reached``
     while it is ``awaiting``, ``could_not_be_marked`` when it is ``unmarked``; ``None`` for
-    every other answer. Never who or what marked it, or the reason stored for admins."""
+    every other answer. Never who or what marked it, or the reason stored for admins.
+
+    ``ask_again`` is for an ``unmarked`` answer only, else ``None`` (ADR 0032): how many
+    more times today its taker may ask for it to be marked again (``left``) of how many a
+    day (``per_day``), when that count returns once it is 0 (``back_at``, epoch
+    milliseconds, else ``None``), and ``too_long`` when the answer is too long to send,
+    which no asking changes."""
     waiting = mark is not None and mark.status == AWAITING  # unmarked too
+    unmarked = mark is not None and mark.standing == UNMARKED
     return {
         "points": mark.max_marks if mark else None,
         "awarded_points": None if mark is None or waiting else mark.awarded,
         "evaluation": mark.standing if mark else None,
         "marking_status": status if waiting else None,
         "feedback": mark.feedback if mark and mark.status == MARKED else None,
+        "ask_again": ({"left": again.left, "per_day": again.per_day, "back_at": again.back_at,
+                       "too_long": again.too_long}
+                      if unmarked and again is not None else None),
     }
 
 
 def _subjective_result(
     q: ReviewQuestion, text: str | None, reveal: bool, mark: TextMark | None, status: str | None = None,
+    again: AskAgain | None = None,
 ) -> dict:
     """A subjective question on the results page: its mark or status (``_written_mark``)
     with the question itself.
@@ -302,12 +333,19 @@ def _subjective_result(
         "options": [],
         "text_answer": text,
         "model_answer": q.model_answer if reveal else None,
-        **_written_mark(mark, status),
+        **_written_mark(mark, status, again),
     }
 
 
-def history(attempts: list[Attempt], written: dict[str, WrittenStanding] | None = None) -> dict:
+def history(
+    attempts: list[Attempt], written: dict[str, WrittenStanding] | None = None,
+    can_ask_again: dict[str, int] | None = None,
+) -> dict:
+    """``ask_again_count`` is how many of an attempt's answers that "couldn't be marked" a
+    retry can be asked for right now (one is left for it today and it is not too long):
+    the page offers the attempt's retry only when it is above 0 (ADR 0032)."""
     written = written or {}
+    can_ask_again = can_ask_again or {}
     return {
         "attempts": [
             {
@@ -321,6 +359,7 @@ def history(attempts: list[Attempt], written: dict[str, WrittenStanding] | None 
                 **(_score(a.score, a.max_score, written.get(a.id, WrittenStanding())) if not a.is_open else
                    {"score": None, "max_score": None, "awaiting_count": 0, "unmarked_count": 0,
                     "provisional": False}),
+                "ask_again_count": 0 if a.is_open else can_ask_again.get(a.id, 0),
             }
             for a in attempts
         ]
@@ -490,6 +529,15 @@ def public_set(info: QuizSetInfo, questions: list[ReviewQuestion]) -> dict:
     }
 
 
+PROMPT_EXCERPT = 160
+
+
+def _excerpt(text: str) -> str:
+    """The start of a question's prompt, on one line, for a list."""
+    line = " ".join(text.split())
+    return line if len(line) <= PROMPT_EXCERPT else line[:PROMPT_EXCERPT - 1].rstrip() + "…"
+
+
 def _usd(micros: int) -> float:
     return round(micros / 1_000_000, 6)
 
@@ -580,8 +628,20 @@ def admin_evaluators(o: EvaluatorsOverview) -> dict:
         ],
         "queue": {
             "awaiting": o.awaiting, "awaiting_reasons": o.awaiting_reasons,
-            # "Couldn't be marked": left alone by background marking until an admin re-run.
+            # "Couldn't be marked": left alone by background marking until its taker or an
+            # admin retries it (ADR 0032), or an admin re-run takes it.
             "unmarked": o.failed, "unmarked_reasons": o.failed_reasons or {},
+            # Each of them, the one given up on last first, at most ``UNMARKED_LISTED``:
+            # whose, which quiz and question, since when, why, after how many calls.
+            "unmarked_answers": [
+                {
+                    "attempt_id": a.attempt_id, "question_id": a.question_id,
+                    "taker": a.user_email, "taker_name": a.display_name,
+                    "quiz": a.quiz, "question_number": a.position + 1, "prompt": _excerpt(a.prompt),
+                    "since": a.failed_at, "reason": a.reason, "calls": a.tries,
+                }
+                for a in o.failed_answers
+            ],
             "flagged": o.flagged,
         },
         "quotas": {

@@ -7,8 +7,9 @@
 // browser widens innerWidth along with the layout when it zooms a too-wide
 // page out, so innerWidth alone cannot catch it). A failure names the widest
 // element that sticks out past the phone's width. A further test holds the results score to one
-// line in its tile and the history to the phone's width, at 320 and 390 px. The quiz API is
-// answered from the fixtures below.
+// line in its tile and the history to the phone's width, at 320 and 390 px; others hold History's
+// score cell from 320 px to desktop, a result's option tag on a phone, and "Retry marking" on the
+// results page, in History and in the admin's list. The quiz API is answered from the fixtures below.
 //
 //   SITE_THEMES_DIR=/path/to/site-themes npm run test:overflow
 import assert from 'node:assert/strict';
@@ -94,7 +95,8 @@ const results = {
     writtenResult(written.id, written.prompt, { evaluation: 'marked', awarded_points: 3, feedback: FEEDBACK }),
     ...WAITING.map(([id, prompt, marking_status]) => writtenResult(id, prompt, { marking_status })),
     writtenResult(15, 'Why can an approximate index miss a true nearest neighbour?', { evaluation: 'flagged', awarded_points: 0 }),
-    writtenResult(16, 'Why does a larger chunk overlap cost index size?', { evaluation: 'unmarked', marking_status: 'could_not_be_marked' }),
+    writtenResult(16, 'Why does a larger chunk overlap cost index size?', { evaluation: 'unmarked', marking_status: 'could_not_be_marked',
+      ask_again: { left: 5, per_day: 5, back_at: null, too_long: false } }),
   ]),
 };
 /** What the open results page asks again (GET /attempts/{id}/marking): the score and each written answer's mark. */
@@ -102,8 +104,22 @@ const markingOf = (r) => ({
   attempt: { id: r.attempt.id, score: r.attempt.score, max_score: r.attempt.max_score, awaiting_count: r.attempt.awaiting_count,
              unmarked_count: r.attempt.unmarked_count, provisional: r.attempt.provisional },
   answers: r.questions.filter((q) => q.kind === 'subjective').map((q) => ({ id: q.id, points: q.points,
-    awarded_points: q.awarded_points, evaluation: q.evaluation, marking_status: q.marking_status ?? null, feedback: q.feedback })),
+    awarded_points: q.awarded_points, evaluation: q.evaluation, marking_status: q.marking_status ?? null, feedback: q.feedback,
+    ask_again: q.ask_again ?? null })),
 });
+// Answers that couldn't be marked, in each state a retry can be in: tries left, the day's tries used
+// up (they return at the next UTC midnight), and too long to be marked at all.
+const couldNot = (id, prompt, ask_again) => writtenResult(id, prompt, { evaluation: 'unmarked', marking_status: 'could_not_be_marked', ask_again });
+const TRIES = { left: 5, per_day: 5, back_at: null, too_long: false };
+const retryResults = {
+  attempt: { id: 'a5', status: 'submitted', started_at: NOW - 5 * HOUR, finished_at: NOW - 4 * HOUR, score: 1, max_score: 16,
+             awaiting_count: 0, unmarked_count: 3, provisional: true },
+  set: results.set,
+  questions: [results.questions[0],
+    couldNot(21, WAITING[0][1], { ...TRIES, left: 1 }),
+    couldNot(22, WAITING[1][1], { ...TRIES, left: 0, back_at: Date.UTC(2026, 10, 7) }),
+    couldNot(23, WAITING[2][1], { ...TRIES, left: 0, too_long: true })],
+};
 // An all-written set taken before written answers were marked: nothing in it is marked, so 0 out of 0.
 const unmarkedResults = {
   attempt: { id: 'a4', status: 'submitted', started_at: NOW - 3 * HOUR, finished_at: NOW - 3 * HOUR + 10 * 60_000, score: 0, max_score: 0,
@@ -123,7 +139,7 @@ const history = { attempts: [
     awaiting_count: 0, unmarked_count: 0, provisional: false },
   { id: 'a0', set_id: 4, name: 'Consensus and replication · Set 1', topic: 'Distributed systems', status: 'expired',
     started_at: NOW - 30 * HOUR, finished_at: NOW - 29 * HOUR, score: -13.5, max_score: 24, awaiting_count: 2,
-    unmarked_count: 1, provisional: true },
+    unmarked_count: 1, provisional: true, ask_again_count: 1 },      // its unmarked answer can be retried now
 ] };
 const adminSets = { sets: [
   { id: 2, topic: 'Retrieval-augmented generation', name: 'Embeddings and vector space · Set 1', status: 'published', visibility: 'private', question_count: 12, attempt_count: 14 },
@@ -195,7 +211,15 @@ const adminEvaluators = {
   defaults: { monthly_cap_usd: 5 },
   price_presets: [{ provider: 'anthropic', model: 'claude-haiku-5-5', input_price_per_mtok: 0.1, output_price_per_mtok: 0.5, source: SOURCE }],
   queue: { awaiting: 3, flagged: 1, awaiting_reasons: { 'out of credit at provider': 2, 'daily limit per person reached': 1 },
-           unmarked: 2, unmarked_reasons: { 'invalid reply': 1, 'provider error': 1 } },
+           unmarked: 2, unmarked_reasons: { 'invalid reply': 1, 'provider error': 1 },
+           // Each answer that couldn't be marked, anyone's: long names, addresses and prompts included.
+           unmarked_answers: [
+             { attempt_id: 'a5', question_id: 21, taker: 'a.reader.with.a.very.long.address@students.example.com',
+               taker_name: 'Aarav Krishnamurthy-Venkataraman', quiz: 'Chunking strategies for long technical documents · Set 12',
+               question_number: 7, prompt: WAITING[0][1], since: NOW - 4 * HOUR, reason: 'invalid reply', calls: 3 },
+             { attempt_id: 'a0', question_id: 31, taker: 'b@example.com', taker_name: null, quiz: 'Consensus and replication · Set 1',
+               question_number: 2, prompt: WAITING[3][1], since: NOW - 29 * HOUR, reason: 'provider error', calls: 6 },
+           ] },
   quotas: { per_user_daily: 20, global_daily: 300, calls_today: 17 },
 };
 
@@ -218,6 +242,7 @@ const API = {
   '/me': me, '/topics': topics, '/sets/2': setIntro, '/attempts/a2': attemptSession, '/attempts/a3': writtenSession, '/attempts/a1/results': results,
   '/attempts/a1/marking': markingOf(results),
   '/attempts/a4/results': unmarkedResults, '/attempts/a4/marking': markingOf(unmarkedResults),
+  '/attempts/a5/results': retryResults, '/attempts/a5/marking': markingOf(retryResults),
   '/attempts': history, '/admin/sets': adminSets, '/admin/sets/2': adminSet, '/admin/evaluators': adminEvaluators,
   '/public/topics': publicTopics, '/public/sets/2': publicSet,
 };
@@ -230,6 +255,7 @@ const PAGES = {
   '/quiz/play?attempt=a3': { ready: 'textarea.written' },
   '/quiz/results?attempt=a1': { ready: '.answer-block.model' },
   '/quiz/results?attempt=a4': { ready: '.answer-block.model' },
+  '/quiz/results?attempt=a5': { ready: '.retry .btn' },
   '/quiz/history': { ready: '.table td' },
   '/quiz/admin': { ready: '.table td' },
   '/quiz/admin/edit?id=2': { ready: 'textarea' },
@@ -396,9 +422,11 @@ test('a set with nothing marked reads Not marked wherever its score shows: resul
 
   await page.goto(`${s.base}/quiz/history`, { waitUntil: 'load' });
   await page.waitForSelector('.table td');
-  const scores = await page.locator('.table tbody tr td:last-child').allTextContents();
-  assert.deepEqual(scores, ['—', '9.5 / 12', 'Not marked', '−13.5 / 24 so far · 2 awaiting · 1 couldn’t be marked'],
-    'history: the unmarked attempt reads Not marked, a provisional one says so far and how many answers await or couldn’t be marked');
+  // As laid out: the score, the counts on the line under it, then the retry.
+  const scores = await page.locator('.table tbody tr td:last-child').allInnerTexts();
+  assert.deepEqual(scores, ['—', '9.5 / 12', 'Not marked', '−13.5 / 24 so far\n2 awaiting · 1 couldn’t be marked\nRetry marking'],
+    'history: the unmarked attempt reads Not marked, a provisional one says so far and how many answers await or couldn’t be marked, '
+    + 'and offers the retry the server says it has');
 
   await context.close();
 });
@@ -477,5 +505,231 @@ test('marks and score arrive on the open results page without a reload, and it s
   assert.equal(asked.marking, marking, 'with every answer marked it asks no more');
   assert.deepEqual(asked.other, []);
 
+  await context.close();
+});
+
+test('History fits from 320 px to desktop: the score on one line, the counts under it and whole, then the retry', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  // The longest lines History can show: a long quiz name, and a score below zero with decimals,
+  // two-digit counts of both kinds and the retry.
+  const longName = { ...history.attempts[1], id: 'a8', name: 'Chunking strategies for long technical documents with tables and code · Set 12' };
+  const worst = { ...history.attempts[3], id: 'a9', score: -127.5, max_score: 246, awaiting_count: 12, unmarked_count: 11, ask_again_count: 11 };
+  for (const width of [320, 390, 640, 641, 768, 769, 1024, 1280]) {
+    const phone = width < 600;
+    const context = await browser.newContext({ viewport: { width, height: 844 }, deviceScaleFactor: 2, isMobile: phone, hasTouch: phone });
+    await context.route((url) => url.pathname.startsWith('/quiz/api/'), (route) => {
+      const path = new URL(route.request().url()).pathname.slice('/quiz/api'.length);
+      const body = path === '/attempts' ? { attempts: [...history.attempts, longName, worst] } : API[path];
+      return body ? route.fulfill({ json: body }) : route.fulfill({ status: 404, json: { error: 'not found' } });
+    });
+    const page = await context.newPage();
+    await page.goto(`${s.base}/quiz/history`, { waitUntil: 'load' });
+    await page.waitForSelector('.table td');
+    const scroll = await page.locator('.table-scroll').evaluate((el) => [el.scrollWidth, el.clientWidth]);
+    assert.equal(scroll[0], scroll[1], `@${width}: the history does not scroll sideways`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, `@${width}: history is no wider than the window`);
+    const rows = await page.locator('.table tbody tr').evaluateAll((trs) => trs.map((tr) => {
+      /** The lines an element's text is drawn on, and its box. */
+      const drawn = (el) => {
+        if (!el) return null;
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const boxes = [...range.getClientRects()].filter((b) => b.width > 0);
+        return { text: el.textContent, lines: new Set(boxes.map((b) => Math.round(b.top))).size,
+          top: Math.min(...boxes.map((b) => b.top)), left: Math.min(...boxes.map((b) => b.left)),
+          right: Math.max(...boxes.map((b) => b.right)) };
+      };
+      const cells = [...tr.querySelectorAll('td')];
+      return { name: drawn(cells[0].querySelector('a')), nameCell: cells[0].getBoundingClientRect().width,
+        status: drawn(cells[3]), score: drawn(tr.querySelector('.attempt-score')),
+        counts: [...tr.querySelectorAll('.attempt-counts > span')].map(drawn), retry: drawn(tr.querySelector('.retry-row')) };
+    }));
+    for (const row of rows) {
+      const at = `@${width} "${row.name.text}"`;
+      for (const part of [row.name, row.status, row.score, ...row.counts, row.retry]) {
+        if (part) assert.ok(part.left >= -0.5 && part.right <= width + 0.5, `${at}: "${part.text}" is on screen`);
+      }
+      if (row.score) assert.equal(row.score.lines, 1, `${at}: the score "${row.score.text}" is one line`);
+      for (const count of row.counts) assert.equal(count.lines, 1, `${at}: "${count.text}" is not broken`);
+      if (row.counts.length) assert.ok(row.counts[0].top > row.score.top, `${at}: the counts are under the score`);
+      if (row.retry) assert.ok(row.retry.top > row.counts.at(-1).top, `${at}: the retry is under the counts`);
+    }
+    const last = rows.at(-1);
+    assert.deepEqual([last.score.text, last.counts.map((c) => c.text), last.retry.text],
+      ['−127.5 / 246 so far', ['12 awaiting ·', '11 couldn’t be marked'], 'Retry marking']);
+    if (width >= 1024) {
+      // As a table, the quiz name keeps room to read beside the widest score cell there is: the
+      // longest name takes two lines, where one long score line left it eight.
+      assert.ok(rows.at(-2).name.lines <= 2, `@${width}: the long quiz name is ${rows.at(-2).name.lines} lines`);
+      assert.ok(rows.at(-2).nameCell >= 300, `@${width}: the name column is ${Math.round(rows.at(-2).nameCell)} px`);
+    }
+    await context.close();
+  }
+});
+
+test('on a phone a result’s option keeps the row for its text: the "your pick" tag is under it', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  for (const [width, beside] of [[320, false], [390, false], [1280, true]]) {
+    const context = await browser.newContext({ viewport: { width, height: 844 }, deviceScaleFactor: 2, isMobile: !beside, hasTouch: !beside });
+    await answerApi(context);
+    const page = await context.newPage();
+    await page.goto(`${s.base}/quiz/results?attempt=a1`, { waitUntil: 'load' });
+    await page.waitForSelector('.ropt .tag');
+    const options = await page.locator('.ropt').evaluateAll((els) => els.map((el) => {
+      const text = el.children[1].getBoundingClientRect();
+      const tag = el.querySelector('.tag');
+      const box = tag.getBoundingClientRect();
+      return { tag: tag.textContent, shown: box.width > 0,
+        inner: el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight),
+        text: [text.left, text.right, text.bottom], tagBox: [box.left, box.right, box.top] };
+    }));
+    const tagged = options.filter((o) => o.tag);
+    assert.ok(tagged.length >= 2, 'the fixture has options with a tag');
+    for (const o of tagged) {
+      if (beside) assert.ok(o.tagBox[0] >= o.text[1] - 0.5, `@${width}: "${o.tag}" is beside the text`);
+      else {
+        assert.ok(o.tagBox[2] >= o.text[2] - 0.5, `@${width}: "${o.tag}" is under the text`);
+        assert.ok(Math.abs(o.tagBox[0] - o.text[0]) < 1, `@${width}: "${o.tag}" starts where the text does`);
+        assert.ok(o.text[1] >= o.inner - 1, `@${width}: the text of "${o.tag}" runs to the row's right edge`);
+      }
+    }
+    for (const o of options.filter((x) => !x.tag)) assert.equal(o.shown && !beside, false, `@${width}: an empty tag takes no line`);
+    await context.close();
+  }
+});
+
+test('an answer that couldn’t be marked offers Retry marking; a click shows Being marked and the mark arrives with no reload', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  const context = await browser.newContext({ timezoneId: 'Asia/Kolkata', locale: 'en-AU' });
+  // The server's side of it: answer 21 has one try left, 22 none until midnight UTC, 23 is too long.
+  let now = retryResults;
+  const withAnswer = (r, id, change) => ({ ...r, questions: r.questions.map((q) => (q.id === id ? { ...q, ...change } : q)) });
+  const posts = [];
+  let refuse = null;
+  await context.route((url) => url.pathname.startsWith('/quiz/api/'), (route) => {
+    const path = new URL(route.request().url()).pathname.slice('/quiz/api'.length);
+    if (route.request().method() === 'POST') {
+      posts.push(path);
+      if (refuse) return route.fulfill({ json: { waiting_again: [], refused: { 21: refuse }, marking: markingOf(now) } });
+      // Accepted: the answer waits again, with nothing marked yet. The response does not wait for the mark.
+      now = withAnswer({ ...now, attempt: { ...now.attempt, awaiting_count: 1, unmarked_count: 2 } }, 21,
+        { evaluation: 'awaiting', marking_status: 'being_marked', ask_again: null });
+      return route.fulfill({ json: { waiting_again: [21], refused: {}, marking: markingOf(now) } });
+    }
+    if (path === '/attempts/a5/results') return route.fulfill({ json: now });
+    if (path === '/attempts/a5/marking') return route.fulfill({ json: markingOf(now) });
+    return route.fulfill({ json: me });
+  });
+  const page = await context.newPage();
+  let loads = 0;
+  page.on('load', () => { loads += 1; });
+  const card = (n) => page.locator('.card.rq').nth(n);
+
+  await page.goto(`${s.base}/quiz/results?attempt=a5`, { waitUntil: 'load' });
+  await page.waitForSelector('.retry .btn');
+  assert.deepEqual(await page.locator('.rq-head .mark.wait').allTextContents(), Array(3).fill('Couldn’t be marked · –/4'));
+  assert.equal(await page.locator('.written-note.provisional').textContent(), '3 written answers couldn’t be marked.',
+    'nothing is awaiting, so the page is not asking and does not say it updates by itself');
+  // One button, on the answer with a try left; the other two say why they have none.
+  assert.equal(await page.locator('.retry .btn').count(), 1);
+  assert.equal(await card(1).locator('.retry').textContent(), 'Retry marking1 try left today');
+  assert.match((await card(2).textContent()).replace(/\s/g, ' '),
+    /All 5 tries for this answer are used for today\. You can retry from Sat 5:30 am\./, 'the return time is in the reader’s own time');
+  assert.match(await card(3).textContent(), /This answer is too long to be marked\./);
+
+  // Refused because marking cannot run now: said under the answer, and the try is still there.
+  refuse = 'paused';
+  await card(1).locator('.retry .btn').click();
+  await page.waitForFunction(() => document.querySelector('.card.rq [role="status"]')?.textContent);
+  assert.equal(await card(1).locator('[role="status"]').textContent(),
+    'AI marking is paused for now, so this answer can’t be retried now. No try was used.');
+  assert.equal(await card(1).locator('.retry').textContent(), 'Retry marking1 try left today');
+
+  // Accepted: "Being marked" at once, and the page starts asking again though it had stopped.
+  refuse = null;
+  await card(1).locator('.retry .btn').click();
+  await card(1).locator('.rq-head .mark', { hasText: 'Being marked' }).waitFor();
+  assert.equal(await card(1).locator('.rq-head .mark').textContent(), 'Being marked · –/4');
+  assert.equal(await card(1).locator('.retry').count(), 0, 'an answer being marked has no retry');
+  assert.equal(await page.locator('.written-note.provisional').textContent(),
+    '1 written answer is being marked. 2 written answers couldn’t be marked. This page updates by itself as marks arrive.');
+  assert.deepEqual(posts, Array(2).fill('/attempts/a5/answers/21/retry-marking'));
+
+  // The mark is written by the run the retry started, not by this page; the page picks it up.
+  now = withAnswer({ ...now, attempt: { ...now.attempt, score: 4, awaiting_count: 0 } }, 21,
+    { evaluation: 'marked', marking_status: null, awarded_points: 3, feedback: FEEDBACK });
+  await page.waitForSelector('.rq-head .mark.part', { timeout: 15_000 });
+  assert.equal(await card(1).locator('.rq-head .mark').textContent(), 'AI-marked · 3/4');
+  assert.equal(await page.locator('.stats > div').first().textContent(), '4 / 16Score so far');
+  assert.equal(loads, 1, 'the page was not reloaded');
+  assert.equal(posts.length, 2);
+
+  await context.close();
+});
+
+test('History’s Retry marking retries the attempt once and opens its results, which say what was refused', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  const context = await browser.newContext();
+  const posts = [];
+  await context.route((url) => url.pathname.startsWith('/quiz/api/'), async (route) => {
+    const path = new URL(route.request().url()).pathname.slice('/quiz/api'.length);
+    if (route.request().method() === 'POST') {
+      posts.push(path);
+      await new Promise((r) => setTimeout(r, 300));          // long enough for a second press to land
+      return route.fulfill({ json: { waiting_again: [], refused: { 21: 'limit_reached' }, marking: markingOf(retryResults) } });
+    }
+    const body = path === '/attempts' ? { attempts: [{ ...history.attempts[3], id: 'a5' }, history.attempts[1]] } : API[path];
+    return body ? route.fulfill({ json: body }) : route.fulfill({ status: 404, json: { error: 'not found' } });
+  });
+  const page = await context.newPage();
+  await page.goto(`${s.base}/quiz/history`, { waitUntil: 'load' });
+  await page.waitForSelector('.table td');
+  // Only the attempt the server says has an answer to retry now carries the button.
+  assert.equal(await page.locator('.table .retry-row').count(), 1);
+  const button = page.locator('.table tbody tr').first().locator('.retry-row');
+  assert.equal(await button.textContent(), 'Retry marking');
+  await button.click();
+  await button.click({ force: true }).catch(() => {});       // a double press: the button is waiting for the first
+  await page.waitForURL(/\/quiz\/results\/?\?attempt=a5/);
+  await page.waitForSelector('.retry .btn');
+  assert.deepEqual(posts, ['/attempts/a5/retry-marking'], 'one request for the attempt, whatever the presses');
+  assert.equal(await page.locator('.card.rq').nth(1).locator('[role="status"]').textContent(),
+    'The limit on AI marking has been reached for now, so this answer can’t be retried now. No try was used.');
+  await context.close();
+});
+
+test('the admin’s list names each answer that couldn’t be marked, and its retry says what it did', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  const context = await browser.newContext();
+  const posts = [];
+  await context.route((url) => url.pathname.startsWith('/quiz/api/'), (route) => {
+    const path = new URL(route.request().url()).pathname.slice('/quiz/api'.length);
+    if (route.request().method() === 'POST') {
+      posts.push(path);
+      const [, ...left] = adminEvaluators.queue.unmarked_answers;
+      return route.fulfill({ json: { ...adminEvaluators,
+        queue: { ...adminEvaluators.queue, awaiting: 4, unmarked: 1, unmarked_answers: left },
+        retry: { attempt_id: 'a5', question_id: 21, refused: null, waits_for: 'paused' } } });
+    }
+    return route.fulfill({ json: API[path] ?? me });
+  });
+  const page = await context.newPage();
+  await page.goto(`${s.base}/quiz/admin/evaluators`, { waitUntil: 'load' });
+  const section = page.locator('.ev-list').last();
+  await section.locator('.ev-entry').first().waitFor();
+  const items = await section.locator('.ev-entry').allTextContents();
+  assert.equal(items.length, 2);
+  for (const part of ['Chunking strategies for long technical documents · Set 12 · Question 7', WAITING[0][1],
+    'Aarav Krishnamurthy-Venkataraman (a.reader.with.a.very.long.address@students.example.com)', 'invalid reply', '3 calls']) {
+    assert.ok(items[0].includes(part), `the first answer names "${part}"`);
+  }
+  assert.ok(items[1].includes('b@example.com · since') && items[1].includes('provider error · 6 calls'));
+  await section.locator('.ev-entry').first().getByRole('button', { name: 'Retry marking' }).click();
+  await page.waitForFunction(() => document.querySelector('.ev-retried')?.textContent);
+  assert.equal(await page.locator('.ev-retried').textContent(),
+    'Chunking strategies for long technical documents · Set 12 · Question 7: Set to be marked again. '
+    + 'Marking cannot take it now (Marking paused); it is marked when that clears.');
+  assert.deepEqual(posts, ['/admin/attempts/a5/answers/21/retry-marking']);
+  assert.equal(await page.locator('.ev-list').last().locator('.ev-entry').count(), 1, 'the answer is no longer in the list');
   await context.close();
 });

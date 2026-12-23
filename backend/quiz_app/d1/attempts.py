@@ -338,7 +338,8 @@ class D1AttemptRepository(AttemptRepository):
             self._db.prepare(f"{_SELECT} WHERE id = ?").bind(attempt_id),
             self._db.prepare(
                 "SELECT attempt_question_id, status, awarded, max_marks, level, feedback, reason, "
-                "provider, model, failed_at, next_try_at, claimed_at FROM attempt_text_marks WHERE attempt_id = ?"
+                "provider, model, failed_at, next_try_at, claimed_at, retry_day, retry_count "
+                "FROM attempt_text_marks WHERE attempt_id = ?"
             ).bind(attempt_id),
         ])
         return _attempt(results[0].results[0]), {
@@ -347,26 +348,41 @@ class D1AttemptRepository(AttemptRepository):
                 awarded=row["awarded"], max_marks=row["max_marks"], level=row["level"],
                 feedback=row["feedback"], reason=row["reason"], provider=row["provider"],
                 model=row["model"], failed=row["failed_at"] is not None, next_try_at=row["next_try_at"],
-                claimed_at=row["claimed_at"],
+                claimed_at=row["claimed_at"], retry_day=row["retry_day"], retry_count=row["retry_count"],
             )
             for row in results[1].results
         }
 
-    async def _with_standing(self, attempts, email: str) -> tuple[list[Attempt], dict[str, WrittenStanding]]:
+    async def _with_standing(
+        self, attempts, email: str,
+    ) -> tuple[list[Attempt], dict[str, WrittenStanding], dict[str, dict[int, TextMark]]]:
         """The attempts the statement ``attempts`` reads and, in the same transaction, the
-        written answers of each of the person's attempts that have no mark: still awaiting
-        evaluation, and "couldn't be marked" (``failed_at`` set)."""
+        written answers of each of the person's attempts that have no mark: how many are
+        still awaiting evaluation and how many "couldn't be marked" (``failed_at`` set),
+        and the rows of those that couldn't, by attempt and question id."""
         results = await self._db.batch([attempts, self._db.prepare(
             "SELECT m.attempt_id, SUM(m.failed_at IS NULL) AS awaiting, SUM(m.failed_at IS NOT NULL) AS unmarked "
             "FROM attempt_text_marks m JOIN attempts a ON a.id = m.attempt_id "
             "WHERE a.user_email = ? AND m.status = ? GROUP BY m.attempt_id"
+        ).bind(email, AWAITING), self._db.prepare(
+            "SELECT m.attempt_id, m.attempt_question_id, m.max_marks, m.reason, m.retry_day, m.retry_count "
+            "FROM attempt_text_marks m JOIN attempts a ON a.id = m.attempt_id "
+            "WHERE a.user_email = ? AND m.status = ? AND m.failed_at IS NOT NULL"
         ).bind(email, AWAITING)])
+        unmarked: dict[str, dict[int, TextMark]] = {}
+        for row in results[2].results:
+            unmarked.setdefault(row["attempt_id"], {})[row["attempt_question_id"]] = TextMark(
+                question_id=row["attempt_question_id"], status=AWAITING, awarded=0, max_marks=row["max_marks"],
+                reason=row["reason"], failed=True, retry_day=row["retry_day"], retry_count=row["retry_count"],
+            )
         return [_attempt(row) for row in results[0].results], {
             row["attempt_id"]: WrittenStanding(row["awaiting"], row["unmarked"])
             for row in results[1].results
-        }
+        }, unmarked
 
-    async def for_user(self, email: str) -> tuple[list[Attempt], dict[str, WrittenStanding]]:
+    async def for_user(
+        self, email: str,
+    ) -> tuple[list[Attempt], dict[str, WrittenStanding], dict[str, dict[int, TextMark]]]:
         return await self._with_standing(self._db.prepare(
             f"{_SELECT} WHERE user_email = ? ORDER BY started_at DESC, id"
         ).bind(email), email)
@@ -378,7 +394,7 @@ class D1AttemptRepository(AttemptRepository):
         return [_attempt(row) for row in rows]
 
     async def last_finished_by_set(self, email: str) -> tuple[dict[int, Attempt], dict[str, WrittenStanding]]:
-        finished, written = await self._with_standing(self._db.prepare(
+        finished, written, _ = await self._with_standing(self._db.prepare(
             f"{_SELECT} WHERE user_email = ? AND status <> 'in_progress' "
             "ORDER BY finished_at, started_at, rowid"
         ).bind(email), email)

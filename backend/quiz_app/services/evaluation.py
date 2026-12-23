@@ -18,6 +18,10 @@ stored, with no call, no claim and no write (ADR 0031). There are three kinds of
 * the admin **re-run** (``rerun``): the same, on a click, and it also takes answers that
   are waiting for a later time or "couldn't be marked".
 
+A **retry** (``retry``, ADR 0032) is not a run and calls nothing. It makes one answer that
+"couldn't be marked" wait again, due at once, and the runs above take it from there: its
+taker may ask five times a day for each answer, an admin without a count.
+
 One run:
 
 1. claims answers (``D1EvaluationRepository.claim``), each on its own row, so two runs
@@ -91,6 +95,7 @@ from ..d1.evaluations import (
     REFUSED_PAUSED,
     REFUSED_QUOTA_GLOBAL,
     REFUSED_QUOTA_USER,
+    RETRY_NONE_LEFT,
     Backoff,
     ClaimedAnswer,
     D1EvaluationRepository,
@@ -106,6 +111,7 @@ from ..d1.evaluations import (
     Queue,
     Reservation,
     Settlement,
+    TakerRetry,
 )
 from ..errors import Forbidden
 from ..evaluators import (
@@ -126,7 +132,12 @@ from ..models import (
     LIMIT_REACHED,
     MARKED,
     MARKING_PAUSED,
+    NONE_LEFT,
+    NOT_NEEDED,
     NOT_SET_UP,
+    TOO_LONG_TO_SEND,
+    UNMARKED,
+    AskAgain,
     Attempt,
     ReviewQuestion,
     TextMark,
@@ -301,6 +312,26 @@ answer's own and says nothing about marking now, so it reads as a due answer doe
 
 _DAY_MS = 24 * 60 * 60 * 1000
 
+TAKER_RETRIES_PER_DAY = 5
+"""How many times a day a taker may ask for one answer that "couldn't be marked" to be marked
+again (ADR 0032). A day is the UTC day, as for the daily limits; only a retry the server
+accepted counts (``D1EvaluationRepository.retry``). An admin's retries are not counted."""
+
+RETRY_REQUESTED = "retry requested"
+"""The reason stored on an answer that a retry has made wait again, until a run takes it."""
+
+
+@dataclass(frozen=True)
+class Retried:
+    """What a retry did. ``refused`` is ``None`` when the answer waits again, else why not
+    (one of ``models.MARKING_UNAVAILABLE``, ``NONE_LEFT``, ``NOT_NEEDED``, ``TOO_LONG_TO_SEND``).
+    For an answer that waits again, ``waits_for`` is why marking cannot take it at this
+    moment (one of ``models.MARKING_UNAVAILABLE``), or ``None`` when it can: only an admin's
+    retry is accepted while it cannot."""
+
+    refused: str | None
+    waits_for: str | None = None
+
 
 @dataclass(frozen=True)
 class EvaluationSettings:
@@ -323,10 +354,16 @@ def utc_month(now_ms: int) -> str:
     return time.strftime("%Y-%m", time.gmtime(now_ms // 1000))
 
 
+def next_utc_day(now_ms: int) -> int:
+    """The next UTC midnight: when a day's count of retries, like the daily limits, starts
+    again."""
+    return (now_ms // _DAY_MS + 1) * _DAY_MS
+
+
 def recheck_at(now_ms: int) -> int:
     """When an answer that nothing can take, and that made no call, is looked at again:
     ``RECHECK_MS`` from now, or the next UTC midnight when that is sooner."""
-    return min(now_ms + RECHECK_MS, (now_ms // _DAY_MS + 1) * _DAY_MS)
+    return min(now_ms + RECHECK_MS, next_utc_day(now_ms))
 
 
 def estimate_micros(entry: EvaluatorEntry, request: EvaluationRequest) -> int:
@@ -519,6 +556,7 @@ class EvaluationService:
 
     async def marking_now(
         self, email: str, requests: list[EvaluationRequest], other_than: str | None = None,
+        *, count_due_key_test: bool = False,
     ) -> list[str | None]:
         """Could each of ``requests``, for answers of this person's, be sent right now?
         ``None`` when it could; else why not, as a taker is told: ``NOT_SET_UP``,
@@ -531,7 +569,8 @@ class EvaluationService:
         call, reserves and claims nothing and writes nothing; a key is opened only to see
         that it opens. One thing is read as stored and not as a run would act on it this
         minute: a key marked refused or out of credit is unusable even when its hourly test
-        call is due."""
+        call is due. With ``count_due_key_test`` that is judged as a run does too
+        (``unusable_now``): a retry asks so, since its answer can make the test call."""
         now = self._clock.now_ms()
         routing = await self._repo.routing(utc_month(now), utc_day(now), email, other_than)
         keys = {key.id: key for key in routing.keys}
@@ -548,7 +587,7 @@ class EvaluationService:
             why = NOT_SET_UP
             for entry in entries:  # as ``_route_and_call`` passes them over; the last reason stands
                 key = keys[entry.key_id]
-                if key.unusable:
+                if unusable_now(key, now) or (key.unusable and not count_due_key_test):
                     why = MARKING_PAUSED
                     continue
                 if not opens[key.id]:
@@ -627,6 +666,82 @@ class EvaluationService:
     def _request(self, answer: ClaimedAnswer) -> EvaluationRequest:
         """What a call for the answer sends, and what its cost is estimated from."""
         return build_request(_item(answer), answer.reveal_answers, self._nonce())
+
+    # -- retry: an answer that "couldn't be marked" waits again ---------------------
+
+    def ask_again(self, marks: dict[int, TextMark]) -> dict[int, AskAgain]:
+        """What the taker may still do today about each answer that "couldn't be marked", by
+        question id (ADR 0032): how many retries are left, and when they return once none
+        is. An answer too long to send has none and is said to be so: no retry can change
+        that. A read of the rows given; it asks the database nothing."""
+        now = self._clock.now_ms()
+        today = utc_day(now)
+        found: dict[int, AskAgain] = {}
+        for question_id, mark in marks.items():
+            if mark.standing != UNMARKED:
+                continue
+            if mark.reason == TOO_LONG:
+                found[question_id] = AskAgain(0, TAKER_RETRIES_PER_DAY, too_long=True)
+                continue
+            used = mark.retry_count if mark.retry_day == today else 0
+            left = max(0, TAKER_RETRIES_PER_DAY - used)
+            found[question_id] = AskAgain(left, TAKER_RETRIES_PER_DAY, None if left else next_utc_day(now))
+        return found
+
+    async def retry(self, attempt: Attempt, question_ids: list[int], by_admin: bool = False) -> dict[int, Retried]:
+        """Make answers of ``attempt`` that "couldn't be marked" wait again, due at once and
+        with item 2's full count of tries (ADR 0032): what each of ``question_ids`` came to.
+        No model is called here and no run is started: the caller hands the attempt's head
+        start to the runtime (``AttemptService``), and the every-minute sweep takes the
+        answers otherwise.
+
+        A taker's retry is refused, with nothing written and nothing counted, when marking
+        could not take a call for that answer right now, by the read the taker's statuses
+        use (``marking_now``): the answer would only wait, and refusing costs the taker no
+        retry. Unlike a status, it counts a marked key whose hourly test call is due as
+        usable: the head start makes that call with a retried answer, and if the key is
+        still refused the retry is used and the answer waits.
+
+        That read and the write are two steps, so marking may stop in between, and each
+        answer is judged alone, so a cap with room for one call lets through every answer
+        that would fit alone; the retry is then counted and the answer waits like any
+        other. An admin's retry is accepted whatever marking could do now, has no daily
+        count and leaves the taker's alone; ``Retried.waits_for`` says why the answer will
+        wait. An answer too long to send is refused for both: no retry changes that.
+
+        Whether an answer is still one to retry, whose it is and whether a retry is left
+        are decided by the write itself (``D1EvaluationRepository.retry``), so two retries
+        at once, or a retry of an answer a run has taken or marked, change a row once or
+        not at all."""
+        now = self._clock.now_ms()
+        waiting = {a.question_id: a for a in await self._repo.awaiting_answers(attempt.id)}
+        done: dict[int, Retried] = {}
+        fit = []
+        for question_id in question_ids:
+            answer = waiting.get(question_id)
+            if answer is None:  # marked, or never typed: nothing to retry
+                done[question_id] = Retried(NOT_NEEDED)
+            elif not fits(_item(answer)):
+                done[question_id] = Retried(TOO_LONG_TO_SEND)
+            else:
+                fit.append(answer)
+        if not fit:
+            return done
+        why = dict(zip((a.question_id for a in fit),
+                       await self.marking_now(attempt.user_email, [self._request(a) for a in fit], attempt.id,
+                                              count_due_key_test=True)))
+        if not by_admin:
+            done.update({qid: Retried(reason) for qid, reason in why.items() if reason is not None})
+        asked = [a.question_id for a in fit if a.question_id not in done]
+        taker = None if by_admin else TakerRetry(attempt.user_email, utc_day(now), TAKER_RETRIES_PER_DAY)
+        for question_id, refused in (await self._repo.retry(attempt.id, asked, RETRY_REQUESTED, taker)).items():
+            if refused is None:
+                done[question_id] = Retried(None, why[question_id])
+                # Who asked and nothing else: never the answer, an id or an email.
+                self._log(json.dumps({"event": "evaluation_retry", "by": "admin" if by_admin else "taker"}))
+            else:
+                done[question_id] = Retried(NONE_LEFT if refused == RETRY_NONE_LEFT else NOT_NEEDED)
+        return done
 
     # -- marking -------------------------------------------------------------
 

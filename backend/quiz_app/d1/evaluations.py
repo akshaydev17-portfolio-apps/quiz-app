@@ -3,7 +3,7 @@ the claims and marks on ``attempt_text_marks``, and how each model endpoint that
 stands (``evaluation_endpoints``).
 
 One model call marks one answer (ADR 0029), in the background, by a run that anything may
-cut off (ADR 0030). Four guards hold under concurrent runs, each a single conditional
+cut off (ADR 0030). Five guards hold under concurrent runs, each a single conditional
 statement or one batch. D1 is one single-threaded SQLite per database: it runs one
 statement, and one batch, at a time, so nothing another invocation sends can land in the
 middle of one.
@@ -27,6 +27,10 @@ middle of one.
   the attempt's score from every stored row. Marks of one attempt that finish at the same
   time therefore each total over all the rows stored before them, and the last one stored
   totals over all of them, in any order.
+* ``retry`` makes an answer that "couldn't be marked" wait again, in one statement that
+  also counts the retry against its taker's five a day (ADR 0032). It changes nothing unless
+  the answer is still given up on and nobody holds it, so two retries of one answer, or a
+  retry of an answer a run has taken, leave one waiting answer and one count.
 * ``release`` and ``settle`` hand a claimed answer back, still awaiting, also under the
   claim, with when it may be tried again, its counts of failed calls, and ``failed_at``
   once it "couldn't be marked". Neither ever writes an award, and neither undoes a wake
@@ -41,7 +45,7 @@ import json
 from dataclasses import dataclass, field
 
 from ..errors import Conflict, NotFound
-from ..models import AWAITING, FLAGGED, MARKED
+from ..models import AWAITING, FLAGGED, MARKED, set_name
 from ._rows import key_points_from_json
 
 
@@ -271,6 +275,39 @@ class MarkToSave:
     provider: str | None = None
     model: str | None = None
 
+
+@dataclass(frozen=True)
+class TakerRetry:
+    """Whose retry it is and what it is counted against (``retry``): the person, the UTC
+    ``day``, and how many retries of one answer a day may hold."""
+
+    email: str
+    day: str
+    limit: int
+
+
+@dataclass(frozen=True)
+class FailedAnswer:
+    """One answer that "couldn't be marked", as the admin's list shows it: whose, of which
+    quiz (the name its attempt started under), which question (``position`` from 0, in the
+    order it was served), since when, why (the stored reason) and after how many calls."""
+
+    attempt_id: str
+    question_id: int
+    user_email: str
+    display_name: str | None
+    quiz: str
+    position: int
+    prompt: str
+    failed_at: int
+    reason: str | None
+    tries: int
+
+
+#: Why ``retry`` changed nothing: no such answer (or not this person's); it is not one that
+#: "couldn't be marked" (it is marked, waiting again, or a run holds it); its taker has had
+#: every retry of the day.
+RETRY_NO_ANSWER, RETRY_NOT_FAILED, RETRY_NONE_LEFT = "no_answer", "not_failed", "none_left"
 
 #: Why ``reserve`` refused a call.
 REFUSED_QUOTA_GLOBAL, REFUSED_QUOTA_USER, REFUSED_CAP, REFUSED_BUSY = "quota_global", "quota_user", "cap", "busy"
@@ -909,6 +946,93 @@ class D1EvaluationRepository:
             f"lost_calls = CASE WHEN {lost} THEN 0 ELSE lost_calls END, failed_at = NULL "
             f"WHERE status = '{AWAITING}' AND ((failed_at IS NULL AND next_try_at IS NOT NULL) OR ({lost}))"
         )
+
+    async def retry(
+        self, attempt_id: str, question_ids: list[int], reason: str, taker: TakerRetry | None = None,
+    ) -> dict[int, str | None]:
+        """Make answers of one attempt that "couldn't be marked" wait again, due at once,
+        with their full count of tries, as an answer waiting for its first call is
+        (ADR 0032). By question id: ``None`` when this call did it; else why not, one of
+        ``RETRY_*``, and then that answer's row has not changed.
+
+        One statement per answer decides and writes: the row is that answer's, still
+        awaiting, given up on (``failed_at``) and held by no run. With ``taker`` it must
+        also belong to an attempt of that person's, and that person must have a retry left
+        for it today: the same statement counts the retry (``retry_day``, ``retry_count``).
+        D1 runs one statement at a time, so of two retries sent together the second finds
+        ``failed_at`` empty and changes nothing. Without ``taker`` (an admin) there is no
+        count, and the taker's is left as it is. The statements of one call are one
+        transaction.
+
+        It writes no mark and no award, and nothing but those rows. A run takes each answer
+        from here by claiming it, as it does any other (``claim``)."""
+        if not question_ids:
+            return {}
+        counted = int(taker is not None)
+        day = taker.day if taker else None
+        statements = []
+        for question_id in question_ids:
+            statements.append(self._db.prepare(
+                "UPDATE attempt_text_marks SET failed_at = NULL, bad_replies = 0, lost_calls = 0, "
+                "next_try_at = NULL, reason = ?, "
+                "retry_count = CASE WHEN ? = 0 THEN retry_count WHEN retry_day IS ? THEN retry_count + 1 ELSE 1 END, "
+                "retry_day = CASE WHEN ? = 0 THEN retry_day ELSE ? END "
+                f"WHERE attempt_id = ? AND attempt_question_id = ? AND status = '{AWAITING}' "
+                "AND failed_at IS NOT NULL AND claim IS NULL "
+                "AND (? = 0 OR EXISTS (SELECT 1 FROM attempts a WHERE a.id = attempt_text_marks.attempt_id "
+                " AND a.user_email = ? AND a.status <> 'in_progress')) "
+                "AND (? = 0 OR retry_day IS NOT ? OR retry_count < ?) "
+                "RETURNING attempt_question_id"
+            ).bind(
+                reason, counted, day, counted, day, attempt_id, question_id,
+                counted, taker.email if taker else None, counted, day, taker.limit if taker else None,
+            ))
+        # Read only for an answer that was not changed, to say why. It follows every write,
+        # so an answer just made to wait is told from one that was waiting already by the
+        # write's own result, never by this.
+        statements.append(self._db.prepare(
+            "SELECT m.attempt_question_id, m.status, m.failed_at, m.claim, a.user_email "
+            "FROM attempt_text_marks m JOIN attempts a ON a.id = m.attempt_id WHERE m.attempt_id = ?"
+        ).bind(attempt_id))
+        results = await self._db.batch(statements)
+        seen = {row["attempt_question_id"]: row for row in results[-1].results}
+        outcome: dict[int, str | None] = {}
+        for question_id, written in zip(question_ids, results):
+            row = seen.get(question_id)
+            if written.results:
+                outcome[question_id] = None
+            elif row is None or (taker is not None and row["user_email"] != taker.email):
+                outcome[question_id] = RETRY_NO_ANSWER
+            elif row["status"] != AWAITING or row["failed_at"] is None or row["claim"] is not None:
+                outcome[question_id] = RETRY_NOT_FAILED
+            else:
+                outcome[question_id] = RETRY_NONE_LEFT
+        return outcome
+
+    async def failed_answers(self, limit: int) -> list[FailedAnswer]:
+        """The answers that "couldn't be marked", anyone's, the one given up on last coming
+        first, ``limit`` at most. For admins only."""
+        rows = (await self._db.prepare(
+            "SELECT m.attempt_id, m.attempt_question_id, m.failed_at, m.reason, m.tries, "
+            "a.user_email, u.display_name, a.subtopic_name, a.difficulty, a.style, a.seq, a.title, "
+            "aq.position, aq.prompt "
+            "FROM attempt_text_marks m "
+            "JOIN attempts a ON a.id = m.attempt_id "
+            "JOIN attempt_questions aq ON aq.id = m.attempt_question_id "
+            "LEFT JOIN users u ON u.email = a.user_email "
+            f"WHERE m.status = '{AWAITING}' AND m.failed_at IS NOT NULL "
+            "ORDER BY m.failed_at DESC, m.attempt_id, aq.position LIMIT ?"
+        ).bind(limit).all()).results
+        return [
+            FailedAnswer(
+                attempt_id=row["attempt_id"], question_id=row["attempt_question_id"],
+                user_email=row["user_email"], display_name=row["display_name"],
+                quiz=set_name(row["subtopic_name"], row["difficulty"], row["style"], row["seq"], row["title"]),
+                position=row["position"], prompt=row["prompt"], failed_at=row["failed_at"],
+                reason=row["reason"], tries=row["tries"],
+            )
+            for row in rows
+        ]
 
     async def save_mark(
         self, mark: MarkToSave, call: tuple[str, Settlement] | None = None, key_mark: KeyMark | None = None,

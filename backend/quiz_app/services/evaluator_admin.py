@@ -11,6 +11,9 @@
   provider still takes it (it clears or sets the out-of-credit mark), and, where the
   provider can report one, reads the real budget figure with the read-only billing
   credential.
+* The answers that "couldn't be marked" are listed, anyone's, each with who, which quiz and
+  question, since when, why and after how many calls; the retry of one is
+  ``AttemptService.admin_retry_marking`` (ADR 0032).
 * Whatever the admin saves here (a key, an entry, a cap, the order), and a check that
   passes, makes every waiting answer due at once (ADR 0030): the next sweep, within a
   minute, looks at each again under the new state. It also revives the answers that
@@ -35,6 +38,7 @@ from ..d1.evaluations import (
     D1EvaluationRepository,
     EvaluatorEntry,
     EvaluatorKey,
+    FailedAnswer,
     KeyMark,
     Reservation,
     Settlement,
@@ -110,6 +114,10 @@ PRICE_PRESETS: tuple[PricePreset, ...] = (
 )
 FAKE_PRESET = PricePreset(FAKE, "fake-overlap", 0.0, 0.0, "Local stand-in; costs nothing.")
 
+UNMARKED_LISTED = 200
+"""How many answers that "couldn't be marked" the page lists, the one given up on last
+first. The count beside the list is of all of them."""
+
 #: A key's state on the page.
 READY, UNREADABLE = "ready", "unreadable"
 
@@ -159,6 +167,7 @@ class EvaluatorsOverview:
     calls_today: int
     failed: int = 0                    # written answers that "couldn't be marked"
     failed_reasons: dict[str, int] | None = None
+    failed_answers: tuple[FailedAnswer, ...] = ()   # each of them, newest first, ``UNMARKED_LISTED`` at most
 
 
 @dataclass(frozen=True)
@@ -249,13 +258,14 @@ class EvaluatorAdmin:
                 paused_until=state.paused_until if paused else None, pause_reason=state.reason if paused else None,
             ))
         queue = await self._repo.queue()
+        failed_answers = await self._repo.failed_answers(UNMARKED_LISTED) if queue.failed else []
         everyone, _ = await self._repo.calls_today(utc_day(now), user.email)
         presets = PRICE_PRESETS + ((FAKE_PRESET,) if FAKE in self._ring.providers else ())
         return EvaluatorsOverview(
             key_storage_ready=self._ring.ready, providers=tuple(self._ring.providers.values()),
             keys=tuple(keys), entries=tuple(rows), presets=presets, month=month, awaiting=queue.awaiting,
             flagged=queue.flagged, awaiting_reasons=queue.reasons, settings=self._settings, calls_today=everyone,
-            failed=queue.failed, failed_reasons=queue.failed_reasons,
+            failed=queue.failed, failed_reasons=queue.failed_reasons, failed_answers=tuple(failed_answers),
         )
 
     # -- keys ----------------------------------------------------------------

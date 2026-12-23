@@ -220,10 +220,13 @@ class AttemptRepository(ABC):
         and the marks, or in neither."""
 
     @abstractmethod
-    async def for_user(self, email: str) -> tuple[list[Attempt], dict[str, WrittenStanding]]:
+    async def for_user(
+        self, email: str,
+    ) -> tuple[list[Attempt], dict[str, WrittenStanding], dict[str, dict[int, TextMark]]]:
         """The person's attempts, newest first, and, as one snapshot with them, the written
-        answers of each that have no mark, per attempt id: still awaiting evaluation, and
-        "couldn't be marked". Absent when an attempt has none."""
+        answers of each that have no mark, per attempt id: how many are still awaiting
+        evaluation and how many "couldn't be marked" (absent when an attempt has none), and
+        how each of those that couldn't stands, by question id."""
 
     @abstractmethod
     async def open_for_user(self, email: str) -> list[Attempt]: ...

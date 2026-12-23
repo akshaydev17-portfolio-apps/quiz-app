@@ -3,21 +3,26 @@ import { afterEach, beforeEach, mock, test } from 'node:test';
 
 import { ApiError } from './api.ts';
 import {
-  FAST_MS, markingNote, markingOf, MarkPoller, MAX_BACKOFF_MS, QUIET_AFTER_MS, SLOW_MS, startWarning, STATUS_BADGE,
-  STATUS_NOTE, statusOf, withMarking, type StopReason,
+  adminRetryNote, canRetry, FAST_MS, keepRefusals, markingNote, markingOf, MarkPoller, MAX_BACKOFF_MS, QUIET_AFTER_MS,
+  refusalNote, refusalNotes, RETRY_FAILED, RETRY_LABEL, retryOffer, returnTime, SLOW_MS, startWarning, STATUS_BADGE,
+  STATUS_NOTE, statusOf, takeRefusals, TOO_LONG_NOTE, triesLeft, usedUp, withMarking, type StopReason,
 } from './marking.ts';
-import type { Marking, MarkingStatus, Results, SubjectiveResult, WrittenMark } from './types.ts';
+import type { AskAgain, Marking, MarkingStatus, Results, RetryRefusal, SubjectiveResult, WrittenMark } from './types.ts';
 
 // -- fixtures ---------------------------------------------------------------------------------
 
 type Answer = Marking['answers'][number];
 
+/** Every try of the day still there, as the server says it of an answer that couldn't be marked. */
+const ALL_LEFT: AskAgain = { left: 5, per_day: 5, back_at: null, too_long: false };
+
 const marked = (id: number, awarded = 3): Answer =>
-  ({ id, points: 4, awarded_points: awarded, evaluation: 'marked', marking_status: null, feedback: 'Clear.' });
+  ({ id, points: 4, awarded_points: awarded, evaluation: 'marked', marking_status: null, feedback: 'Clear.', ask_again: null });
 const waiting = (id: number, status: MarkingStatus = 'being_marked'): Answer =>
-  ({ id, points: 4, awarded_points: null, evaluation: 'awaiting', marking_status: status, feedback: null });
-const failed = (id: number): Answer =>
-  ({ id, points: 4, awarded_points: null, evaluation: 'unmarked', marking_status: 'could_not_be_marked', feedback: null });
+  ({ id, points: 4, awarded_points: null, evaluation: 'awaiting', marking_status: status, feedback: null, ask_again: null });
+const failed = (id: number, again: AskAgain = ALL_LEFT): Answer =>
+  ({ id, points: 4, awarded_points: null, evaluation: 'unmarked', marking_status: 'could_not_be_marked', feedback: null,
+     ask_again: again });
 
 /** A reading: 10 marks of choice questions, out of 10 plus 4 per written answer. */
 function reading(...answers: Answer[]): Marking {
@@ -489,4 +494,162 @@ test('the start warning says which of the three it is, and that the quiz can sti
     'AI marking isn’t set up yet. You can still take this quiz: your written answers will be saved and marked later.');
   assert.match(startWarning('paused'), /^AI marking is paused at the moment\. You can still take this quiz/);
   assert.match(startWarning('limit_reached'), /^The limit on AI marking has been reached for now\. You can still take this quiz/);
+});
+
+// -- retry marking ------------------------------------------------------------------------------
+
+/** Midnight UTC at the start of Thursday 24 December 2026: when a day's tries return. */
+const THURSDAY_UTC = Date.UTC(2026, 11, 24);
+/** As read aloud: the space before "am" is a narrow no-break one in some languages. */
+const plain = (text: string) => text.replace(/\s/g, ' ');
+
+test('an answer that couldn’t be marked offers the button with the tries left, by the server’s count', () => {
+  assert.equal(RETRY_LABEL, 'Retry marking');
+  assert.deepEqual(retryOffer(failed(1)), { button: true, left: '5 tries left today' });
+  assert.deepEqual(retryOffer(failed(1, { ...ALL_LEFT, left: 1 })), { button: true, left: '1 try left today' });
+  assert.equal(triesLeft(2), '2 tries left today');
+});
+
+test('with the tries used up there is no button: it says so, and when they return in the reader’s own time', () => {
+  const none = { ...ALL_LEFT, left: 0, back_at: THURSDAY_UTC };
+  const offer = retryOffer(failed(1, none), 'en-AU', 'Asia/Kolkata');
+  assert.equal(offer?.button, false);
+  assert.equal(plain(offer && !offer.button ? offer.text : ''),
+    'All 5 tries for this answer are used for today. You can retry from Thu 5:30 am.');
+  // The same moment, read in another place and language.
+  assert.equal(plain(returnTime(THURSDAY_UTC, 'en-US', 'America/Los_Angeles')), 'Wed 4:00 PM');
+  assert.equal(plain(returnTime(THURSDAY_UTC, 'en-GB', 'UTC')), 'Thu 00:00');
+  assert.equal(usedUp({ per_day: 3, back_at: null }), 'All 3 tries for this answer are used for today.');
+});
+
+test('an answer too long to be marked has no button and says so, whatever its count', () => {
+  for (const left of [0, 5]) {
+    assert.deepEqual(retryOffer(failed(1, { ...ALL_LEFT, left, too_long: true })), { button: false, text: TOO_LONG_NOTE });
+  }
+  assert.equal(TOO_LONG_NOTE, 'This answer is too long to be marked.');
+});
+
+test('no other answer offers a retry, and neither does one whose server says nothing about it', () => {
+  assert.equal(retryOffer(marked(1)), null);
+  assert.equal(retryOffer(waiting(1)), null);
+  assert.equal(retryOffer({ evaluation: 'blank', ask_again: null }), null);
+  assert.equal(retryOffer({ evaluation: 'unmarked' }), null);          // a server from before retries
+  assert.equal(retryOffer({ evaluation: 'unmarked', ask_again: null }), null);
+  assert.equal(retryOffer({ evaluation: 'marked', ask_again: ALL_LEFT }), null);
+});
+
+test('a refused retry says why in plain words, and that no try was used', () => {
+  assert.equal(refusalNote('not_set_up'), 'AI marking isn’t set up yet, so this answer can’t be retried now. No try was used.');
+  assert.equal(refusalNote('paused'), 'AI marking is paused for now, so this answer can’t be retried now. No try was used.');
+  assert.equal(refusalNote('limit_reached'),
+    'The limit on AI marking has been reached for now, so this answer can’t be retried now. No try was used.');
+  assert.equal(refusalNote('not_needed'), 'This answer no longer needs a retry. No try was used.');
+  // These two the answer says by itself, in place of its button.
+  assert.equal(refusalNote('none_left'), null);
+  assert.equal(refusalNote('too_long'), null);
+  assert.equal(refusalNote('something new' as RetryRefusal), null);
+  assert.equal(RETRY_FAILED, 'The retry could not be sent. Check your connection and try again.');
+  assert.deepEqual(refusalNotes({ 6: 'paused', 7: 'none_left', 8: 'not_needed' }),
+    { 6: refusalNote('paused'), 8: refusalNote('not_needed') });
+});
+
+test('no word of a retry names a key, a provider, an amount or an admin', () => {
+  const refusals: RetryRefusal[] = ['not_set_up', 'paused', 'limit_reached', 'none_left', 'not_needed', 'too_long'];
+  const words = [
+    RETRY_LABEL, TOO_LONG_NOTE, RETRY_FAILED, triesLeft(1), triesLeft(5),
+    usedUp({ per_day: 5, back_at: THURSDAY_UTC }, 'en-AU', 'UTC'), ...refusals.map(refusalNote),
+  ].join(' ');
+  assert.doesNotMatch(words, /\bkey\b|provider|credit|claude|anthropic|\$|dollar|cap\b|429|quota|admin|reload|refresh/i);
+});
+
+test('History offers the retry only for a finished attempt the server says has an answer to retry now', () => {
+  assert.equal(canRetry({ status: 'submitted', ask_again_count: 2 }), true);
+  assert.equal(canRetry({ status: 'expired', ask_again_count: 1 }), true);
+  assert.equal(canRetry({ status: 'submitted', ask_again_count: 0 }), false);
+  assert.equal(canRetry({ status: 'submitted' }), false);              // a server from before retries
+  assert.equal(canRetry({ status: 'in_progress', ask_again_count: 1 }), false);
+});
+
+/** The tab's storage, as far as the hand-over uses it. */
+function storage(broken = false) {
+  const kept = new Map<string, string>();
+  const refuse = () => { throw new Error('storage is switched off'); };
+  return {
+    kept,
+    getItem: broken ? refuse : (key: string) => kept.get(key) ?? null,
+    setItem: broken ? refuse : (key: string, value: string) => void kept.set(key, value),
+    removeItem: broken ? refuse : (key: string) => void kept.delete(key),
+  };
+}
+
+test('what History’s retry was refused is handed to that attempt’s results page once', () => {
+  const store = storage();
+  keepRefusals(store, 'a1', { 6: 'paused', 7: 'not_needed' });
+  assert.deepEqual(takeRefusals(store, 'a2'), {});                    // another attempt's page gets nothing
+  assert.deepEqual(takeRefusals(store, 'a1'), { 6: 'paused', 7: 'not_needed' });
+  assert.deepEqual(takeRefusals(store, 'a1'), {});                    // a reload does not say it again
+  assert.equal(store.kept.size, 0);
+  // Nothing refused: nothing kept, and what an earlier press left is dropped.
+  keepRefusals(store, 'a1', { 6: 'paused' });
+  keepRefusals(store, 'a1', {});
+  assert.deepEqual(takeRefusals(store, 'a1'), {});
+});
+
+test('storage that is switched off or holds something else loses the sentences and nothing more', () => {
+  const broken = storage(true);
+  assert.doesNotThrow(() => keepRefusals(broken, 'a1', { 6: 'paused' }));
+  assert.deepEqual(takeRefusals(broken, 'a1'), {});
+  const store = storage();
+  for (const junk of ['not json', '[1,2]', 'null', '"paused"', '{"6": 5}']) {
+    store.kept.set('quiz.retry-refused.a1', junk);
+    assert.deepEqual(takeRefusals(store, 'a1'), {});
+  }
+});
+
+test('the reading a retry answers with is laid over the page: the answer is being marked, the tries are counted', () => {
+  const before = withMarking(page(), reading(failed(6), failed(7)));
+  assert.deepEqual(retryOffer(before.questions[1] as SubjectiveResult), { button: true, left: '5 tries left today' });
+  const after = withMarking(before, reading(waiting(6), failed(7, { ...ALL_LEFT, left: 4 })));
+  assert.equal(statusOf(after.questions[1] as SubjectiveResult), 'being_marked');
+  assert.equal(retryOffer(after.questions[1] as SubjectiveResult), null);
+  assert.deepEqual(retryOffer(after.questions[2] as SubjectiveResult), { button: true, left: '4 tries left today' });
+  assert.deepEqual(markingOf(after).answers, [waiting(6), failed(7, { ...ALL_LEFT, left: 4 })]);
+});
+
+test('asking that had stopped for good goes on from the reading a retry answers with, to the mark', async () => {
+  // The page's asking stopped: its one unmarked answer was nothing to wait for.
+  const stopped = watch(reading(failed(1)));
+  stopped.poller.start();
+  assert.deepEqual(stopped.state.stops, ['done']);
+  // The retry's answer is a new reading, and the page asks on from it (`ResultsView`).
+  const { server, state, poller, pass } = watch(reading(waiting(1)));
+  poller.start();
+  assert.equal(poller.active, true);
+  server.now = reading(marked(1, 3));
+  await pass(FAST_MS);
+  assert.deepEqual(state.seen, [reading(marked(1, 3))]);
+  assert.deepEqual(state.stops, ['done']);
+});
+
+test('a change in the tries left alone is handed over while the page is asking', async () => {
+  const { server, state, poller, pass } = watch(reading(waiting(1), failed(2)));
+  poller.start();
+  server.now = reading(waiting(1), failed(2, { ...ALL_LEFT, left: 4 }));   // retried and failed again, in another tab
+  await pass(FAST_MS);
+  assert.deepEqual(state.seen, [server.now]);
+  server.now = reading(waiting(1), failed(2, { ...ALL_LEFT, left: 0, back_at: THURSDAY_UTC }));
+  await pass(FAST_MS);
+  assert.equal(state.seen.length, 2);
+  poller.stop();
+});
+
+test('the admin’s retry says what it did, and what marking waits for when it cannot take the answer now', () => {
+  assert.equal(adminRetryNote({ refused: null, waits_for: null }), 'Set to be marked again.');
+  assert.equal(adminRetryNote({ refused: null, waits_for: 'paused' }),
+    'Set to be marked again. Marking cannot take it now (Marking paused); it is marked when that clears.');
+  assert.match(adminRetryNote({ refused: null, waits_for: 'limit_reached' }), /\(Marking limit reached\)/);
+  assert.match(adminRetryNote({ refused: null, waits_for: 'not_set_up' }), /\(AI marking not set up\)/);
+  assert.equal(adminRetryNote({ refused: 'not_needed', waits_for: null }),
+    'Not retried: this answer is already marked, or is waiting to be.');
+  assert.equal(adminRetryNote({ refused: 'too_long', waits_for: null }), 'Not retried: this answer is too long to send to a model.');
 });

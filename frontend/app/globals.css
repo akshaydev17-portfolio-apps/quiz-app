@@ -324,18 +324,30 @@ pre code, pre code.hljs { display: block; overflow: visible; background: none; p
 .table .num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .table th.num { font-family: var(--mono); }
 .table td .btn { padding: .35rem .7rem; font-size: .75rem; margin-right: var(--s2); }
-/* History on a phone: five columns do not fit, so each attempt is a block instead of a row and
-   nothing scrolls sideways. The quiz name comes first and wraps; under it the status (left) and
-   the score (right, wrapping when it is long); then the topic and the date, small. The column
+/* History's score cell, at every width: the score on one line; under it the counts of answers
+   without a mark, small, breaking only between two counts ("2 awaiting" stays whole); then the
+   retry button. The cell is as wide as its longest phrase, so the quiz name keeps the room. */
+.table.attempts .num { white-space: normal; }
+.attempt-score, .attempt-counts { display: block; }
+.attempt-score { white-space: nowrap; }
+.attempt-counts { font-size: .8125rem; line-height: 1.5; color: var(--muted); margin-top: 2px; }
+.attempt-counts > span { white-space: nowrap; }
+/* as a table, the name gets a fixed share, so one long score cannot squeeze it to a word a line;
+   the page is 845 px wide at most, so two counts then break between them rather than share a line */
+.table.attempts td:first-child { width: 38%; }
+/* History on a phone or a narrow window (up to 768 px: below that the five columns need more
+   than the page has): each attempt is a block instead of a row and nothing scrolls sideways. The
+   quiz name comes first and wraps; under it the status (left) and the score (right: the score,
+   the counts under it, then the retry button); then the topic and the date, small. The column
    headings are kept for screen readers only. */
-@media (max-width: 40rem) {
+@media (max-width: 48rem) {
   .table.attempts, .table.attempts tbody { display: block; }
   .table.attempts thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .table.attempts tbody { border-top: 1px solid var(--rule-2); }
   .table.attempts tr { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline;
                        column-gap: var(--s4); row-gap: var(--s1); padding: var(--s3) 0; border-bottom: 1px solid var(--rule); }
   .table.attempts td { padding: 0; border: 0; min-width: 0; overflow-wrap: anywhere; }
-  .table.attempts td:nth-child(1) { grid-area: 1 / 1 / auto / -1; line-height: 1.4; }
+  .table.attempts td:nth-child(1) { grid-area: 1 / 1 / auto / -1; line-height: 1.4; width: auto; }
   .table.attempts td:nth-child(4) { grid-area: 2 / 1; white-space: nowrap; }
   .table.attempts td:nth-child(5) { grid-area: 2 / 2; white-space: normal; font-size: .9375rem; line-height: 1.5; }
   .table.attempts td:nth-child(2) { grid-area: 3 / 1 / auto / -1; }
@@ -356,6 +368,24 @@ pre code, pre code.hljs { display: block; overflow: visible; background: none; p
 /* a private set's status cell: "private" on its own line under the status */
 .vis-private { display: block; color: var(--accent); }
 .iconbtn.danger:hover { border-color: var(--danger); background: color-mix(in oklab, var(--danger) 7%, transparent); }
+
+/* retry marking: under a written answer that couldn't be marked, the button with the tries left
+   beside it; in History, the button on its own line under the attempt's score */
+.retry { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin-top: var(--s3); }
+.retry .btn { padding: .45rem .9rem; }
+.written-note:empty, .ev-retried:empty { margin: 0; }
+.ev-retried { color: var(--body); }
+.table td .btn.retry-row { display: block; margin: var(--s2) 0 0 auto; white-space: nowrap; }
+.retry-unsent { display: block; max-width: 18rem; margin: var(--s1) 0 0 auto; font-family: var(--sans); font-size: .875rem;
+                line-height: 1.4; white-space: normal; color: var(--danger); }
+@media (max-width: 40rem) {
+  .retry .btn, .table td .btn.retry-row { min-height: 2.75rem; }
+  /* a result's option keeps the row's width for its text: the "your pick" tag goes under the
+     text, in line with it, instead of taking a column beside it */
+  .ropt { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--s3); row-gap: 2px; }
+  .ropt .tag { grid-column: 2; margin-left: 0; white-space: normal; }
+  .ropt .tag:empty { display: none; }
+}
 
 /* admin — AI evaluators: ordered entries as cards, so a phone never scrolls sideways */
 .ev-lede { color: var(--body); margin-bottom: var(--s3); }
