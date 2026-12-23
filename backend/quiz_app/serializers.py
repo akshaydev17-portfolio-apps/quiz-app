@@ -9,7 +9,9 @@ anyone, including a solver whose attempt on that set is still open.
 
 Which provider or model marked a written answer, and anything about budgets, prices or
 spend, appear only in ``admin_evaluators``. A solver's results say an answer was marked by
-the AI evaluator and show its marks and feedback, nothing more.
+the AI evaluator and show its marks and feedback, nothing more. An answer without a mark
+carries one of five plain statuses (``marking_status``, ADR 0031) and never the reason
+stored for admins, a key, a provider, an error or a limit's amount.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ from .models import (
 )
 from .models import Moved, TopicInfo
 from .scoring import ScoringPolicyFactory
-from .services.attempts import AttemptSession, ResultsView
+from .services.attempts import AttemptSession, MarkingView, ResultsView
 from .keycipher import MASTER_KEY_SECRET
 from .services.evaluator_admin import EvaluatorsOverview
 from .validation import QuestionImport
@@ -56,7 +58,8 @@ def _public_card(info: QuizSetInfo) -> dict:
 
 
 def _card(
-    info: QuizSetInfo, last: Attempt | None, open_attempt: Attempt | None, now_ms: int
+    info: QuizSetInfo, last: Attempt | None, open_attempt: Attempt | None, now_ms: int,
+    written: dict[str, WrittenStanding],
 ) -> dict:
     return {
         **_public_card(info),
@@ -65,6 +68,8 @@ def _card(
             "status": last.status,
             "score": last.score,
             "max_score": last.max_score,
+            # True while a written answer of it has no mark: the score reads "so far".
+            "provisional": score_is_provisional(written.get(last.id, WrittenStanding())),
         },
         "open_attempt": None if open_attempt is None else {
             "attempt_id": open_attempt.id,
@@ -76,9 +81,13 @@ def _card(
 
 
 def topics(
-    sets: list[QuizSetInfo], last: dict[int, Attempt], open_: dict[int, Attempt], now_ms: int
+    sets: list[QuizSetInfo], last: dict[int, Attempt], open_: dict[int, Attempt], now_ms: int,
+    written: dict[str, WrittenStanding] | None = None,
 ) -> dict:
-    return _grouped(sets, lambda info: _card(info, last.get(info.id), open_.get(info.id), now_ms))
+    """``written`` is how each attempt's written answers without a mark stand, by attempt id
+    (absent: none)."""
+    return _grouped(
+        sets, lambda info: _card(info, last.get(info.id), open_.get(info.id), now_ms, written or {}))
 
 
 def public_topics(sets: list[QuizSetInfo]) -> dict:
@@ -116,7 +125,13 @@ def _grouped(sets: list[QuizSetInfo], card: Callable[[QuizSetInfo], dict]) -> di
     return {"topics": out}
 
 
-def set_intro(info: QuizSetInfo, attempts_used: int, open_attempt_id: str | None) -> dict:
+def set_intro(
+    info: QuizSetInfo, attempts_used: int, open_attempt_id: str | None, marking_unavailable: str | None = None,
+) -> dict:
+    """``marking_unavailable`` is why written answers could not be marked right now, as a
+    taker is told (``not_set_up``, ``paused`` or ``limit_reached``): what the start page
+    warns about. ``None`` when they could be, and when the paper it leads to (the open
+    attempt's, else the set's) has no written question."""
     return {
         "id": info.id,
         "topic": info.topic_name,
@@ -129,6 +144,7 @@ def set_intro(info: QuizSetInfo, attempts_used: int, open_attempt_id: str | None
         "max_attempts": info.max_attempts,
         "attempts_used": attempts_used,
         "open_attempt_id": open_attempt_id,
+        "marking_unavailable": marking_unavailable,
     }
 
 
@@ -173,7 +189,7 @@ def results(view: ResultsView) -> dict:
     for q in view.questions:
         if q.kind == SUBJECTIVE:
             mark = view.marks.get(q.id) if attempt.subjective_marks is not None else None
-            questions.append(_subjective_result(q, view.texts.get(q.id), reveal, mark))
+            questions.append(_subjective_result(q, view.texts.get(q.id), reveal, mark, view.statuses.get(q.id)))
             continue
         # Defensive: a missing result row reads as unanswered rather than failing the page.
         graded = view.results.get(q.id) or QuestionResult(q.id, 0, False)
@@ -192,17 +208,13 @@ def results(view: ResultsView) -> dict:
                 for o in q.options
             ],
         })
-    written = WrittenStanding(
-        awaiting=sum(1 for m in view.marks.values() if m.standing == AWAITING),
-        unmarked=sum(1 for m in view.marks.values() if m.standing == UNMARKED),
-    )
     return {
         "attempt": {
             "id": attempt.id,
             "status": attempt.status,
             "started_at": attempt.started_at,
             "finished_at": attempt.finished_at,
-            **_score(attempt.score, attempt.max_score, written),
+            **_score(attempt.score, attempt.max_score, _standing(view.marks)),
         },
         "set": {
             "id": attempt.set_id,          # None once the set has been deleted
@@ -213,6 +225,27 @@ def results(view: ResultsView) -> dict:
         },
         "questions": questions,
     }
+
+
+def marking(view: MarkingView) -> dict:
+    """What an open results page asks for while marks are still to come: the score as it
+    stands and each written answer's mark or status, by question id, in the shape
+    ``results`` gives them. No question, answer text or model answer: the page has those."""
+    attempt = view.attempt
+    return {
+        "attempt": {"id": attempt.id, **_score(attempt.score, attempt.max_score, _standing(view.marks))},
+        "answers": [
+            {"id": question_id, **_written_mark(mark, view.statuses.get(question_id))}
+            for question_id, mark in sorted(view.marks.items())
+        ] if attempt.subjective_marks is not None else [],
+    }
+
+
+def _standing(marks: dict[int, TextMark]) -> WrittenStanding:
+    return WrittenStanding(
+        awaiting=sum(1 for m in marks.values() if m.standing == AWAITING),
+        unmarked=sum(1 for m in marks.values() if m.standing == UNMARKED),
+    )
 
 
 def _score(score: float, max_score: float, written: WrittenStanding) -> dict:
@@ -229,14 +262,34 @@ def _score(score: float, max_score: float, written: WrittenStanding) -> dict:
     }
 
 
-def _subjective_result(q: ReviewQuestion, text: str | None, reveal: bool, mark: TextMark | None) -> dict:
-    """A subjective question on the results page.
+def _written_mark(mark: TextMark | None, status: str | None) -> dict:
+    """How a written answer stands, for its taker.
 
     ``evaluation`` is ``blank`` (0), ``awaiting`` (nothing counted yet, so no
     ``awarded_points``), ``marked`` (the evaluator's marks and feedback), ``unmarked``
     (it "couldn't be marked": no ``awarded_points``, never a 0) or ``flagged`` (0, from
     before ADR 0030), out of ``points``; ``None`` with no points at all for an attempt
-    started before written answers were marked. Never who or what marked it, or why not.
+    started before written answers were marked.
+
+    ``marking_status`` says where an answer without a mark is, one of the five statuses of
+    ``models`` (ADR 0031): ``being_marked``, ``not_set_up``, ``paused`` or ``limit_reached``
+    while it is ``awaiting``, ``could_not_be_marked`` when it is ``unmarked``; ``None`` for
+    every other answer. Never who or what marked it, or the reason stored for admins."""
+    waiting = mark is not None and mark.status == AWAITING  # unmarked too
+    return {
+        "points": mark.max_marks if mark else None,
+        "awarded_points": None if mark is None or waiting else mark.awarded,
+        "evaluation": mark.standing if mark else None,
+        "marking_status": status if waiting else None,
+        "feedback": mark.feedback if mark and mark.status == MARKED else None,
+    }
+
+
+def _subjective_result(
+    q: ReviewQuestion, text: str | None, reveal: bool, mark: TextMark | None, status: str | None = None,
+) -> dict:
+    """A subjective question on the results page: its mark or status (``_written_mark``)
+    with the question itself.
 
     The solver always sees what they typed (``None`` when they left it blank); the model
     answer follows ``reveal_answers``, like the explanation."""
@@ -244,15 +297,12 @@ def _subjective_result(q: ReviewQuestion, text: str | None, reveal: bool, mark: 
         "id": q.id,
         "kind": q.kind,
         "prompt": q.prompt,
-        "points": mark.max_marks if mark else None,
-        "awarded_points": None if mark is None or mark.status == AWAITING else mark.awarded,  # unmarked too
         "is_correct": None,
         "explanation": q.explanation if reveal else None,
         "options": [],
         "text_answer": text,
         "model_answer": q.model_answer if reveal else None,
-        "evaluation": mark.standing if mark else None,
-        "feedback": mark.feedback if mark and mark.status == MARKED else None,
+        **_written_mark(mark, status),
     }
 
 

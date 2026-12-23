@@ -214,20 +214,21 @@ class AttemptRepository(ABC):
     async def results(self, attempt_id: str) -> dict[int, QuestionResult]: ...
 
     @abstractmethod
-    async def text_marks(self, attempt_id: str) -> dict[int, TextMark]:
-        """How each subjective question of a marked attempt stands; empty for any other."""
+    async def with_marks(self, attempt_id: str) -> tuple[Attempt, dict[int, TextMark]]:
+        """An existing attempt and how each subjective question of it stands (none unless it
+        is a marked attempt), as one snapshot: a mark saved meanwhile is in both the score
+        and the marks, or in neither."""
 
     @abstractmethod
-    async def written_standing(self, email: str) -> dict[str, WrittenStanding]:
-        """The person's written answers that have no mark, per attempt id: still awaiting
-        evaluation, and "couldn't be marked". Absent when an attempt has none."""
-
-    @abstractmethod
-    async def for_user(self, email: str) -> list[Attempt]:
-        """Newest first."""
+    async def for_user(self, email: str) -> tuple[list[Attempt], dict[str, WrittenStanding]]:
+        """The person's attempts, newest first, and, as one snapshot with them, the written
+        answers of each that have no mark, per attempt id: still awaiting evaluation, and
+        "couldn't be marked". Absent when an attempt has none."""
 
     @abstractmethod
     async def open_for_user(self, email: str) -> list[Attempt]: ...
 
     @abstractmethod
-    async def last_finished_by_set(self, email: str) -> dict[int, Attempt]: ...
+    async def last_finished_by_set(self, email: str) -> tuple[dict[int, Attempt], dict[str, WrittenStanding]]:
+        """The person's last finished attempt per set id, with the written answers that have
+        no mark as ``for_user`` gives them, as one snapshot."""

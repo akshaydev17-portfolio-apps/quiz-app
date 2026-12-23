@@ -223,7 +223,7 @@ class StartTest(AttemptCase):
         # No new attempt was opened: only the expired one counts against max_attempts.
         self.assertEqual(await self.repo.count_finished(sid, ALICE), 1)
         self.assertIsNone(await self.repo.open_for(sid, ALICE))
-        self.assertEqual(len(await self.repo.for_user(ALICE)), 1)
+        self.assertEqual(len((await self.repo.for_user(ALICE))[0]), 1)
         # The next start, with no open attempt, opens a fresh one.
         again = await self.svc.start_or_resume(ALICE, sid)
         self.assertNotEqual(again.attempt.id, aid)
@@ -555,7 +555,7 @@ class HistoryTest(AttemptCase):
         a4 = await self.start(set_id=other)
         self.assertEqual(await self.repo.count_finished(self.sid, ALICE), 2)
         self.assertEqual({a.id for a in await self.repo.open_for_user(ALICE)}, {a3, a4})
-        last = await self.repo.last_finished_by_set(ALICE)
+        last, _ = await self.repo.last_finished_by_set(ALICE)
         self.assertEqual({k: v.id for k, v in last.items()}, {self.sid: a2})
         self.assertEqual((await self.repo.open_for(other, ALICE)).id, a4)
         self.assertIsNone(await self.repo.open_for(other, BOB))
@@ -609,7 +609,7 @@ class OverviewAndIntroTest(AttemptCase):
         done = await self.start()
         await self.svc.submit(ALICE, done)
         open_id = await self.start(set_id=other)
-        sets, last, open_, now_ms = await self.svc.overview(ALICE)
+        sets, last, open_, now_ms, _ = await self.svc.overview(ALICE)
         self.assertEqual(now_ms, self.clock.now_ms())
         self.assertEqual({s.id for s in sets}, {self.sid, other})
         self.assertNotIn(draft, {s.id for s in sets})
@@ -619,13 +619,13 @@ class OverviewAndIntroTest(AttemptCase):
     async def test_overview_expires_due_attempts_first(self):
         aid = await self.start()
         self.clock.advance(LIMIT_MS)
-        _, last, open_, _now = await self.svc.overview(ALICE)
+        _, last, open_, _now, _written = await self.svc.overview(ALICE)
         self.assertEqual(open_, {})
         self.assertEqual((last[self.sid].id, last[self.sid].status), (aid, "expired"))
 
     async def test_overview_is_per_person(self):
         await self.start(BOB)
-        _, last, open_, _now = await self.svc.overview(ALICE)
+        _, last, open_, _now, _written = await self.svc.overview(ALICE)
         self.assertEqual((last, open_), ({}, {}))
 
     async def test_intro_counts_finished_and_names_the_open_attempt(self):

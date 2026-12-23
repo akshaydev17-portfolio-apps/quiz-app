@@ -3,7 +3,10 @@
 per answer and the cap of calls in flight; ADR 0010 for the scheme; keys and money:
 ADR 0011).
 
-A marking run is the only path to a model. No request waits for one. There are three kinds:
+A marking run is the only path to a model. No request waits for one, and no read starts
+one: what a taker is told about an answer without a mark (``taker_statuses``) and whether
+marking could take a call right now (``marking_now``) are read from what the runs have
+stored, with no call, no claim and no write (ADR 0031). There are three kinds of run:
 
 * the **head start** (``evaluate``): a submit saves the answers, responds, and the same
   invocation goes on to mark that attempt's answers for a few seconds after the response
@@ -80,6 +83,7 @@ from uuid import uuid4
 
 from ..clock import Clock
 from ..d1.evaluations import (
+    CUT_OFF_WAITS_MS,
     LOST_CALL_LIMIT,
     REFUSED_BUSY,
     REFUSED_CAP,
@@ -115,7 +119,20 @@ from ..evaluators import (
     EvaluatorReply,
     model_endpoint,
 )
-from ..models import MARKED, Attempt, User
+from ..models import (
+    AWAITING,
+    BEING_MARKED,
+    COULD_NOT_BE_MARKED,
+    LIMIT_REACHED,
+    MARKED,
+    MARKING_PAUSED,
+    NOT_SET_UP,
+    Attempt,
+    ReviewQuestion,
+    TextMark,
+    User,
+    text_answer_limit,
+)
 from ..rubric import (
     RUBRIC_VERSION,
     EvaluationItem,
@@ -126,7 +143,7 @@ from ..rubric import (
     hide_answer_terms,
     parse_reply,
 )
-from .keyring import KeyRing
+from .keyring import BAD_KEY_VALUES, KEY_UNREADABLE, NO_KEY_STORAGE, UNKNOWN_PROVIDER, KeyRing
 
 SUBMIT, RERUN, CHECK = "submit", "rerun", "check"
 """What a ledger row records as its trigger (the ``trigger`` CHECK allows only these)."""
@@ -253,6 +270,34 @@ TOO_LONG = "too long to evaluate"
 
 UNUSABLE_REASONS = {OUT_OF_CREDIT: OUT_OF_CREDIT_REASON, KEY_REFUSED: KEY_REFUSED_REASON}
 _QUOTAS = {REFUSED_QUOTA_GLOBAL: QUOTA_GLOBAL, REFUSED_QUOTA_USER: QUOTA_USER}
+
+TAKER_STATUS: dict[str, str] = {
+    # Nothing that could take a call exists, or its key cannot be opened: the owner's to set up.
+    NO_EVALUATOR: NOT_SET_UP,
+    NO_KEY_STORAGE: NOT_SET_UP,
+    KEY_UNREADABLE: NOT_SET_UP,
+    UNKNOWN_PROVIDER: NOT_SET_UP,
+    BAD_KEY_VALUES: NOT_SET_UP,
+    # The app's own limits.
+    CAP_REACHED: LIMIT_REACHED,
+    QUOTA_USER: LIMIT_REACHED,
+    QUOTA_GLOBAL: LIMIT_REACHED,
+    # The endpoint is paused for everyone after a failure.
+    RATE_LIMITED: MARKING_PAUSED,
+    PROVIDER_DOWN: MARKING_PAUSED,
+    ENTRY_REFUSED: MARKING_PAUSED,
+    PAUSED: MARKING_PAUSED,
+    # The provider refuses the key or has no credit for it: "pause and resume once fixed"
+    # (the plan's words for item 2). The key is tested again every hour.
+    OUT_OF_CREDIT_REASON: MARKING_PAUSED,
+    KEY_REFUSED_REASON: MARKING_PAUSED,
+}
+"""What an answer that waits for a later time tells its taker, by the reason marking stored
+for admins when it handed the answer back (ADR 0031): the reasons that are about marking as
+a whole. The taker gets the status, never the reason. After any other reason
+(``PROVIDER_ERROR``, ``INVALID_REPLY``, ``REFUSED``, ``CUT_OFF``) the wait is that one
+answer's own and says nothing about marking now, so it reads as a due answer does
+(``taker_statuses``)."""
 
 _DAY_MS = 24 * 60 * 60 * 1000
 
@@ -470,6 +515,119 @@ class EvaluationService:
         self._sleep = sleep
         self._exempt = exempt
 
+    # -- what a taker is told: reads only -----------------------------------------
+
+    async def marking_now(
+        self, email: str, requests: list[EvaluationRequest], other_than: str | None = None,
+    ) -> list[str | None]:
+        """Could each of ``requests``, for answers of this person's, be sent right now?
+        ``None`` when it could; else why not, as a taker is told: ``NOT_SET_UP``,
+        ``MARKING_PAUSED`` or ``LIMIT_REACHED``. ``other_than`` is the attempt the answers
+        belong to, if it exists yet: the daily limits count other attempts.
+
+        One read of what marking has stored (``routing``: the entries, the keys, this
+        month's spend, today's count, the endpoints' pauses), judged the way a run walks
+        the entries, each request by the cost a run would reserve for it. It makes no model
+        call, reserves and claims nothing and writes nothing; a key is opened only to see
+        that it opens. One thing is read as stored and not as a run would act on it this
+        minute: a key marked refused or out of credit is unusable even when its hourly test
+        call is due."""
+        now = self._clock.now_ms()
+        routing = await self._repo.routing(utc_month(now), utc_day(now), email, other_than)
+        keys = {key.id: key for key in routing.keys}
+        entries = [entry for entry in routing.entries if entry.key_id in keys]
+        if not entries:
+            return [NOT_SET_UP] * len(requests)
+        if routing.evaluated_today >= self._settings.global_daily or (
+                not self._exempt(email) and routing.evaluated_today_by_user >= self._settings.user_daily):
+            return [LIMIT_REACHED] * len(requests)
+        opens = {key_id: not isinstance(await self._ring.evaluator(keys[key_id]), str)
+                 for key_id in {entry.key_id for entry in entries}}
+
+        def why_not(request: EvaluationRequest) -> str | None:
+            why = NOT_SET_UP
+            for entry in entries:  # as ``_route_and_call`` passes them over; the last reason stands
+                key = keys[entry.key_id]
+                if key.unusable:
+                    why = MARKING_PAUSED
+                    continue
+                if not opens[key.id]:
+                    why = NOT_SET_UP
+                    continue
+                cap = entry.monthly_cap_micros
+                if cap is not None and routing.spend.get(entry.id, 0) + estimate_micros(entry, request) > cap:
+                    why = LIMIT_REACHED
+                    continue
+                state = routing.endpoints.get(model_endpoint(entry.provider, key.settings, entry.model))
+                if state is not None and state.paused_until is not None and now < state.paused_until:
+                    return MARKING_PAUSED  # its answers wait for it; they do not move on
+                return None
+            return why
+
+        return [why_not(request) for request in requests]
+
+    async def start_notice(self, email: str, questions: list[ReviewQuestion]) -> str | None:
+        """What the start page warns this person about, for a quiz with these written
+        ``questions`` (ADR 0031): ``None`` when an answer to any of them could be marked now.
+
+        Nothing is typed yet, so each question is judged by the most a run could reserve for
+        it: the longest answer that may be typed, and the longer wording of the request
+        (answers not revealed). At the edge of a cap it may warn slightly early; it is never
+        silent when a call would be refused. A limit that stops any of them is named first."""
+        found = await self.marking_now(email, [
+            build_request(
+                EvaluationItem(q.prompt, q.model_answer or "", q.key_points,
+                               "x" * text_answer_limit(len(q.model_answer or ""))),
+                False, self._nonce())
+            for q in questions
+        ])
+        return LIMIT_REACHED if LIMIT_REACHED in found else next(filter(None, found), None)
+
+    async def taker_statuses(self, attempt: Attempt, marks: dict[int, TextMark]) -> dict[int, str]:
+        """What each written answer of ``attempt`` that has no mark tells its taker, by
+        question id: one of the five statuses of ``models`` (ADR 0031). Answers that are
+        marked, blank or flagged are left out.
+
+        * "Couldn't be marked" (``failed_at``): ``COULD_NOT_BE_MARKED``.
+        * Waiting for a later time (``next_try_at`` ahead) for a reason about marking as a
+          whole: that reason, stored at its hand-back, decides (``TAKER_STATUS``). Whatever
+          ends such a wait early also makes the answer due, so the reason is current.
+        * Held by a run: ``BEING_MARKED``. Its call is out or about to be, so whether a new
+          one could be made says nothing about it. A claim counts only while it is younger
+          than the first of ``CUT_OFF_WAITS_MS``, which is longer than any run can hold one:
+          an older one was left behind by a run that was cut off, and its answer reads as a
+          due one does.
+        * Waiting after a call of its own that was lost or brought no usable reply, or due:
+          the stored reason says nothing about marking now. So it reads as what marking
+          could do with this very answer right now (``marking_now``), and ``BEING_MARKED``
+          when a call could be made: it is tried by itself at its own time.
+
+        A read: no call, no claim, no write."""
+        now = self._clock.now_ms()
+        statuses: dict[int, str] = {}
+        by_now: set[int] = set()
+        for question_id, mark in marks.items():
+            if mark.status != AWAITING:
+                continue
+            if mark.failed:
+                statuses[question_id] = COULD_NOT_BE_MARKED
+            elif mark.claimed_at is not None and now - mark.claimed_at < CUT_OFF_WAITS_MS[0]:
+                statuses[question_id] = BEING_MARKED
+            elif mark.next_try_at is not None and mark.next_try_at > now and mark.reason in TAKER_STATUS:
+                statuses[question_id] = TAKER_STATUS[mark.reason]
+            else:
+                statuses[question_id] = BEING_MARKED
+                by_now.add(question_id)
+        if by_now:
+            answers = [a for a in await self._repo.awaiting_answers(attempt.id) if a.question_id in by_now]
+            found = await self.marking_now(attempt.user_email, [self._request(a) for a in answers], attempt.id)
+            statuses.update({a.question_id: why for a, why in zip(answers, found) if why})
+        return statuses
+
+    def _request(self, answer: ClaimedAnswer) -> EvaluationRequest:
+        """What a call for the answer sends, and what its cost is estimated from."""
+        return build_request(_item(answer), answer.reveal_answers, self._nonce())
+
     # -- marking -------------------------------------------------------------
 
     async def evaluate(self, attempt: Attempt, quota_exempt: bool = False) -> None:
@@ -631,7 +789,7 @@ class EvaluationService:
         """Walk the entries for one answer. ``None`` when it is settled (marked, or handed
         back in its call's own transaction); else why it is handed back and until when."""
         item = _item(answer)
-        request = build_request(item, answer.reveal_answers, self._nonce())
+        request = self._request(answer)
         user_limit = self._user_limit(run, answer.user_email, quota_exempt)
         passed = _Passed()
         for entry in run.entries:

@@ -171,6 +171,7 @@ class Api:
                 ("POST", f"/attempts/{aid}/pause", self._pause),
                 ("POST", f"/attempts/{aid}/resume", self._resume),
                 ("GET", f"/attempts/{aid}/results", self._results),
+                ("GET", f"/attempts/{aid}/marking", self._marking),
                 ("GET", "/admin/sets", self._admin_list),
                 ("POST", "/admin/sets", self._admin_import),
                 ("GET", f"/admin/sets/{sid}", self._admin_get_set),
@@ -255,9 +256,13 @@ class Api:
         )
 
     async def _set_intro(self, user: User, body: object, set_id: str) -> Response:
-        return 200, serializers.set_intro(
-            *await self._attempts.intro(user.email, int(set_id), include_private=user.can_edit_sets)
-        )
+        info, used, open_id = await self._attempts.intro(
+            user.email, int(set_id), include_private=user.can_edit_sets)
+        # What the start page warns about (ADR 0031): only when the paper it leads to has
+        # written questions, and only a read of what marking has stored. It makes no model call.
+        written = await self._attempts.written_questions(info.id, open_id)
+        unavailable = await self._evaluation.start_notice(user.email, written) if written else None
+        return 200, serializers.set_intro(info, used, open_id, unavailable)
 
     async def _start(self, user: User, body: object, set_id: str) -> Response:
         session = await self._attempts.start_or_resume(
@@ -286,6 +291,11 @@ class Api:
 
     async def _results(self, user: User, body: object, attempt_id: str) -> Response:
         return 200, serializers.results(await self._attempts.results(user.email, attempt_id))
+
+    async def _marking(self, user: User, body: object, attempt_id: str) -> Response:
+        # What the open results page asks again and again while marks are still to come
+        # (ADR 0031). Reads only: it never starts marking, calls a model or writes.
+        return 200, serializers.marking(await self._attempts.marking(user.email, attempt_id))
 
     async def _pause(self, user: User, body: object, attempt_id: str) -> Response:
         # The body carries whatever the solver had not yet saved, so the freeze and

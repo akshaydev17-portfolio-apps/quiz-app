@@ -289,6 +289,12 @@ class TextMark:
     model: str | None = None
     #: "Couldn't be marked" (ADR 0030): the row stays ``awaiting`` with ``failed_at`` set.
     failed: bool = False
+    #: When background marking may next try an awaiting answer (``None``: now). It is in the
+    #: future only while the answer waits for a later time, for the stored ``reason``.
+    next_try_at: int | None = None
+    #: When the run that holds the answer claimed it (``None``: no run holds it). A run that
+    #: was cut off leaves it behind.
+    claimed_at: int | None = None
 
     @property
     def standing(self) -> str:
@@ -298,6 +304,18 @@ class TextMark:
 
 UNMARKED = "unmarked"
 """How a written answer that "couldn't be marked" reads to its taker. Not a stored status."""
+
+BEING_MARKED, NOT_SET_UP, MARKING_PAUSED, LIMIT_REACHED, COULD_NOT_BE_MARKED = (
+    "being_marked", "not_set_up", "paused", "limit_reached", "could_not_be_marked")
+"""What a written answer without a mark tells its taker (ADR 0031), one of five: it is being
+marked or in line to be; AI marking is not set up; marking is paused; a limit on marking is
+reached; or it could not be marked. Never stored: ``EvaluationService.taker_statuses`` reads
+it from what marking stores. The first four belong to an answer that is still ``AWAITING``,
+the last to one that is ``UNMARKED``. Why exactly (which key, which provider, which limit)
+is for admins only."""
+
+MARKING_UNAVAILABLE = (NOT_SET_UP, MARKING_PAUSED, LIMIT_REACHED)
+"""The three of those that say no marking call could be made right now."""
 
 
 @dataclass(frozen=True)

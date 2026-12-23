@@ -31,7 +31,10 @@ const topics = { topics: [
       card(2, 'Embeddings and vector space · Set 1', 'Set 1', { open_attempt: { attempt_id: 'a2', remaining_ms: 7 * 60_000 } }),
       card(3, 'Embeddings and vector space · Set 2', 'Set 2', { difficulty: 'hard', style: 'scenario' }),
       card(5, 'Embeddings and vector space · Set 3', 'Set 3', { question_count: 1,
-        last: { attempt_id: 'a4', status: 'submitted', score: 0, max_score: 0 } }),
+        last: { attempt_id: 'a4', status: 'submitted', score: 0, max_score: 0, provisional: false } }),
+      // Its last attempt has written answers without a mark: the score reads "so far".
+      card(6, 'Embeddings and vector space · Set 4', 'Set 4', {
+        last: { attempt_id: 'a1', status: 'submitted', score: 7, max_score: 36, provisional: true } }),
     ] },
   ] },
   { id: 2, name: 'Distributed systems', groups: [
@@ -41,7 +44,9 @@ const topics = { topics: [
 const setIntro = { id: 2, topic: 'Retrieval-augmented generation', subtopic: 'Embeddings and vector space',
   name: 'Embeddings and vector space · Set 1',
   description: 'Cosine similarity, normalisation, approximate nearest-neighbour indexes and their recall trade-offs.',
-  time_limit_minutes: 20, question_count: 12, max_attempts: 3, attempts_used: 1, open_attempt_id: null };
+  time_limit_minutes: 20, question_count: 12, subjective_count: 2, max_attempts: 3, attempts_used: 1, open_attempt_id: null,
+  // AI marking is not available right now: the start page says so (the longest of its three notices).
+  marking_unavailable: 'limit_reached' };
 const questions = [
   { id: 11, kind: 'choice', prompt: 'Which of these make **cosine similarity** equal to the dot product?\n\n```python\nimport numpy as np\nq = np.asarray(query_embedding, dtype=np.float32) / np.linalg.norm(query_embedding)\n```',
     options: [{ id: 111, body: 'Both vectors are L2-normalised' }, { id: 112, body: 'The vectors have the same dimension' },
@@ -67,24 +72,37 @@ const writtenSession = sessionOf('a3', [written, ...questions], { texts: { 13: L
 // The evaluator's feedback is plain text and can carry a long unbroken token too.
 const FEEDBACK = 'You explain that each model has its own vector space; you do not say why the same dimension is no help (see https://example.com/a-very-long-unbroken-reference-to-vector-space-compatibility).';
 const writtenResult = (id, prompt, extra) => ({ id, kind: 'subjective', prompt, points: 4, awarded_points: null, is_correct: null,
-  explanation: 'Same dimension is a storage coincidence, not compatibility.', options: [], evaluation: 'awaiting', feedback: null,
-  text_answer: LONG_TYPED, model_answer: MODEL_ANSWER, ...extra });
+  explanation: 'Same dimension is a storage coincidence, not compatibility.', options: [], evaluation: 'awaiting',
+  marking_status: null, feedback: null, text_answer: LONG_TYPED, model_answer: MODEL_ANSWER, ...extra });
 // Negative marking, below zero: the first question is +2 −1, the second left blank at −2; then a written
-// answer in each state: AI-marked with feedback, awaiting evaluation (so the score is provisional), one the
-// evaluator couldn't mark (no 0 scored), and one flagged with 0 before that state existed.
+// answer in each state: AI-marked with feedback, one in each of the four waiting statuses (so the score is
+// "so far"), one the evaluator couldn't mark (no 0 scored), and one flagged with 0 before that state existed.
+const WAITING = [
+  [14, 'In one sentence: what does normalising embeddings to unit length buy you?', 'being_marked'],
+  [17, 'Why does cosine similarity ignore vector length?', 'not_set_up'],
+  [18, 'What does a re-ranker add after retrieval?', 'paused'],
+  [19, 'Why is recall@k measured against exact search?', 'limit_reached'],
+];
 const results = {
-  attempt: { id: 'a1', status: 'submitted', started_at: NOW - 2 * HOUR, finished_at: NOW - HOUR, score: 2, max_score: 20,
-             awaiting_count: 1, unmarked_count: 1, provisional: true },
+  attempt: { id: 'a1', status: 'submitted', started_at: NOW - 2 * HOUR, finished_at: NOW - HOUR, score: 2, max_score: 32,
+             awaiting_count: 4, unmarked_count: 1, provisional: true },
   set: { id: 2, name: setIntro.name, topic: setIntro.topic, scoring_policy: 'negative_marking', reveal_answers: true },
   questions: questions.map((q, i) => ({ id: q.id, kind: 'choice', prompt: q.prompt, points: 2, awarded_points: i ? -2 : 1, is_correct: false,
     explanation: 'Normalising both vectors makes the denominator 1, so cosine similarity reduces to the inner product.',
     options: q.options.map((o, j) => ({ id: o.id, body: o.body, selected: !i && (j === 0 || j === 2), correct: j === 0 })) })).concat([
     writtenResult(written.id, written.prompt, { evaluation: 'marked', awarded_points: 3, feedback: FEEDBACK }),
-    writtenResult(14, 'In one sentence: what does normalising embeddings to unit length buy you?', {}),
+    ...WAITING.map(([id, prompt, marking_status]) => writtenResult(id, prompt, { marking_status })),
     writtenResult(15, 'Why can an approximate index miss a true nearest neighbour?', { evaluation: 'flagged', awarded_points: 0 }),
-    writtenResult(16, 'Why does a larger chunk overlap cost index size?', { evaluation: 'unmarked' }),
+    writtenResult(16, 'Why does a larger chunk overlap cost index size?', { evaluation: 'unmarked', marking_status: 'could_not_be_marked' }),
   ]),
 };
+/** What the open results page asks again (GET /attempts/{id}/marking): the score and each written answer's mark. */
+const markingOf = (r) => ({
+  attempt: { id: r.attempt.id, score: r.attempt.score, max_score: r.attempt.max_score, awaiting_count: r.attempt.awaiting_count,
+             unmarked_count: r.attempt.unmarked_count, provisional: r.attempt.provisional },
+  answers: r.questions.filter((q) => q.kind === 'subjective').map((q) => ({ id: q.id, points: q.points,
+    awarded_points: q.awarded_points, evaluation: q.evaluation, marking_status: q.marking_status ?? null, feedback: q.feedback })),
+});
 // An all-written set taken before written answers were marked: nothing in it is marked, so 0 out of 0.
 const unmarkedResults = {
   attempt: { id: 'a4', status: 'submitted', started_at: NOW - 3 * HOUR, finished_at: NOW - 3 * HOUR + 10 * 60_000, score: 0, max_score: 0,
@@ -197,7 +215,8 @@ const publicSet = {
 /** GET /quiz/api<path> → body. */
 const API = {
   '/me': me, '/topics': topics, '/sets/2': setIntro, '/attempts/a2': attemptSession, '/attempts/a3': writtenSession, '/attempts/a1/results': results,
-  '/attempts/a4/results': unmarkedResults,
+  '/attempts/a1/marking': markingOf(results),
+  '/attempts/a4/results': unmarkedResults, '/attempts/a4/marking': markingOf(unmarkedResults),
   '/attempts': history, '/admin/sets': adminSets, '/admin/sets/2': adminSet, '/admin/evaluators': adminEvaluators,
   '/public/topics': publicTopics, '/public/sets/2': publicSet,
 };
@@ -317,12 +336,87 @@ test('a set with nothing marked reads Not marked wherever its score shows: resul
   const foot = (name) => page.locator('.set-card', { has: page.locator('h3', { hasText: new RegExp(`^${name}$`) }) }).locator('.foot').textContent();
   assert.equal(await foot('Set 3'), 'Last: Not marked', 'set card: an unmarked last attempt');
   assert.equal(await foot('RAG fundamentals · Set 1'), 'Last: 9.5 / 12', 'set card: a marked last attempt keeps its score');
+  assert.equal(await foot('Set 4'), 'Last: 7 / 36 so far', 'set card: a last attempt with answers still to be marked says so far');
 
   await page.goto(`${s.base}/quiz/history`, { waitUntil: 'load' });
   await page.waitForSelector('.table td');
   const scores = await page.locator('.table tbody tr td:last-child').allTextContents();
-  assert.deepEqual(scores, ['—', '9.5 / 12', 'Not marked', '−13.5 / 24 · 2 awaiting · 1 couldn’t be marked'],
-    'history: the unmarked attempt reads Not marked, a provisional one says how many answers await or couldn’t be marked');
+  assert.deepEqual(scores, ['—', '9.5 / 12', 'Not marked', '−13.5 / 24 so far · 2 awaiting · 1 couldn’t be marked'],
+    'history: the unmarked attempt reads Not marked, a provisional one says so far and how many answers await or couldn’t be marked');
+
+  await context.close();
+});
+
+test('each written answer without a mark says which status it is in, in words, and the start page warns', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  const context = await browser.newContext();
+  await answerApi(context);
+  const page = await context.newPage();
+
+  await page.goto(`${s.base}/quiz/results?attempt=a1`, { waitUntil: 'load' });
+  await page.waitForSelector('.answer-block.model');
+  const badges = await page.locator('.rq-head .mark.wait').allTextContents();
+  assert.deepEqual(badges, ['Being marked · –/4', 'AI marking not set up · –/4', 'Marking paused · –/4',
+    'Marking limit reached · –/4', 'Couldn’t be marked · –/4']);
+  const note = await page.locator('.written-note.provisional').textContent();
+  assert.equal(note, '1 written answer is being marked. 1 written answer is waiting: AI marking isn’t set up yet. '
+    + '1 written answer is waiting: AI marking is paused. 1 written answer is waiting: the limit on AI marking has been reached. '
+    + '1 written answer couldn’t be marked. This page updates by itself as marks arrive.');
+  assert.deepEqual(await page.locator('.stats > div').first().evaluate((c) => c.textContent), '2 / 32Score so far');
+  const text = await page.locator('.frame').textContent();
+  assert.doesNotMatch(text, /reload|counts nothing|marked so far|Awaiting evaluation/i);
+
+  await page.goto(`${s.base}/quiz/set?id=2`, { waitUntil: 'load' });
+  await page.waitForSelector('.intro .btn');
+  assert.equal(await page.locator('.intro .written-note').textContent(),
+    'The limit on AI marking has been reached for now. You can still take this quiz: your written answers will be saved and marked later.');
+  assert.equal(await page.locator('.intro .btn').isEnabled(), true, 'the notice does not block Start');
+
+  await context.close();
+});
+
+test('marks and score arrive on the open results page without a reload, and it stops asking when none is left', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  const context = await browser.newContext();
+  // One answer being marked, then marked: the server's reading changes after the page has loaded.
+  const waiting = { ...results, attempt: { ...results.attempt, score: 2, max_score: 8, awaiting_count: 1, unmarked_count: 0 },
+    questions: [...results.questions.slice(0, 2), writtenResult(14, WAITING[0][1], { marking_status: 'being_marked' })] };
+  const done = { ...waiting, attempt: { ...waiting.attempt, score: 5, awaiting_count: 0, provisional: false },
+    questions: [...waiting.questions.slice(0, 2), writtenResult(14, WAITING[0][1], { evaluation: 'marked', awarded_points: 3, feedback: FEEDBACK })] };
+  let now = waiting;
+  const asked = { results: 0, marking: 0, other: [] };
+  await context.route((url) => url.pathname.startsWith('/quiz/api/'), (route) => {
+    const path = new URL(route.request().url()).pathname.slice('/quiz/api'.length);
+    assert.equal(route.request().method(), 'GET', 'watching the page only ever reads');
+    if (path === '/attempts/a1/results') { asked.results += 1; return route.fulfill({ json: now }); }
+    if (path === '/attempts/a1/marking') { asked.marking += 1; return route.fulfill({ json: markingOf(now) }); }
+    if (path !== '/me') asked.other.push(path);
+    return route.fulfill({ json: me });
+  });
+  const page = await context.newPage();
+  let loads = 0;
+  page.on('load', () => { loads += 1; });
+
+  await page.goto(`${s.base}/quiz/results?attempt=a1`, { waitUntil: 'load' });
+  await page.waitForSelector('.rq-head .mark.wait');
+  assert.equal(await page.locator('.rq-head .mark.wait').textContent(), 'Being marked · –/4');
+  assert.equal(await page.locator('.stats > div').first().textContent(), '2 / 8Score so far');
+  await page.evaluate(() => { window.__sameDocument = true; });
+
+  now = done;                                    // the mark is written, by the trigger, not by this page
+  await page.waitForSelector('.rq-head .mark.part', { timeout: 15_000 });
+  assert.equal(await page.locator('.rq-head .mark.part').textContent(), 'AI-marked · 3/4');
+  assert.equal(await page.locator('.stats > div').first().textContent(), '5 / 8Score');
+  assert.equal(await page.locator('.answer-block.feedback .typed').textContent(), FEEDBACK);
+  assert.equal(await page.locator('.written-note.provisional').count(), 0, 'nothing is left to say above the score');
+  assert.equal(await page.evaluate(() => window.__sameDocument), true, 'the document was not reloaded');
+  assert.equal(loads, 1);
+  assert.equal(asked.results, 1, 'the full results are read once');
+
+  const marking = asked.marking;
+  await page.waitForTimeout(7_000);              // longer than one 5 s wait
+  assert.equal(asked.marking, marking, 'with every answer marked it asks no more');
+  assert.deepEqual(asked.other, []);
 
   await context.close();
 });

@@ -601,7 +601,7 @@ class SubjectiveMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
                          {None})
         finished = await self.rows("SELECT score, max_score FROM attempts WHERE id = 'finished'")
         self.assertEqual(finished, [{"score": 2.0, "max_score": 3.0}])
-        self.assertEqual(await self.repo.text_marks("finished"), {})
+        self.assertEqual((await self.repo.with_marks("finished"))[1], {})
         self.assertEqual(await self.rows("SELECT key_points FROM questions WHERE key_points IS NOT NULL"), [])
         self.assertEqual(await self.rows("PRAGMA foreign_key_check"), [])
 

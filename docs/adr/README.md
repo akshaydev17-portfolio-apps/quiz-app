@@ -34,4 +34,5 @@ or *Open questions*).
 | 0027 | The app sends its own email through the Worker's binding, and one test alert from its scheduled job proves it | 2026-12-23 | Accepted (amended 2026-12-23 by 0028: the test alert, its trigger and its admin card are removed) |
 | 0028 | The test alert, its cron trigger and its admin card are removed once the test passed; the sending code and the email layout stay | 2026-12-23 | Accepted (amended 2026-12-23 by 0030: the Worker has a scheduled job again, for marking) |
 | 0029 | A written answer is marked by its own model call, at most five at a time per model endpoint; saving a mark re-totals the score from the stored rows | 2026-12-23 | Accepted (amended 2026-12-23 by 0030: marking runs after the response and retries by rule) |
-| 0030 | Marking runs in the background and recovers by itself: a head start after submit, and a sweep every minute | 2026-12-23 | Accepted |
+| 0030 | Marking runs in the background and recovers by itself: a head start after submit, and a sweep every minute | 2026-12-23 | Accepted (amended 2026-12-23 by 0031: what the taker is told, and no reload) |
+| 0031 | A written answer without a mark says which of five statuses it is in, and the open results page asks for new marks with a read that never starts marking | 2026-12-23 | Accepted |

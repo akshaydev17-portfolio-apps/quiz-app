@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formatScore, isMarked, MARKING_RULE, maxMarks, percent, scoreLine, writeIntroRules, writtenAnswers,
-  WRITTEN_RULE } from './score.ts';
+import { formatScore, historyScore, isMarked, MARKING_RULE, maxMarks, percent, scoreLabel, scoreLine, writeIntroRules,
+  writtenAnswers, WRITTEN_RULE } from './score.ts';
 
 test('formatScore trims trailing zeros and caps at 2 decimals', () => {
   assert.equal(formatScore(4), '4');
@@ -46,16 +46,25 @@ test('scoreLine reads Not marked, never 0 / 0, when nothing in the attempt is ma
   assert.equal(scoreLine(0, 0), 'Not marked');
 });
 
-test('scoreLine says how many written answers still await the evaluator', () => {
-  assert.equal(scoreLine(12, 20, 1), '12 / 20 · 1 awaiting');
-  assert.equal(scoreLine(12, 20, 0), '12 / 20');
+test('scoreLine says "so far" while a written answer has no mark, and never "marked so far"', () => {
+  assert.equal(scoreLine(27, 46, true), '27 / 46 so far');
+  assert.equal(scoreLine(-3, 20, true), '−3 / 20 so far');
+  assert.equal(scoreLine(27, 46, false), '27 / 46');
+  assert.equal(scoreLine(0, 0, true), 'Not marked');
+  assert.doesNotMatch(scoreLine(27, 46, true), /marked/);
 });
 
-test('scoreLine says how many written answers couldn’t be marked, beside any still awaiting', () => {
-  assert.equal(scoreLine(12, 20, 0, 1), '12 / 20 · 1 couldn’t be marked');
-  assert.equal(scoreLine(12, 20, 2, 1), '12 / 20 · 2 awaiting · 1 couldn’t be marked');
-  assert.equal(scoreLine(12, 20, 0, 0), '12 / 20');
-  assert.equal(scoreLine(0, 0, 0, 1), 'Not marked');
+test('the results page labels its score tile with the same "so far"', () => {
+  assert.equal(scoreLabel(true), 'Score so far');
+  assert.equal(scoreLabel(false), 'Score');
+});
+
+test('the history says "so far" and how many written answers await or couldn’t be marked', () => {
+  assert.equal(historyScore(12, 20, 1), '12 / 20 so far · 1 awaiting');
+  assert.equal(historyScore(12, 20, 0, 1), '12 / 20 so far · 1 couldn’t be marked');
+  assert.equal(historyScore(12, 20, 2, 1), '12 / 20 so far · 2 awaiting · 1 couldn’t be marked');
+  assert.equal(historyScore(12, 20, 0, 0), '12 / 20');
+  assert.equal(historyScore(0, 0, 0, 1), 'Not marked');
 });
 
 test('writtenAnswers counts written answers in words', () => {

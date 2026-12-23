@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
 import { getMe, getSet, isSessionExpired, signOut, startAttempt } from '../../lib/api';
+import { startWarning } from '../../lib/marking';
 import { writeIntroRules } from '../../lib/score';
 import type { Me, SetIntro } from '../../lib/types';
 import { clearReauthFlag, handleSessionExpired } from '../../lib/session';
@@ -60,6 +61,9 @@ function Intro() {
   const attemptsLeft = intro?.max_attempts != null ? intro.max_attempts - intro.attempts_used : null;
   const noAttemptsLeft = intro !== null && !resuming && attemptsLeft !== null && attemptsLeft <= 0;
   const rules = intro && writeIntroRules(intro.question_count, intro.subjective_count);
+  // Written answers could not be marked right now. Said before Start and before Resume; it
+  // never stands in the way of either.
+  const unavailable = (!noAttemptsLeft && intro?.marking_unavailable) || null;
 
   return (
     <div className="frame">
@@ -88,6 +92,11 @@ function Intro() {
               <li>{`${attemptsLeft} of ${intro.max_attempts} attempts left.`}</li>
             )}
           </ul>
+          {unavailable && (
+            <p className="written-note provisional" role="note">
+              {startWarning(unavailable)}
+            </p>
+          )}
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--s4)', flexWrap: 'wrap' }}>
             {noAttemptsLeft ? (
               <span className="mc">No attempts left</span>

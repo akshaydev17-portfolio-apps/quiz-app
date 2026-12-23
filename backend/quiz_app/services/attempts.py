@@ -7,7 +7,9 @@ close adds that to the maximum for each one and records it as blank (0, final) o
 Marking happens in the background (ADR 0030): ``submit`` returns as soon as the attempt is
 closed and hands the evaluation service's head start to ``after``, to run once the response
 has gone; the every-minute sweep marks whatever a head start did not, including the
-answers of an attempt that a read expired. No read ever leads to a model call. An attempt
+answers of an attempt that a read expired. No read ever leads to a model call: what a taker
+is told about an answer without a mark is read from what marking has stored (``results``,
+and ``marking``, which the open results page asks again and again, ADR 0031). An attempt
 started before marking existed (``subjective_marks`` ``None``) leaves its written answers
 outside its score and maximum, as it always did.
 
@@ -27,7 +29,7 @@ an open one still resumes and submits, and finished results and history stay.
 from __future__ import annotations
 
 from collections.abc import Callable, Coroutine
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from uuid import uuid4
 
 from ..clock import Clock
@@ -35,8 +37,10 @@ from ..errors import Conflict, Invalid, NotFound
 from ..grading import grade
 from ..models import (
     AWAITING,
+    BEING_MARKED,
     BLANK,
     CHOICE,
+    COULD_NOT_BE_MARKED,
     MAX_TEXT_ANSWER,
     SUBJECTIVE,
     SUBJECTIVE_MARKS,
@@ -72,6 +76,19 @@ class ResultsView:
     texts: dict[int, str]
     results: dict[int, QuestionResult]
     marks: dict[int, TextMark]   # subjective questions of a marked attempt; {} otherwise
+    #: What each written answer without a mark tells its taker, by question id: one of the
+    #: five statuses of ``models`` (``EvaluationService.taker_statuses``).
+    statuses: dict[int, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class MarkingView:
+    """How the written answers of a finished attempt stand right now: what the open results
+    page asks for while marks are still to come (``AttemptService.marking``)."""
+
+    attempt: Attempt
+    marks: dict[int, TextMark]
+    statuses: dict[int, str]
 
 
 class AttemptService:
@@ -199,14 +216,40 @@ class AttemptService:
         attempt = await self._read(email, attempt_id)
         if attempt.is_open:
             raise Conflict("attempt in progress")
+        attempt, marks = await self._attempts.with_marks(attempt.id)
         return ResultsView(
             attempt=attempt,
             questions=await self._attempts.review(attempt.id),
             selections=await self._attempts.selections(attempt.id),
             texts=await self._attempts.texts(attempt.id),
             results=await self._attempts.results(attempt.id),
-            marks=await self._attempts.text_marks(attempt.id),
+            marks=marks,
+            statuses=await self._statuses(attempt, marks),
         )
+
+    async def marking(self, email: str, attempt_id: str) -> MarkingView:
+        """The score and the written answers' marks of a finished attempt, as they stand
+        now, for a results page that is already open (ADR 0031).
+
+        The score and the marks are one snapshot, so a reading with every answer marked, on
+        which the page stops asking, always carries the score those marks add up to.
+
+        Reads only, however often it is asked: the attempt row, its marks, and what
+        marking has stored about itself. It starts no marking run, claims no answer, calls
+        no model and writes nothing, and unlike every other read of an attempt it does not
+        expire one that is due: an attempt still open is refused."""
+        attempt = await self._owned(email, attempt_id)
+        if attempt.is_open:
+            raise Conflict("attempt in progress")
+        attempt, marks = await self._attempts.with_marks(attempt.id)
+        return MarkingView(attempt, marks, await self._statuses(attempt, marks))
+
+    async def _statuses(self, attempt: Attempt, marks: dict[int, TextMark]) -> dict[int, str]:
+        if self._evaluation is not None:
+            return await self._evaluation.taker_statuses(attempt, marks)
+        # No marking service (some unit tests): only what the answer's own row says.
+        return {qid: COULD_NOT_BE_MARKED if mark.failed else BEING_MARKED
+                for qid, mark in marks.items() if mark.status == AWAITING}
 
     async def pause(
         self,
@@ -255,9 +298,10 @@ class AttemptService:
 
     async def overview(
         self, email: str, include_private: bool = False
-    ) -> tuple[list[QuizSetInfo], dict[int, Attempt], dict[int, Attempt], int]:
+    ) -> tuple[list[QuizSetInfo], dict[int, Attempt], dict[int, Attempt], int, dict[str, WrittenStanding]]:
         """The published sets the caller may take, their last finished and open attempt per
-        set id, and the server time the cards were computed against.
+        set id, the server time the cards were computed against, and how the written answers
+        without a mark stand, per attempt of the caller's that has any.
 
         As in ``intro``, a private set stays for a caller without ``include_private`` while
         they still have an attempt open on it."""
@@ -268,12 +312,8 @@ class AttemptService:
             for info in await self._catalog.list_published(include_private=True)
             if include_private or info.visibility == "public" or info.id in open_
         ]
-        return (
-            sets,
-            await self._attempts.last_finished_by_set(email),
-            open_,
-            self._clock.now_ms(),
-        )
+        last, written = await self._attempts.last_finished_by_set(email)
+        return sets, last, open_, self._clock.now_ms(), written
 
     async def intro(
         self, email: str, set_id: int, include_private: bool = False
@@ -294,11 +334,18 @@ class AttemptService:
         used = await self._attempts.count_finished(set_id, email)
         return info, used, open_attempt.id if open_attempt else None
 
+    async def written_questions(self, set_id: int, open_attempt_id: str | None) -> list[ReviewQuestion]:
+        """The written questions the start page leads to: those of the open attempt's own
+        paper when there is one to resume, else the set's."""
+        questions = (await self._attempts.review(open_attempt_id) if open_attempt_id
+                     else await self._papers.paper_source(set_id))
+        return [question for question in questions if question.kind == SUBJECTIVE]
+
     async def history(self, email: str) -> tuple[list[Attempt], dict[str, WrittenStanding]]:
         """The person's attempts, newest first, and how the written answers of each that
         have no mark stand (absent when it has none)."""
         await self.expire_due_for(email)
-        return await self._attempts.for_user(email), await self._attempts.written_standing(email)
+        return await self._attempts.for_user(email)
 
     async def _owned(self, email: str, attempt_id: str) -> Attempt:
         """The caller's attempt; anyone else's is indistinguishable from a missing one."""

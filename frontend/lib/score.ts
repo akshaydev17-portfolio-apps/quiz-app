@@ -54,13 +54,27 @@ export function isMarked(maxScore: number): boolean {
 }
 
 /**
- * An attempt's score in a line: `score / max_score`, or "Not marked" when nothing in it is marked.
- * With written answers still awaiting the evaluator, or that it couldn't mark, the score so far
- * is not final, and the line says how many of each.
+ * An attempt's score in a line, wherever it shows: `score / max_score`, or "Not marked" when
+ * nothing in it is marked. While a written answer of it has no mark (`provisional`) the score is
+ * the marks given so far out of the full maximum, and the line says so: `27 / 46 so far`.
  */
-export function scoreLine(score: number, maxScore: number, awaiting = 0, unmarked = 0): string {
+export function scoreLine(score: number, maxScore: number, provisional = false): string {
   if (!isMarked(maxScore)) return NOT_MARKED;
-  const parts = [`${formatScore(score)} / ${formatScore(maxScore)}`];
+  return `${formatScore(score)} / ${formatScore(maxScore)}${provisional ? ' so far' : ''}`;
+}
+
+/** What the score's own tile is labelled on the results page: the same "so far" as `scoreLine`. */
+export function scoreLabel(provisional: boolean): string {
+  return provisional ? 'Score so far' : 'Score';
+}
+
+/**
+ * An attempt's score in the history: `scoreLine`, then how many of its written answers have no
+ * mark yet: `12 / 20 so far · 2 awaiting · 1 couldn’t be marked`.
+ */
+export function historyScore(score: number, maxScore: number, awaiting = 0, unmarked = 0): string {
+  if (!isMarked(maxScore)) return NOT_MARKED;
+  const parts = [scoreLine(score, maxScore, awaiting > 0 || unmarked > 0)];
   if (awaiting > 0) parts.push(`${awaiting} awaiting`);
   if (unmarked > 0) parts.push(`${unmarked} couldn’t be marked`);
   return parts.join(' · ');
