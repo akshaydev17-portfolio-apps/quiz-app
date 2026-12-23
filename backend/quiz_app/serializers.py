@@ -68,7 +68,7 @@ def _card(
             "status": last.status,
             "score": last.score,
             "max_score": last.max_score,
-            # True while a written answer of it has no mark: the score reads "marked so far".
+            # True while a written answer of it has no mark: the score reads "so far".
             "provisional": score_is_provisional(written.get(last.id, WrittenStanding())),
         },
         "open_attempt": None if open_attempt is None else {

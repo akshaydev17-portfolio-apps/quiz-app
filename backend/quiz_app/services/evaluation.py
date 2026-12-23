@@ -598,9 +598,9 @@ class EvaluationService:
           an older one was left behind by a run that was cut off, and its answer reads as a
           due one does.
         * Waiting after a call of its own that was lost or brought no usable reply, or due:
-          the stored reason says nothing about marking now. So it reads as what marking could do with this
-          very answer right now (``marking_now``), and ``BEING_MARKED`` when a call could be
-          made: it is tried by itself at its own time.
+          the stored reason says nothing about marking now. So it reads as what marking
+          could do with this very answer right now (``marking_now``), and ``BEING_MARKED``
+          when a call could be made: it is tried by itself at its own time.
 
         A read: no call, no claim, no write."""
         now = self._clock.now_ms()

@@ -27,7 +27,8 @@ export type SetIntro = { id: number; topic: string; subtopic: string | null; nam
   max_attempts: number | null; attempts_used: number; open_attempt_id: string | null;
   /**
    * Why written answers could not be marked right now, when they could not: what the start page
-   * warns about. `null` when they could, and for a set with no written question.
+   * warns about. `null` when they could, and when the paper it leads to (the open attempt's, else
+   * the set's) has no written question.
    */
   marking_unavailable?: MarkingUnavailable | null };
 
