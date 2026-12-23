@@ -17,7 +17,6 @@ from . import serializers
 from .auth import Identity
 from .errors import Conflict, Forbidden, Invalid, NotFound, QuizError
 from .models import User
-from .services.alert_check import AlertCheckService
 from .services.attempts import AttemptService
 from .services.authoring import AuthoringService
 from .services.catalog import PublicCatalogService
@@ -141,7 +140,6 @@ class Api:
         public: PublicCatalogService,
         evaluation: EvaluationService,
         evaluators: EvaluatorAdmin,
-        alert_check: AlertCheckService,
     ):
         self._users = users
         self._authoring = authoring
@@ -149,7 +147,6 @@ class Api:
         self._public = public
         self._evaluation = evaluation
         self._evaluators = evaluators
-        self._alert_check = alert_check
         sid, aid, qid = r"(\d{1,15})", r"([^/]{1,64})", r"(\d{1,15})"
         #: GET only, relative to /public. Handlers take no user.
         self._public_routes: list[tuple[re.Pattern[str], Handler]] = [
@@ -197,8 +194,6 @@ class Api:
                 ("DELETE", f"/admin/evaluators/keys/{sid}", self._admin_remove_key),
                 ("POST", f"/admin/evaluators/keys/{sid}/check", self._admin_check_key),
                 ("POST", "/admin/evaluations/rerun", self._admin_rerun),
-                # The test alert (ADR 0027): admins only, checked in the service.
-                ("GET", "/admin/test-alert", self._admin_test_alert_state),
             ]
         ]
 
@@ -410,8 +405,3 @@ class Api:
     async def _admin_rerun(self, user: User, body: object) -> Response:
         tried, awaiting = await self._evaluation.rerun(user)
         return 200, {"attempts_tried": tried, "still_awaiting": awaiting}
-
-    # -- admin: the test alert -----------------------------------------------
-
-    async def _admin_test_alert_state(self, user: User, body: object) -> Response:
-        return 200, serializers.test_alert_state(await self._alert_check.scheduled_state(user))

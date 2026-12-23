@@ -32,10 +32,10 @@
 	],
 	// The app's own email (ADR 0027). Sending needs no API token and no secret: the binding
 	// is the credential. The one sender it may use is fixed here, so no code path can send
-	// as anyone else. Recipients are not listed: the repo is public, and the only address
-	// written to is the admin's, read at run time from the ADMIN_EMAILS secret. On the
-	// Workers Free plan Cloudflare delivers only to
-	// addresses verified on the account. No "remote": `wrangler dev` sends nothing real.
+	// as anyone else. Recipients are not listed: the repo is public. On the Workers Free
+	// plan Cloudflare delivers only to addresses verified on the account. No "remote":
+	// `wrangler dev` sends nothing real. Nothing sends through it yet: the one test email
+	// is done, and the binding is kept for the emails the app will send (ADR 0028).
 	// https://developers.cloudflare.com/email-service/configuration/send-bindings/
 	"send_email": [
 		{
@@ -45,17 +45,14 @@
 			]
 		}
 	],
-	// The scheduled job: `Default.scheduled` in quiz_app/entry.py, every five minutes (UTC).
-	// All it does is the one scheduled test alert, which is sent once and never again (a
-	// row in D1 marks it done); every later tick reads that row and stops.
-	// Temporary: once the owner confirms the scheduled email arrived, a follow-up change
-	// sets "crons" to [] and deploys. Deleting this block leaves the trigger running, so
-	// a revert must deploy "crons": [] too.
+	// No scheduled job: the Worker has no `scheduled` handler. The list is empty, not left
+	// out, on purpose: a deploy whose configuration has no "triggers" leaves the Worker's
+	// existing cron triggers in place, and the `*/5 * * * *` trigger of the one test email
+	// (ADR 0027) was live. Deploying an empty list is what removes it (ADR 0028). Keep
+	// this block until a scheduled job is added again.
 	// https://developers.cloudflare.com/workers/configuration/cron-triggers/
 	"triggers": {
-		"crons": [
-			"*/5 * * * *"
-		]
+		"crons": []
 	},
 	// Secrets, never "vars": each is set by the owner with `wrangler secret put NAME`
 	// and never lands in the repo or in GitHub (docs/deploy.md §C).

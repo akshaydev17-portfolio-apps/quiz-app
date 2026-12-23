@@ -2,14 +2,12 @@
 
 ``workers`` exists only on Cloudflare, so a recording stub stands in for it.
 
-Run:  uv run python test/test_entry.py  (the entrypoint imports Jinja)
+Run:  python3 test/test_entry.py
 """
 
 from __future__ import annotations
 
-import contextlib
 import importlib
-import io
 import json
 import sys
 import types
@@ -52,22 +50,6 @@ def tearDownModule():
         sys.modules.pop("workers", None)
     else:
         sys.modules["workers"] = _saved
-
-
-def _stub_worker_mail(worker_mail):
-    """Put a stand-in for ``quiz_app.worker_mail`` (Worker-only) in place; returns what was there."""
-    saved = sys.modules.get("quiz_app.worker_mail", _MISSING)
-    shim = types.ModuleType("quiz_app.worker_mail")
-    shim.worker_mail = worker_mail
-    sys.modules["quiz_app.worker_mail"] = shim
-    return saved
-
-
-def _restore_worker_mail(saved):
-    if saved is _MISSING:
-        sys.modules.pop("quiz_app.worker_mail", None)
-    else:
-        sys.modules["quiz_app.worker_mail"] = saved
 
 
 class ResponseMappingTest(unittest.TestCase):
@@ -237,55 +219,6 @@ class FetchTest(unittest.IsolatedAsyncioTestCase):
                 raise AssertionError("a GET's body was read")
 
         self.assertEqual((await self.worker.fetch(Request())).status, 200)
-
-
-class ScheduledTest(unittest.IsolatedAsyncioTestCase):
-    """``Default.scheduled``, the cron trigger's handler, over the SQLite stand-in: it sends
-    the one scheduled test alert through the mail binding, to the address in the
-    ``ADMIN_EMAILS`` secret, and a later tick sends nothing. The binding is a stand-in
-    that records the message and sends nothing."""
-
-    ADMIN = "admin@example.com"
-
-    async def asyncSetUp(self):
-        sys.path.insert(0, str(BACKEND / "test"))
-        from helpers import fresh_db
-
-        self.sent = []
-
-        async def send(message):
-            self.sent.append(message)
-            return "<id@akshayprabhakant.com>"
-
-        self.saved_mail = _stub_worker_mail(lambda env: send)
-        self.worker = entry.Default()
-        self.worker.env = types.SimpleNamespace(DB=fresh_db(), ADMIN_EMAILS=self.ADMIN)
-        self.controller = types.SimpleNamespace(cron="*/5 * * * *", scheduledTime=1_798_011_000_000)
-
-    async def asyncTearDown(self):
-        _restore_worker_mail(self.saved_mail)
-
-    async def tick(self):
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            await self.worker.scheduled(self.controller, self.worker.env, None)
-        return out.getvalue()
-
-    async def test_the_first_tick_sends_to_the_admin_secrets_address_and_the_next_sends_nothing(self):
-        logged = await self.tick()
-        [message] = self.sent
-        self.assertEqual(message["to"], self.ADMIN)
-        self.assertIn("Sent automatically by the scheduled job", message["text"])
-        self.assertNotIn(self.ADMIN, logged)
-        self.assertEqual(json.loads(logged)["outcome"], "accepted")
-
-        self.assertEqual(await self.tick(), "")
-        self.assertEqual(len(self.sent), 1)
-
-    async def test_a_worker_without_the_binding_sends_nothing_and_uses_nothing_up(self):
-        _stub_worker_mail(lambda env: None)
-        self.assertEqual(json.loads(await self.tick())["outcome"], "waiting")
-        rows = (await self.worker.env.DB.prepare("SELECT * FROM scheduled_test_alert").all()).results
-        self.assertEqual((self.sent, rows), ([], []))
 
 
 class WorkerMailTest(unittest.IsolatedAsyncioTestCase):

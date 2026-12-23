@@ -48,11 +48,11 @@ count — until the solver submits or the clock runs out.
   `/quiz/api/public/*`) is open to signed-out visitors, and the Worker still
   refuses every other route without an identity
   ([ADR 0009](docs/adr/0009-signed-out-view-via-access-bypass.md)).
-- **The app sends its own email.** From `"The Quiz Room" <quiz-alerts@akshayprabhakant.com>`,
-  through the Worker's own binding, as an HTML message rendered from Jinja templates. Today
-  it sends one thing, a test alert: the Worker's scheduled job sends it once, with nobody
-  clicking, and the admin page shows how that send went
-  ([ADR 0027](docs/adr/0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md)).
+- **The app can send its own email, and sends none yet.** The Worker has a binding that
+  sends as `"The Quiz Room" <quiz-alerts@akshayprabhakant.com>`, and a shared email layout
+  as Jinja templates. One test email from the live app proved it and was then removed
+  ([ADR 0027](docs/adr/0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md),
+  [ADR 0028](docs/adr/0028-the-test-alert-its-trigger-and-its-admin-panel-are-removed-and-the-sending-code-stays.md)).
 - **Each quiz is public or private.** Its author chooses, in the admin editor or the
   set's JSON (`visibility`, default `public`). Every signed-in solver can take a public
   quiz; a private one only admins see and take. Turning a quiz private never takes away
@@ -132,4 +132,4 @@ Access (email one-time PIN) in front of every signed-in path. No framework is
 used in the backend — the router is a pure function of
 `(method, path, body, identity)`, and every repository is the single SQL
 implementation that both D1 and the tests run against. Its one dependency is Jinja,
-which renders the emails.
+which renders the email layout.
