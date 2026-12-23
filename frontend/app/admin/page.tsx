@@ -7,14 +7,17 @@ import {
   adminDelete,
   adminImport,
   adminListSets,
+  adminSendTestAlert,
   adminSetStatus,
   adminSetVisibility,
+  adminTestAlertState,
   getMe,
   isSessionExpired,
   signOut,
 } from '../../lib/api';
 import { clearReauthFlag, handleSessionExpired } from '../../lib/session';
-import type { AdminSets, Me } from '../../lib/types';
+import { scheduledReport, sentReport, type AlertReport } from '../../lib/testAlert';
+import type { AdminSets, Me, ScheduledTestAlert, TestAlertSent } from '../../lib/types';
 import Masthead from '../components/Masthead';
 import SignInAgain from '../components/SignInAgain';
 
@@ -74,6 +77,30 @@ const Icons = {
   ),
 };
 
+/** One send as the page shows it: what happened, the exact failure if any, and what the email states too. */
+function AlertReportView({ title, report }: { title: string; report: AlertReport }) {
+  return (
+    <div className={`alert-report ${report.tone}`}>
+      <p className="alert-head">
+        <span className="mc">{title}</span>
+        <span className="alert-outcome">{report.headline}</span>
+      </p>
+      {report.detail && <p className="alert-detail">{report.detail}</p>}
+      {report.facts.length > 0 && (
+        <dl className="alert-facts">
+          {report.facts.map(([label, value]) => (
+            <div key={label}>
+              <dt className="mc">{label}</dt>
+              <dd className={label === 'Send id' ? 'alert-id' : undefined}>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {report.note && <p className="import-sub">{report.note}</p>}
+    </div>
+  );
+}
+
 export default function AdminPage() {
   const [me, setMe] = useState<Me | null>(null);
   const [sets, setSets] = useState<SetRow[] | null>(null);
@@ -82,6 +109,11 @@ export default function AdminPage() {
   const [busy, setBusy] = useState(false);
   const [expired, setExpired] = useState(false);
   const [importName, setImportName] = useState<string | null>(null);
+  // The test alert (docs/adr/0027): the last press of the button, and the one scheduled test.
+  const [alertSent, setAlertSent] = useState<TestAlertSent | null>(null);
+  const [alertError, setAlertError] = useState<string | null>(null);
+  const [alertBusy, setAlertBusy] = useState(false);
+  const [scheduled, setScheduled] = useState<ScheduledTestAlert | null>(null);
 
   const fail = useCallback((err: unknown) => {
     if (isSessionExpired(err)) {
@@ -91,16 +123,39 @@ export default function AdminPage() {
   }, []);
 
   const reload = useCallback(() => adminListSets().then((r) => setSets(r.sets)), []);
+  /** Kept apart from `reload`: a failure to read it must not hide the sets. */
+  const reloadScheduled = useCallback(
+    () => adminTestAlertState().then((r) => setScheduled(r.scheduled), () => setScheduled(null)),
+    [],
+  );
 
   useEffect(() => {
     getMe()
       .then(async (m) => {
         clearReauthFlag();
         setMe(m);
-        if (m.role === 'admin') await reload();
+        if (m.role === 'admin') {
+          reloadScheduled();
+          await reload();
+        }
       })
       .catch(fail);
-  }, [reload, fail]);
+  }, [reload, reloadScheduled, fail]);
+
+  /** One press: the app sends, and the answer is shown where the button is. The page is not reloaded. */
+  async function sendTestAlert() {
+    setAlertBusy(true);
+    setAlertError(null);
+    try {
+      setAlertSent((await adminSendTestAlert()).sent);
+    } catch (err) {
+      setAlertSent(null);
+      if (isSessionExpired(err)) fail(err);
+      else setAlertError(err instanceof Error ? err.message : 'Something went wrong');
+    }
+    await reloadScheduled();
+    setAlertBusy(false);
+  }
 
   /** Runs one admin action, then reloads the list whether it worked or not. */
   async function act(action: () => Promise<unknown>) {
@@ -195,6 +250,25 @@ export default function AdminPage() {
               <span className="import-sub">Keys, models, caps and order for marking written answers.</span>
             </div>
             <Link className="import-btn" href="/admin/evaluators">Manage</Link>
+          </div>
+
+          <div className="import card alert-card">
+            <div className="import-left">
+              <h3 className="import-title">Email alerts</h3>
+              <span className="import-sub">
+                Sends one test email from the live app to your own address, {me.email}.
+              </span>
+            </div>
+            <button className="import-btn" type="button" disabled={alertBusy} onClick={sendTestAlert}>
+              {alertBusy ? 'Sending…' : 'Send test alert'}
+            </button>
+            <div className="alert-reports" aria-live="polite">
+              {alertError && (
+                <AlertReportView title="This press" report={{ tone: 'bad', headline: 'Not sent', detail: alertError, facts: [] }} />
+              )}
+              {alertSent && <AlertReportView title="This press" report={sentReport(alertSent)} />}
+              {scheduled && <AlertReportView title="Scheduled test" report={scheduledReport(scheduled)} />}
+            </div>
           </div>
 
           <div className="shead">

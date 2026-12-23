@@ -211,6 +211,28 @@ leak**: disable the key at the provider first (marking moves down your list, or
 answers wait; nothing else is affected), then Replace or Remove it on the page.
 Never paste a key into a PR, an issue, a commit, a chat or a log.
 
+### Email: the app's own sender (nothing to set here)
+
+The backend Worker sends email through a `send_email` binding, `EMAIL`, declared in
+`backend/wrangler.jsonc` ([ADR 0027](adr/0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md)).
+There is no token and no secret for it: the binding is the credential, and the deploy
+token needs no email permission. It sends only as
+`"The Quiz Room" <quiz-alerts@akshayprabhakant.com>`. Two things on the Cloudflare
+account make it work, both already done and neither in this repo:
+
+- `akshayprabhakant.com` is onboarded for **Email Sending** (its DNS records are live);
+- each address the app writes to is a **verified destination address** on the account.
+  On the Workers Free plan Cloudflare sends to no other address.
+
+No receiving address is in the repo. A test alert from the admin page goes to the
+signed-in admin's own address. The one scheduled test alert goes to the address in
+`ADMIN_EMAILS`, and only when that secret holds exactly one address: with none, or more
+than one, nothing is sent and the admin page shows "Waiting" with the reason.
+
+The same file declares the cron trigger, `*/5 * * * *`. To remove it, deploy with
+`"triggers": {"crons": []}`. Deleting the block does not remove the trigger, and a
+rollback to a Worker with no `scheduled` handler must do this too, or every tick errors.
+
 ## D. Deploy
 
 ```sh
@@ -274,7 +296,8 @@ fixtures, laying out at exactly the phone's width at 360, 390 and 412 px in both
 themes (`npm run test:overflow`). On
 `main`, after the tests pass, two jobs run under `environment: production`:
 **Deploy API** (Access check, secrets check, D1 reachability check,
-`d1 migrations apply`, `pywrangler deploy`) and **Deploy Frontend** (Access
+`d1 migrations apply`, `pywrangler deploy`, which also deploys the Worker's email
+binding and its cron trigger with the same token) and **Deploy Frontend** (Access
 check, `npm run build`, `wrangler deploy`). The Access check runs first in
 each job, right after checkout. Both jobs run the same script,
 `.github/scripts/access_check.py`; the test job runs its fixtures
@@ -373,7 +396,8 @@ NEXT_PUBLIC_API_BASE=http://127.0.0.1:8787 npm run dev
 Tests:
 
 ```sh
-cd backend  && for t in test/test_*.py; do python3 $t || exit 1; done && uv run pytest -q
+# each file in the dev environment (uv installs it: Jinja for the emails, PyYAML for the Access check test)
+cd backend  && for t in test/test_*.py; do uv run python $t || exit 1; done && uv run pytest -q
 # the plugin's MCP server, and its copy of the validator held to the backend's (docs/adr/0023)
 cd tools/server && uv run --frozen pytest -q
 cd frontend && npm run test:lib && npm run test:worker && npm run build:check
@@ -515,3 +539,29 @@ answer that stays *awaiting evaluation* has its reason on the admin page:
 `provider error` with no request reaching the provider points at `worker_http.py`;
 the Worker's logs hold one `evaluation_call` line per call
 (status, request id, model, tokens, latency, never the prompt or the key).
+
+**(i) The app sends its own email, from a request and from its schedule.** The
+`send_email` binding and the cron trigger exist only on Cloudflare
+([ADR 0027](adr/0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md)); the
+tests pass a stand-in that sends nothing. Signed in as an admin, open
+`https://akshayprabhakant.com/quiz/admin` and look at **Email alerts**.
+
+- Press **Send test alert**. Under the button, *This press* must read **Accepted by
+  Cloudflare** with a send id, *Admin button*, a time in UTC and your own address.
+- *Scheduled test* must read **Accepted by Cloudflare** with its own send id,
+  *Scheduled job* and a time, within about twenty minutes of the deploy that added the
+  trigger. Nobody presses anything for this one, and it is sent once.
+- Then look in the inbox. Each email's subject starts
+  `[The Quiz Room live app] Test alert,` and names its path, its time and its send id;
+  both must match what the page shows. **Accepted is not delivered**: only the email
+  arriving, with the matching send id, confirms the send. Check spam too.
+
+*If not:* the page shows the exact failure in place of "Accepted".
+`E_RECIPIENT_PLAN_RESTRICTED` or `E_RECIPIENT_NOT_ALLOWED` means the address is not a
+verified destination on the account; `E_SENDER_DOMAIN_NOT_AVAILABLE`,
+`E_SENDER_DOMAIN_NOT_CONFIGURED` or `E_EMAIL_SENDING_NOT_READY` means the domain's
+Email Sending onboarding. *Scheduled test* reading **Waiting** names what is wrong with
+`ADMIN_EMAILS`; **Not run yet** more than twenty minutes after the deploy means the
+trigger is not firing (Workers → `quiz-app-backend` → Settings → Triggers, and its Cron
+Events); **Failed** or **Started, with no outcome recorded** is final, and is not sent
+again without a migration that deletes the row of `scheduled_test_alert`.

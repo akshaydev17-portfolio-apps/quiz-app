@@ -1,0 +1,25 @@
+{%- from "test_alert_words.txt" import path_name, path_detail -%}
+THE QUIZ ROOM
+akshayprabhakant.com/quiz
+==========================================
+
+TEST ALERT
+
+The live quiz app sent this.
+
+It came from the deployed quiz Worker behind akshayprabhakant.com/quiz, not
+from a laptop, a script or a probe.
+
+  Sent by:  The live quiz app
+  Path:     {{ path_name(path) }}
+            {{ path_detail(path) }}
+  Sent at:  {{ sent_at }}
+  Send id:  {{ send_id }}
+
+The admin page shows the same send id, path and time for this send:
+{{ admin_url }}
+
+Nothing is wrong and there is nothing to do.
+
+------------------------------------------
+Sent by The Quiz Room - quiz-alerts@akshayprabhakant.com

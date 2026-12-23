@@ -48,6 +48,11 @@ count — until the solver submits or the clock runs out.
   `/quiz/api/public/*`) is open to signed-out visitors, and the Worker still
   refuses every other route without an identity
   ([ADR 0009](docs/adr/0009-signed-out-view-via-access-bypass.md)).
+- **The app sends its own email.** From `"The Quiz Room" <quiz-alerts@akshayprabhakant.com>`,
+  through the Worker's own binding, as an HTML message rendered from Jinja templates. Today
+  it sends one thing, a test alert: an admin presses **Send test alert** on the admin page,
+  and the Worker's scheduled job sends the same test once with nobody clicking
+  ([ADR 0027](docs/adr/0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md)).
 - **Each quiz is public or private.** Its author chooses, in the admin editor or the
   set's JSON (`visibility`, default `public`). Every signed-in solver can take a public
   quiz; a private one only admins see and take. Turning a quiz private never takes away
@@ -91,7 +96,7 @@ disk — are in
 
 | Path | What |
 | --- | --- |
-| [`backend/`](backend) | Python Cloudflare Worker: the API, D1 repositories, migrations, tests. |
+| [`backend/`](backend) | Python Cloudflare Worker: the API, D1 repositories, migrations, the email templates, tests. |
 | [`frontend/`](frontend) | Next.js static export: the quiz UI, deployed as static assets under `/quiz`. |
 | [`tools/`](tools/README.md) | **The authoring plugin** — the quiz MCP server and its tools, packaged for Claude Code and DSH. |
 | [`docs/design.md`](docs/design.md) | The design: topology, auth, schema, request flows. |
@@ -126,4 +131,5 @@ Next.js static export uploaded as static assets for the frontend, and Cloudflare
 Access (email one-time PIN) in front of every signed-in path. No framework is
 used in the backend — the router is a pure function of
 `(method, path, body, identity)`, and every repository is the single SQL
-implementation that both D1 and the tests run against.
+implementation that both D1 and the tests run against. Its one dependency is Jinja,
+which renders the emails.

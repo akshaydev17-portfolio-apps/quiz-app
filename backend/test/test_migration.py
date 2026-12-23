@@ -1,5 +1,6 @@
 """Migrations over a live database's data: 0003 backfills papers, 0004 adds visibility,
-0005 adds subjective, 0010 adds the set revision, 0011 adds the question version.
+0005 adds subjective, 0010 adds the set revision, 0011 adds the question version, 0012
+adds the scheduled test alert's one-row table.
 
 0003 is the one migration that touches data it did not create, so it gets its own
 test: build a pre-0003 database by hand, seed it the way the old schema would have,
@@ -793,6 +794,47 @@ class QuestionVersionMigrationTest(unittest.IsolatedAsyncioTestCase):
             "FROM questions q LEFT JOIN options o ON o.question_id = q.id "
             "WHERE q.set_id = ? ORDER BY q.position, o.position", 3)
         self.assertEqual([r["option_id"] for r in read], [100, 101, 102, 103])
+
+
+class ScheduledTestAlertMigrationTest(unittest.IsolatedAsyncioTestCase):
+    """0012 adds the scheduled_test_alert table (ADR 0027) and touches nothing that was there."""
+
+    FILE = "0012_scheduled_test_alert.sql"
+
+    async def asyncSetUp(self):
+        self.db = _migrated_through(self.FILE)
+
+    async def objects(self, db):
+        rows = (await db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master").all()).results
+        return {(o["type"], o["name"], o["tbl_name"]): o["sql"] for o in rows}
+
+    async def test_it_is_one_new_table_and_nothing_else(self):
+        before = await self.objects(_migrated_from("0003_attempt_papers.sql", SEED, stop_before=self.FILE))
+        after = await self.objects(self.db)
+        added = {key: sql for key, sql in after.items() if key not in before}
+        self.assertEqual({key: sql for key, sql in after.items() if key in before}, before)
+        self.assertEqual([key for key in added if not key[1].startswith("sqlite_autoindex")],
+                         [("table", "scheduled_test_alert", "scheduled_test_alert")])
+
+    async def test_no_row_that_existed_is_changed(self):
+        before = _migrated_from("0003_attempt_papers.sql", SEED, stop_before=self.FILE)
+        for table in ("users", "topics", "subtopics", "quiz_sets", "questions", "options", "attempts"):
+            sql = f"SELECT * FROM {table} ORDER BY 1"
+            self.assertEqual((await self.db.prepare(sql).all()).results, (await before.prepare(sql).all()).results, table)
+
+    async def test_it_starts_empty(self):
+        self.assertEqual((await self.db.prepare("SELECT * FROM scheduled_test_alert").all()).results, [])
+
+    async def test_it_holds_one_row_whose_outcome_and_finish_time_come_together(self):
+        async def refused(sql):
+            with self.assertRaises(sqlite3.IntegrityError):
+                await self.db.prepare(sql).run()
+
+        await self.db.prepare("INSERT INTO scheduled_test_alert (id, send_id, started_at) VALUES (1, 'A', 5)").run()
+        await refused("INSERT INTO scheduled_test_alert (id, send_id, started_at) VALUES (2, 'B', 6)")
+        await refused("UPDATE scheduled_test_alert SET outcome = 'accepted' WHERE id = 1")
+        await refused("UPDATE scheduled_test_alert SET outcome = 'sent', finished_at = 9 WHERE id = 1")
+        await self.db.prepare("UPDATE scheduled_test_alert SET outcome = 'failed', finished_at = 9, error = 'x' WHERE id = 1").run()
 
 
 if __name__ == "__main__":

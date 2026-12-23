@@ -8,6 +8,10 @@ Evaluator keys live in D1, sealed under ``cipher`` (``keycipher``; ``None`` when
 answers wait). ``providers`` are the provider specs keys can be entered for (the real ones
 by default; tests and the local server add the fake), and ``send`` is the outbound HTTP
 they use. ``settings`` are the numbers kept as configuration; ``settings_from`` reads them.
+
+``mail`` sends the app's own email (``mail.MailSend``): the Worker's is its ``send_email``
+binding; ``None``, as in the local server, means nothing can be sent. The Worker's scheduled
+job needs only the test alert, so ``build_alert_check`` builds that one service by itself.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from collections.abc import Callable, Iterable
 
 from .api import Api
 from .clock import Clock, SystemClock
+from .d1.alert_check import D1ScheduledTestAlert
 from .d1.attempts import D1AttemptRepository
 from .d1.authoring import D1QuizAuthoring
 from .d1.catalog import D1Catalog, D1PaperSource
@@ -23,6 +28,8 @@ from .d1.evaluations import D1EvaluationRepository
 from .d1.users import D1UserRepository
 from .evaluators import PROVIDERS, ProviderSpec
 from .keycipher import KeyCipher
+from .mail import MailSend, new_send_id
+from .services.alert_check import AlertCheckService
 from .services.attempts import AttemptService
 from .services.authoring import AuthoringService
 from .services.catalog import PublicCatalogService
@@ -61,6 +68,20 @@ async def _no_network(method, url, headers, body, timeout_s):
     raise RuntimeError("no outbound HTTP configured")
 
 
+def build_alert_check(
+    db,
+    admin_emails: Iterable[str],
+    clock: Clock | None = None,
+    mail: MailSend | None = None,
+    log: Callable[[str], None] = print,
+    new_id: Callable[[], str] = new_send_id,
+) -> AlertCheckService:
+    """The test alert alone (ADR 0027): what the scheduled job runs, and a part of the API."""
+    return AlertCheckService(
+        D1ScheduledTestAlert(db), mail, frozenset(admin_emails), clock or SystemClock(), log=log, new_id=new_id,
+    )
+
+
 def build_api(
     db,
     admin_emails: Iterable[str],
@@ -70,15 +91,18 @@ def build_api(
     send: HttpSend | None = None,
     settings: EvaluationSettings | None = None,
     log: Callable[[str], None] = print,
+    mail: MailSend | None = None,
+    new_id: Callable[[], str] = new_send_id,
 ) -> Api:
     clock = clock or SystemClock()
+    admin_emails = frozenset(admin_emails)
     settings = settings or EvaluationSettings()
     attempts_repo = D1AttemptRepository(db)
     evaluation_repo = D1EvaluationRepository(db)
     ring = KeyRing(PROVIDERS if providers is None else providers, cipher, send or _no_network)
     evaluation = EvaluationService(evaluation_repo, attempts_repo, ring, clock, settings, log=log)
     return Api(
-        users=UserService(D1UserRepository(db, clock), frozenset(admin_emails)),
+        users=UserService(D1UserRepository(db, clock), admin_emails),
         authoring=AuthoringService(D1QuizAuthoring(db, clock), clock),
         attempts=AttemptService(
             D1Catalog(db), D1PaperSource(db), attempts_repo, clock, evaluation=evaluation,
@@ -86,4 +110,5 @@ def build_api(
         public=PublicCatalogService(D1Catalog(db), D1PaperSource(db)),
         evaluation=evaluation,
         evaluators=EvaluatorAdmin(evaluation_repo, ring, clock, settings),
+        alert_check=build_alert_check(db, admin_emails, clock, mail, log, new_id),
     )

@@ -1,0 +1,33 @@
+{#- The Quiz Room's two Classic themes, as the site defines them
+    (akshaydev17-portfolio-apps/site-themes, src/themes.ts: classic-light and classic-dark).
+    An email cannot read the site's CSS variables, so the values are restated here, once.
+    Light is written inline on every element; dark is applied by the layout's
+    prefers-color-scheme rules where a mail client honours them.
+
+    Web fonts do not load in mail, so each stack names the site's face first and then
+    faces a mail client has. -#}
+{%- set surface = "#EEF1F8" -%}
+{%- set card = "#FFFFFF" -%}
+{%- set ink = "#0F1220" -%}
+{%- set body = "#232838" -%}
+{%- set muted = "#525A6B" -%}
+{%- set line = "#D3D9E6" -%}
+{%- set card_line = "#818A9F" -%}
+{%- set accent = "#3A4BD8" -%}
+{%- set on_accent = "#FFFFFF" -%}
+
+{%- set dark_surface = "#0F1220" -%}
+{%- set dark_card = "#1B2032" -%}
+{%- set dark_ink = "#EEF1F8" -%}
+{%- set dark_body = "#D3D9E6" -%}
+{%- set dark_muted = "#A3ABBE" -%}
+{%- set dark_line = "#2A3045" -%}
+{%- set dark_card_line = "#6E7894" -%}
+{%- set dark_accent = "#8E9BFF" -%}
+{%- set dark_on_accent = "#0F1220" -%}
+
+{%- set serif = "Newsreader, Georgia, Times New Roman, Times, serif" -%}
+{%- set mono = "IBM Plex Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, Courier New, monospace" -%}
+
+{#- The small upper-case monospace label used across the site. -#}
+{%- set label = "font-family:" ~ mono ~ ";font-size:11px;line-height:16px;letter-spacing:1.1px;text-transform:uppercase;color:" ~ muted ~ ";" -%}

@@ -101,6 +101,8 @@ class AuthAndMeTest(ApiCase):
             ("GET", f"/admin/sets/{sid}", None),
             ("PUT", f"/admin/sets/{sid}", sample_import(revision=1)),
             ("DELETE", f"/admin/sets/{sid}", {"revision": 1}),
+            ("GET", "/admin/test-alert", None),
+            ("POST", "/admin/test-alert", None),
         ]
         for method, path, body in calls:
             status, payload = await self.call(method, path, body, ALICE)
@@ -756,6 +758,8 @@ SIGNED_IN_PROBES = [
     ("DELETE", "/admin/evaluators/keys/1"),
     ("POST", "/admin/evaluators/keys/1/check"),
     ("POST", "/admin/evaluations/rerun"),
+    ("GET", "/admin/test-alert"),
+    ("POST", "/admin/test-alert"),
 ]
 
 #: Keys that belong to a person or an attempt; none may appear in a public payload.

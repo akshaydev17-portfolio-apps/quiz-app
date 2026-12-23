@@ -505,3 +505,34 @@ def admin_evaluators(o: EvaluatorsOverview) -> dict:
             "calls_today": o.calls_today,
         },
     }
+
+
+def test_alert_sent(sent) -> dict:
+    """One press of "Send test alert" (``services.alert_check.Sent``). ``accepted`` means
+    Cloudflare took the message, not that it was delivered. ``send_id``, ``path`` and
+    ``at`` are what the email itself states."""
+    return {
+        "sent": {
+            "send_id": sent.send_id,
+            "path": sent.path,
+            "at": sent.at,
+            "to": sent.to,
+            "accepted": sent.accepted,
+            "message_id": sent.message_id,
+            "error": sent.error,
+        }
+    }
+
+
+def test_alert_state(state) -> dict:
+    """The scheduled test alert as recorded (``services.alert_check.ScheduledState``)."""
+    return {
+        "scheduled": {
+            "state": state.state,
+            "send_id": state.send_id,
+            "path": "schedule",
+            "at": state.at,
+            "message_id": state.message_id,
+            "error": state.error,
+        }
+    }

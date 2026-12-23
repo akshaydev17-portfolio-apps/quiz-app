@@ -12,12 +12,14 @@ import type {
   KeyUpdate,
   NewKey,
   RerunResult,
+  ScheduledTestAlert,
   Results,
   SetChangesResult,
   SetIntro,
   SetStatusResult,
   SetVisibilityResult,
   SubmitResult,
+  TestAlertSent,
   TopicsResponse,
   Visibility,
 } from './types';
@@ -254,6 +256,14 @@ export const adminCheckKey = (keyId: number) =>
   send<AdminEvaluators>('POST', `/admin/evaluators/keys/${id(keyId)}/check`);
 /** Mark written answers still awaiting evaluation, a few attempts per call, quotas aside. */
 export const adminRerunEvaluations = () => send<RerunResult>('POST', '/admin/evaluations/rerun');
+
+/** Where the one scheduled test alert stands (admin only, docs/adr/0027). */
+export const adminTestAlertState = () => request<{ scheduled: ScheduledTestAlert }>('/admin/test-alert');
+/**
+ * Send one test alert from the live app to the signed-in admin's own address. The answer says
+ * whether Cloudflare accepted it or the exact failure; a failed send is still a 200.
+ */
+export const adminSendTestAlert = () => send<{ sent: TestAlertSent }>('POST', '/admin/test-alert');
 
 /**
  * End the session.
