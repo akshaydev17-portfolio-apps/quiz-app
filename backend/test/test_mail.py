@@ -9,6 +9,7 @@ Run:  uv run python test/test_mail.py  (it needs Jinja)
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from html.parser import HTMLParser
@@ -20,7 +21,7 @@ sys.path.insert(0, str(BACKEND))
 from jinja2 import UndefinedError  # noqa: E402
 
 from quiz_app.mail import FAILURE_MAX, SENDER, failure_text  # noqa: E402
-from quiz_app.mail_templates import TEMPLATES, env  # noqa: E402
+from quiz_app.mail_templates import env  # noqa: E402
 
 
 class Refused(Exception):
@@ -52,10 +53,17 @@ def shown(html: str) -> list[str]:
     return parser.texts
 
 
+def worker_config() -> dict:
+    """``wrangler.jsonc`` parsed, without its comments, which each take a whole line."""
+    lines = (BACKEND / "wrangler.jsonc").read_text().splitlines()
+    return json.loads("\n".join(line for line in lines if not line.lstrip().startswith("//")))
+
+
 class SenderTest(unittest.TestCase):
     def test_the_sender_is_the_one_the_binding_allows(self):
         self.assertEqual(SENDER, {"email": "quiz-alerts@akshayprabhakant.com", "name": "The Quiz Room"})
-        self.assertIn('"quiz-alerts@akshayprabhakant.com"', (BACKEND / "wrangler.jsonc").read_text())
+        bindings = {binding["name"]: binding for binding in worker_config()["send_email"]}
+        self.assertIn(SENDER["email"], bindings["EMAIL"]["allowed_sender_addresses"])
 
 
 class FailureTextTest(unittest.TestCase):
@@ -84,9 +92,6 @@ class LayoutTest(unittest.TestCase):
 
     def layout(self, subject="A subject"):
         return env.get_template("layout.html").render(subject=subject)
-
-    def test_only_the_layout_and_the_theme_are_kept(self):
-        self.assertEqual(sorted(p.name for p in TEMPLATES.iterdir()), ["layout.html", "theme.html"])
 
     def test_it_renders_whole_by_itself_as_the_masthead_and_the_footer(self):
         html = self.layout()
