@@ -1,4 +1,4 @@
-"""Email the app sends itself: the fixed sender, the one outbound shape, a send's id.
+"""Email the app sends itself: the fixed sender, the one outbound shape, a refusal's text.
 
 ``send(message)`` takes a message as the Workers ``send_email`` binding takes it
 (``from``, ``to``, ``subject``, ``html``, ``text``) and returns the id Cloudflare gave the message it
@@ -7,15 +7,13 @@ accepted. It raises when the message is refused. The Worker's ``send`` is
 none. Accepted means Cloudflare took the message, never that it reached an inbox.
 
 What a message says is not written here: it is rendered from the Jinja templates under
-``templates/email`` by ``mail_templates``, which is the only module that needs Jinja.
-Only the test alert exists (ADR 0027).
+``templates/email`` through ``mail_templates``, which is the only module that needs Jinja.
+The app sends no email yet: this is kept for the emails it will send (ADR 0028).
 """
 
 from __future__ import annotations
 
-import secrets
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone
 
 SENDER_EMAIL = "quiz-alerts@akshayprabhakant.com"
 SENDER_NAME = "The Quiz Room"
@@ -27,19 +25,6 @@ MailSend = Callable[[dict], Awaitable[str]]
 
 #: The failure text is kept whole up to this many characters, to bound what is stored.
 FAILURE_MAX = 2000
-
-IST = timezone(timedelta(hours=5, minutes=30), "IST")
-
-
-def new_send_id() -> str:
-    """An id for one send, made by the Worker: eight characters, hex, upper case. The email
-    carries it in its subject and body and the admin page shows it, so the two can be matched."""
-    return secrets.token_hex(4).upper()
-
-
-def ist_text(at_ms: int) -> str:
-    """``2026-12-23 12:10:22 IST``: how a send's time is written in an email."""
-    return datetime.fromtimestamp(at_ms / 1000, IST).strftime("%Y-%m-%d %H:%M:%S IST")
 
 
 def _js_text(value) -> str:

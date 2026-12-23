@@ -1,7 +1,12 @@
 # 27. The app sends its own email through the Worker's binding, and one test alert from its scheduled job proves it
 
-Status: Accepted
+Status: Accepted (amended 2026-12-23 by [ADR 0028](0028-the-test-alert-its-trigger-and-its-admin-panel-are-removed-and-the-sending-code-stays.md))
 Date: 2026-12-23
+
+Amended once the test passed: the test alert, its scheduled job and cron trigger, its
+route and its card on the admin page are removed. The binding, the fixed sender, the
+sending code and the shared email layout are kept. What follows is the record as it was
+decided; ADR 0028 says what exists now.
 
 ## Context
 

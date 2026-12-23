@@ -397,22 +397,6 @@ ul.ev-list + .ev-add { margin-top: var(--s3); }
 .import-btn:active { transform: scale(.96); }
 .import-btn svg { width: .95rem; height: .95rem; }
 a.import-btn { text-decoration: none; }
-/* admin — the test alert (docs/adr/0027): the scheduled send's outcome, with the send id
-   and the time its email states. Long failure text and addresses wrap. */
-.alert-reports { flex-basis: 100%; display: flex; flex-direction: column; gap: var(--s3); min-width: 0; }
-.alert-reports:empty { display: none; }
-.alert-report { border-top: 1px solid var(--rule); padding-top: var(--s3); min-width: 0; }
-.alert-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s3); }
-.alert-outcome { font-weight: 600; }
-.alert-report.ok .alert-outcome { color: var(--ok); }
-.alert-report.bad .alert-outcome { color: var(--danger); }
-.alert-detail { font-family: var(--mono); font-size: .8125rem; line-height: 1.5; color: var(--danger);
-                overflow-wrap: anywhere; margin-top: var(--s1); }
-.alert-report.quiet .alert-detail { color: var(--body); }
-.alert-facts { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); margin: var(--s2) 0; }
-.alert-facts > div { display: flex; flex-direction: column; min-width: 0; }
-.alert-facts dd { font-size: .9375rem; line-height: 1.4; overflow-wrap: anywhere; }
-.alert-facts dd.alert-id { font-family: var(--mono); font-weight: 600; letter-spacing: .08em; }
 /* admin — edit set, "utility" reading: the OS UI face, tinted panels instead of
    white, sentence-case labels, save pinned in a toolbar at the top. Every rule
    is scoped to .editor-page so the rest of the site keeps its own voice. Three

@@ -213,7 +213,7 @@ Never paste a key into a PR, an issue, a commit, a chat or a log.
 
 ### Email: the app's own sender (nothing to set here)
 
-The backend Worker sends email through a `send_email` binding, `EMAIL`, declared in
+The backend Worker has a `send_email` binding, `EMAIL`, declared in
 `backend/wrangler.jsonc` ([ADR 0027](adr/0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md)).
 There is no token and no secret for it: the binding is the credential, and the deploy
 token needs no email permission. It sends only as
@@ -224,16 +224,14 @@ account make it work, both already done and neither in this repo:
 - each address the app writes to is a **verified destination address** on the account.
   On the Workers Free plan Cloudflare sends to no other address.
 
-No receiving address is in the repo. The app sends one email, a test alert, from its
-scheduled job, with nobody clicking; no request can send it. It goes to the address in
-`ADMIN_EMAILS`, and only when that secret holds exactly one address: with none, or more
-than one, nothing is sent and the admin page shows "Waiting" with the reason.
+The app sends no email yet, and no receiving address is in the repo. The binding, the code
+that sends through it and the shared email layout are kept for the emails it will send
+([ADR 0028](adr/0028-the-test-alert-its-trigger-and-its-admin-panel-are-removed-and-the-sending-code-stays.md)).
 
-The same file declares the cron trigger, `*/5 * * * *`. It is temporary: once the owner
-confirms that the scheduled email arrived, a follow-up change removes the trigger, by
-deploying `"triggers": {"crons": []}`, and the test email with it. The sending code and
-the shared email layout stay. Deleting the block does not remove the trigger, so a revert
-to a Worker with no `scheduled` handler must deploy `"crons": []` too, or every tick errors.
+The same file declares `"triggers": {"crons": []}`: the Worker has no scheduled job. The
+empty list is deliberate. A deploy whose configuration has no `triggers` leaves the
+Worker's existing cron triggers in place, so the list stays, empty, until a scheduled job
+is added again.
 
 ## D. Deploy
 
@@ -299,7 +297,7 @@ themes (`npm run test:overflow`). On
 `main`, after the tests pass, two jobs run under `environment: production`:
 **Deploy API** (Access check, secrets check, D1 reachability check,
 `d1 migrations apply`, `pywrangler deploy`, which also deploys the Worker's email
-binding and its cron trigger with the same token) and **Deploy Frontend** (Access
+binding and its empty list of cron triggers with the same token) and **Deploy Frontend** (Access
 check, `npm run build`, `wrangler deploy`). The Access check runs first in
 each job, right after checkout. Both jobs run the same script,
 `.github/scripts/access_check.py`; the test job runs its fixtures
@@ -398,7 +396,7 @@ NEXT_PUBLIC_API_BASE=http://127.0.0.1:8787 npm run dev
 Tests:
 
 ```sh
-# each file in the dev environment (uv installs it: Jinja for the emails, PyYAML for the Access check test)
+# each file in the dev environment (uv installs it: Jinja for the email layout, PyYAML for the Access check test)
 cd backend  && for t in test/test_*.py; do uv run python $t || exit 1; done && uv run pytest -q
 # the plugin's MCP server, and its copy of the validator held to the backend's (docs/adr/0023)
 cd tools/server && uv run --frozen pytest -q
@@ -541,32 +539,3 @@ answer that stays *awaiting evaluation* has its reason on the admin page:
 `provider error` with no request reaching the provider points at `worker_http.py`;
 the Worker's logs hold one `evaluation_call` line per call
 (status, request id, model, tokens, latency, never the prompt or the key).
-
-**(i) The app sends its own email, from its schedule.** The `send_email` binding and the
-cron trigger exist only on Cloudflare
-([ADR 0027](adr/0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md)); the
-tests pass a stand-in that sends nothing. Nobody presses anything: the scheduled job sends
-one test email by itself, once. Signed in as an admin, open
-`https://akshayprabhakant.com/quiz/admin` and look at **Email alerts**.
-
-- *Scheduled test* must read **Accepted by Cloudflare** with a send id and a time in IST,
-  within about twenty minutes of the deploy that added the trigger.
-- Then look in the inbox. The email's subject is
-  `Test alert from your live quiz app · <send id>`, and its card says *Sent automatically
-  by the scheduled job*, the time in IST and the send id; the id and the time must match
-  what the page shows. **Accepted is not delivered**: only the email arriving, with the
-  matching send id, confirms the send. Check spam too.
-- Once the email is confirmed, a follow-up change removes the cron trigger, by deploying
-  `"triggers": {"crons": []}` (§C), and the test email. The sending code and the shared
-  email layout stay.
-
-*If not:* the page shows the exact failure in place of "Accepted".
-`E_RECIPIENT_PLAN_RESTRICTED` or `E_RECIPIENT_NOT_ALLOWED` means the address is not a
-verified destination on the account; `E_SENDER_DOMAIN_NOT_AVAILABLE`,
-`E_SENDER_DOMAIN_NOT_CONFIGURED` or `E_EMAIL_SENDING_NOT_READY` means the domain's
-Email Sending onboarding. *Scheduled test* reading **Could not be read** means the page
-failed to fetch its state, and shows why; reload the page. **Waiting** names what is wrong with
-`ADMIN_EMAILS`; **Not run yet** more than twenty minutes after the deploy means the
-trigger is not firing (Workers → `quiz-app-backend` → Settings → Triggers, and its Cron
-Events); **Failed** or **Started, with no outcome recorded** is final, and is not sent
-again without a migration that deletes the row of `scheduled_test_alert`.

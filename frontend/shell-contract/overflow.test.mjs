@@ -186,19 +186,11 @@ const publicSet = {
   ]),
 };
 
-// The admin page's scheduled test alert, failed: the longest thing that card shows is an exact
-// failure text with an address in it and no space to break at.
-const testAlert = { scheduled: {
-  state: 'failed', send_id: 'B81D03A6', at: 1798011000000, message_id: null,
-  error: 'E_RECIPIENT_NOT_ALLOWED: email to someone.with.a-very-long-mailbox-name@a-long-subdomain.example.com not allowed_by_the_destination_allowlist_of_this_binding',
-} };
-
 /** GET /quiz/api<path> → body. */
 const API = {
   '/me': me, '/topics': topics, '/sets/2': setIntro, '/attempts/a2': attemptSession, '/attempts/a3': writtenSession, '/attempts/a1/results': results,
   '/attempts/a4/results': unmarkedResults,
   '/attempts': history, '/admin/sets': adminSets, '/admin/sets/2': adminSet, '/admin/evaluators': adminEvaluators,
-  '/admin/test-alert': testAlert,
   '/public/topics': publicTopics, '/public/sets/2': publicSet,
 };
 

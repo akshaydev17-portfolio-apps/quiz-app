@@ -1,1 +1,0 @@
-Test alert from your live quiz app · {{ send_id }}

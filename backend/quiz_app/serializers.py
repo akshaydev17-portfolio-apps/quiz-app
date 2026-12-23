@@ -505,18 +505,3 @@ def admin_evaluators(o: EvaluatorsOverview) -> dict:
             "calls_today": o.calls_today,
         },
     }
-
-
-def test_alert_state(state) -> dict:
-    """The scheduled test alert as recorded (``services.alert_check.ScheduledState``).
-    ``accepted`` means Cloudflare took the message, not that it was delivered. ``send_id``
-    and ``at`` are what the email itself states."""
-    return {
-        "scheduled": {
-            "state": state.state,
-            "send_id": state.send_id,
-            "at": state.at,
-            "message_id": state.message_id,
-            "error": state.error,
-        }
-    }

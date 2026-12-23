@@ -6,9 +6,9 @@ requires-python = ">=3.11"
 # What the deployed Worker runs with, beyond the standard library. pywrangler installs
 # these into the bundle (python_modules/) at deploy.
 #
-# Jinja renders the emails the app sends (quiz_app/mail_templates.py, ADR 0027). It is
-# the Worker's only dependency: nothing else in quiz_app imports a package, and
-# local_server.py runs without it.
+# Jinja renders the app's emails (quiz_app/mail_templates.py, ADR 0027). It is the
+# Worker's only dependency: nothing else in quiz_app imports a package, and nothing loads
+# that module until the app sends an email (ADR 0028), so local_server.py runs without it.
 dependencies = [
   "jinja2>=3.1.6,<4",
 ]
