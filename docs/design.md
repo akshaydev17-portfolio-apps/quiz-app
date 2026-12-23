@@ -349,8 +349,9 @@ by their own rule:
 - **`partial`**: `points × max(0, (|S∩C| − |S∖C|) / |C|)`.
 
 Under those two a blank scores 0. `attempt_results.is_correct` always records
-exact match, so the review page can mark ✓/✗ under any policy. Scores are written
-once, at submit or expiry, so a finished attempt never moves.
+exact match, so the review page can mark ✓/✗ under any policy. Choice awards are
+written once, at submit or expiry, and never move; after that only the marking of a
+written answer (below) changes a finished attempt's score.
 
 A **subjective** question is marked by the AI evaluator, out of 4 and never below 0
 ([ADR 0010](adr/0010-subjective-answers-are-marked-by-an-evaluator.md)): a rubric level

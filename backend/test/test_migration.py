@@ -22,7 +22,7 @@ import helpers  # noqa: F401  (sys.path)
 from helpers import MIGRATIONS
 
 from quiz_app.d1.attempts import D1AttemptRepository
-from quiz_app.d1.evaluations import REFUSED_BUSY, D1EvaluationRepository, MarkToSave, Reservation, Settlement
+from quiz_app.d1.evaluations import REFUSED_BUSY, D1EvaluationRepository, MarkToSave, Reservation
 from quiz_app.d1.sqlite_binding import SqliteD1
 
 SEED = """

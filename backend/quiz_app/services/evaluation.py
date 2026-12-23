@@ -9,10 +9,10 @@ answers, and ``rerun`` from the admin page, for anyone's. Never from a read. One
 1. claims awaiting answers (``D1EvaluationRepository.claim``), each on its own row, so a
    second request finds nothing to send. It claims no more than it has room to mark
    (``SUBMIT_SUBREQUESTS``, ``RERUN_SUBREQUESTS``); the rest stay awaiting, unclaimed;
-2. flags an answer too large to ever send;
-3. reads the routing state once: the admin's ordered entries (a key and a model each),
+2. reads the routing state once: the admin's ordered entries (a key and a model each),
    the keys, this month's spend, and today's count for the daily quotas (checked when the
    trigger is a submit);
+3. flags an answer too large to ever send;
 4. marks the answers one model call each, at most ``LOCAL_CALLS`` of them at a time in
    this request, starting one only while the request has room for its whole walk (``_Run``).
    For each answer it walks the entries in order: an entry is skipped while

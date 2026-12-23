@@ -2,8 +2,9 @@
 
 ``Evaluator.evaluate(request, model)`` sends one ``rubric.EvaluationRequest`` (one answer,
 ADR 0029) to one model and returns an ``EvaluatorReply``: the reply text, or why there is
-none, plus the token counts and the provider's request id. It never raises, never retries, and never sees a
-database. What the reply means is ``rubric.parse_reply``'s business, not the adapter's.
+none, plus the token counts and the provider's request id. It never raises, never retries,
+and never sees a database. What the reply means is ``rubric.parse_reply``'s business, not
+the adapter's.
 ``Evaluator.probe(model)`` sends the smallest possible request, for the admin's "check now".
 
 Providers (``PROVIDERS``) are specs: the fields an admin pastes into the admin page for a

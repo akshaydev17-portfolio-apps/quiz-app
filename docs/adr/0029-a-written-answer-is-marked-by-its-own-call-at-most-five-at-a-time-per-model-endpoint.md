@@ -163,8 +163,8 @@ Nothing is retried automatically, as before. Per answer:
 
 `0013_per_question_marking.sql` adds two columns and one index, and drops or rewrites
 nothing: `attempt_text_marks.tries` (0 on every existing row), `evaluation_calls.endpoint`
-(NULL on every existing row), and a partial index over the calls in flight. An unsettled row from before the migration has no
-endpoint and holds no slot.
+(NULL on every existing row), and a partial index over the calls in flight. An unsettled
+row from before the migration has no endpoint and holds no slot.
 
 **Rollback:** redeploy the previous Worker. It names every column it writes and reads
 neither of the new ones, so it runs against the migrated database as it did before; the
