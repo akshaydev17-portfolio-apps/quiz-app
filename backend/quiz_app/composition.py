@@ -9,14 +9,17 @@ answers wait). ``providers`` are the provider specs keys can be entered for (the
 by default; tests and the local server add the fake), and ``send`` is the outbound HTTP
 they use. ``settings`` are the numbers kept as configuration; ``settings_from`` reads them.
 ``sleep`` is how marking waits for a free slot at a model endpoint; only tests replace it.
+``after`` takes work that runs once the response has gone (marking's head start, ADR 0030):
+the Worker passes ``ctx.waitUntil``; with none it runs before the response.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 
 from .api import Api
+from .auth import normalize_email
 from .clock import Clock, SystemClock
 from .d1.attempts import D1AttemptRepository
 from .d1.authoring import D1QuizAuthoring
@@ -73,18 +76,24 @@ def build_api(
     settings: EvaluationSettings | None = None,
     log: Callable[[str], None] = print,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    after: Callable[[Coroutine], None] | None = None,
 ) -> Api:
     clock = clock or SystemClock()
     settings = settings or EvaluationSettings()
+    admins = frozenset(admin_emails)
     attempts_repo = D1AttemptRepository(db)
     evaluation_repo = D1EvaluationRepository(db)
     ring = KeyRing(PROVIDERS if providers is None else providers, cipher, send or _no_network)
-    evaluation = EvaluationService(evaluation_repo, ring, clock, settings, log=log, sleep=sleep)
+    # Admins are exempt from the per-person daily limit. A sweep has no signed-in user, so
+    # marking asks by the answer's owner, with the same list the user service reads.
+    exempt = frozenset(normalize_email(email) for email in admins)
+    evaluation = EvaluationService(evaluation_repo, ring, clock, settings, log=log, sleep=sleep,
+                                   exempt=exempt.__contains__)
     return Api(
-        users=UserService(D1UserRepository(db, clock), frozenset(admin_emails)),
+        users=UserService(D1UserRepository(db, clock), admins),
         authoring=AuthoringService(D1QuizAuthoring(db, clock), clock),
         attempts=AttemptService(
-            D1Catalog(db), D1PaperSource(db), attempts_repo, clock, evaluation=evaluation,
+            D1Catalog(db), D1PaperSource(db), attempts_repo, clock, evaluation=evaluation, after=after,
         ),
         public=PublicCatalogService(D1Catalog(db), D1PaperSource(db)),
         evaluation=evaluation,

@@ -1,7 +1,19 @@
 # 29. A written answer is marked by its own model call, at most five at a time per model endpoint
 
-Status: Accepted. Replaces the one bundled call of [ADR 0010](0010-subjective-answers-are-marked-by-an-evaluator.md); amends [ADR 0011](0011-evaluator-keys-are-entered-on-the-admin-page-and-sealed.md)
+Status: Accepted (amended 2026-12-23 by [ADR 0030](0030-marking-runs-in-the-background-and-recovers-by-itself.md)). Replaces the one bundled call of [ADR 0010](0010-subjective-answers-are-marked-by-an-evaluator.md); amends [ADR 0011](0011-evaluator-keys-are-entered-on-the-admin-page-and-sealed.md)
 Date: 2026-12-23
+
+Amended: marking no longer runs inside the submit request. A submit responds once the
+answers are saved; its answers are marked after the response and by a sweep every
+minute, which also finishes an attempt of more than 10 written answers with nobody
+clicking. Failures are retried by rule, a failing endpoint is paused for everyone
+instead of its answers being passed down the list, a reply that cannot be used is tried
+3 times and then "couldn't be marked" instead of scored 0 and flagged, and a claim left
+by a cut-off run is taken over after 3 minutes by any run. Where the text below says
+otherwise ("What one request can do", "What is unchanged, and what 'retry' means today",
+the flagged state) it is the record as it was decided; ADR 0030 says what exists now.
+One call per answer, the cap of five in flight held by the ledger, the saving
+transaction and the re-total are unchanged.
 
 ## Context
 

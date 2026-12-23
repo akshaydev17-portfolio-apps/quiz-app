@@ -3,6 +3,15 @@
 ``Default`` extends ``WorkerEntrypoint`` with ``async def fetch(self, request)``,
 reading bindings from ``self.env`` and the Access identity from ``self.ctx``.
 https://developers.cloudflare.com/workers/languages/python/
+
+It also has ``async def scheduled(self, controller, env, ctx)``, which the every-minute
+cron trigger in ``wrangler.jsonc`` calls with nobody signed in. All it does is one sweep of
+the written answers that are due for marking (ADR 0030).
+https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/
+
+Marking never holds up a response: a submit hands its head start to ``ctx.waitUntil``,
+which keeps the invocation alive for it after the response has gone, for 30 seconds at
+most (https://developers.cloudflare.com/workers/runtime-apis/context/).
 """
 
 from __future__ import annotations
@@ -51,6 +60,39 @@ def _cipher(env):
 
 
 class Default(WorkerEntrypoint):
+    def _api(self, after=None):
+        from .worker_http import worker_send  # Worker-only: needs the js and pyodide modules
+
+        return build_api(
+            self.env.DB,
+            _admin_emails(self.env),
+            cipher=_cipher(self.env),
+            send=worker_send,
+            settings=settings_from(lambda name: _setting(self.env, name)),
+            after=after,
+        )
+
+    def _after_response(self):
+        """How work is kept running after the response has gone: the context's
+        ``waitUntil``, given the coroutine. ``None`` when there is no context to ask (never
+        in the runtime), and the work then runs before the response instead.
+
+        If the runtime will not take the work, it is dropped, not raised: the request it
+        came from has done its own part, and the every-minute sweep does what the work
+        would have done."""
+        ctx = getattr(self, "ctx", None)
+        if ctx is None:
+            return None
+
+        def hand_over(work) -> None:
+            try:
+                ctx.waitUntil(work)
+            except Exception as e:
+                work.close()
+                print(json.dumps({"event": "after_response_refused", "error_class": type(e).__name__}))
+
+        return hand_over
+
     async def fetch(self, request):
         method = str(request.method).upper()
         body = None
@@ -58,15 +100,14 @@ class Default(WorkerEntrypoint):
         if method in ("POST", "PUT", "PATCH", "DELETE"):
             body = decode_body(str(await request.text()))
         identity = await CloudflareAccessIdentity(getattr(self, "ctx", None)).identify(request)
-        from .worker_http import worker_send  # Worker-only: needs the js and pyodide modules
-
-        api = build_api(
-            self.env.DB,
-            _admin_emails(self.env),
-            cipher=_cipher(self.env),
-            send=worker_send,
-            settings=settings_from(lambda name: _setting(self.env, name)),
-        )
+        api = self._api(after=self._after_response())
         path = request_path(request)
         status, payload = await api.handle(method, path, body, identity)
         return _response(status, payload, response_headers(path, status))
+
+    async def scheduled(self, controller, env=None, ctx=None):
+        """One tick of the cron trigger: one sweep of the written answers that are due. The
+        runtime passes all three arguments; the bindings are read from ``self.env``, as in
+        ``fetch``. The sweep contains its own failures, so a tick never ends in an error
+        that would be retried."""
+        await self._api().sweep()

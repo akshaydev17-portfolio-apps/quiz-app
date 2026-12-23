@@ -48,7 +48,7 @@ from quiz_app.evaluators import (
     foundry_messages_url,
 )
 from quiz_app.keycipher import CannotOpen, KeyCipher
-from quiz_app.services.evaluation import RETRY_UNUSABLE_MS, SLOT_LEASE_MS, STALE_MS, EvaluationSettings
+from quiz_app.services.evaluation import CLAIM_STALE_MS, RETRY_UNUSABLE_MS, SLOT_LEASE_MS, EvaluationSettings
 from quiz_app.validation import QuestionImport, QuizValidator
 
 ADMIN = Identity("admin@example.com")
@@ -163,7 +163,7 @@ class RequestTest(unittest.TestCase):
         # taken over by a re-run. A call still in flight must never be that old, or a sixth
         # call could start at its endpoint, or two calls could mark the same answer.
         self.assertLessEqual(rubric.TIMEOUT_S * 1000 * 2, SLOT_LEASE_MS)
-        self.assertLess(SLOT_LEASE_MS, STALE_MS)
+        self.assertLess(SLOT_LEASE_MS, CLAIM_STALE_MS)
 
     def test_only_an_answer_too_large_for_any_call_cannot_be_sent(self):
         self.assertTrue(rubric.fits(item(answer="y" * (rubric.MAX_CALL_CHARS - 100))))
@@ -821,7 +821,7 @@ class MarkingTest(EvalCase):
         # As if this answer had been marked before rubric-v3 shipped.
         await self.db.prepare("UPDATE evaluation_calls SET rubric = 'rubric-v2'").run()
         got = await self.ok("POST", "/admin/evaluations/rerun", None, ADMIN)
-        self.assertEqual(got, {"attempts_tried": 0, "still_awaiting": 0})
+        self.assertEqual(got, {"attempts_tried": 0, "still_awaiting": 0, "unmarked": 0})
         self.assertEqual(await self.written(aid), before)
         rows = (await self.db.prepare("SELECT rubric FROM evaluation_calls ORDER BY id").all()).results
         self.assertEqual([r["rubric"] for r in rows], ["rubric-v2"])
@@ -896,7 +896,10 @@ class MarkingTest(EvalCase):
         await self.ok("POST", f"/attempts/{aid}/submit")
         self.assertEqual((await self.written(aid))["evaluation"], "marked")
 
-    async def test_a_reply_without_a_verdict_is_flagged_zero_for_review(self):
+    async def test_a_reply_without_a_verdict_is_never_scored_zero(self):
+        # Before ADR 0030 such a reply flagged the answer with a 0. Now it counts on the
+        # answer, which stays awaiting with nothing scored (test_marking_recovery follows
+        # it to the third one).
         await self.add_entry()
         cases = {
             "invalid reply": reply("I think this deserves full marks."),
@@ -910,10 +913,14 @@ class MarkingTest(EvalCase):
             with self.subTest(case=expected):
                 written = await self.written(aid, ident=who)
                 self.assertEqual((written["evaluation"], written["awarded_points"], written["feedback"]),
-                                 ("flagged", 0, None))
+                                 ("awaiting", None, None))
                 self.assertEqual((await self.reason(aid))["reason"], expected.strip())
+                attempt = (await self.results(aid, ident=who))["attempt"]
+                self.assertEqual((attempt["score"], attempt["awaiting_count"], attempt["provisional"]),
+                                 (CHOICE_MAX, 1, True))
+        self.assertEqual((await self.page())["queue"]["flagged"], 0)
 
-    async def test_a_bad_reply_flags_only_its_own_answer(self):
+    async def test_an_unusable_reply_counts_on_its_own_answer_only(self):
         await self.add_entry()
         self.sid = await self.publish(written_set(FIRST, SECOND, difficulty="hard"))
         self.fake._respond = lambda req, model: reply(marks_json(
@@ -921,8 +928,10 @@ class MarkingTest(EvalCase):
         aid = await self.take({FIRST.prompt: "a", SECOND.prompt: "b"})
         by_prompt = {q["prompt"]: q for q in (await self.results(aid))["questions"] if q["kind"] == "subjective"}
         self.assertEqual(by_prompt[FIRST.prompt]["evaluation"], "marked")
-        self.assertEqual(by_prompt[SECOND.prompt]["evaluation"], "flagged")
-        self.assertEqual((await self.results(aid))["attempt"]["score"], CHOICE_MAX + 3)
+        self.assertEqual((by_prompt[SECOND.prompt]["evaluation"], by_prompt[SECOND.prompt]["awarded_points"]),
+                         ("awaiting", None))
+        attempt = (await self.results(aid))["attempt"]
+        self.assertEqual((attempt["score"], attempt["awaiting_count"]), (CHOICE_MAX + 3, 1))
 
     async def test_a_failed_call_leaves_only_its_own_answer_awaiting(self):
         await self.add_entry()
@@ -938,8 +947,12 @@ class MarkingTest(EvalCase):
         self.assertEqual((by_prompt[SECOND.prompt]["evaluation"], by_prompt[SECOND.prompt]["awarded_points"]),
                          ("awaiting", None))
         self.assertEqual((results["attempt"]["score"], results["attempt"]["awaiting_count"]), (CHOICE_MAX + 2, 1))
-        # The next submit of the attempt sends only the answer that still waits.
+        # The failure paused the endpoint for a minute. After that, the next run of the
+        # attempt (here another submit of it) sends only the answer that still waits.
         self.fake._respond = None
+        await self.ok("POST", f"/attempts/{aid}/submit")
+        self.assertEqual(len(self.fake.calls), 2)
+        self.clock.advance(60_000)
         await self.ok("POST", f"/attempts/{aid}/submit")
         self.assertEqual([request.item.question for request, _ in self.fake.calls[2:]], [SECOND.prompt])
         self.assertEqual((await self.results(aid))["attempt"]["awaiting_count"], 0)
@@ -991,7 +1004,7 @@ class AwaitingTest(EvalCase):
         self.fake._respond = lambda req, model: EvaluatorReply("http_error", http_status=500)
         aid = await self.take({FIRST.prompt: GOOD_FIRST})
         self.assertEqual((await self.written(aid))["evaluation"], "awaiting")
-        self.assertEqual((await self.reason(aid))["reason"], "provider error")
+        self.assertEqual((await self.reason(aid))["reason"], "provider failing, marking paused")
         [call] = await self.ledger()
         self.assertEqual((call["cost_micros"], call["outcome"]), (0, "http_error"))
 
@@ -1072,23 +1085,25 @@ class RoutingTest(EvalCase):
         self.assertEqual((await self.written(aid))["evaluation"], "awaiting")
         self.assertEqual((await self.reason(aid))["reason"], "key refused by provider")
 
-    async def test_an_http_error_passes_the_call_to_the_next_entry_without_marking_the_key(self):
-        self.settings = EvaluationSettings(user_daily=1, global_daily=1)
-        self.api = self.build()
+    async def test_an_http_error_pauses_its_endpoint_and_is_not_passed_down_the_list(self):
+        # Only a refused key or no credit sends a call to the next entry (ADR 0030). Any
+        # other error leaves the answer waiting for the entry it was sent to.
         await self.add_entry(SECOND_FAKE, "mistyped-model")
         await self.add_entry()
         self.second._respond = lambda req, model: EvaluatorReply("http_error", http_status=404)
         aid = await self.take({FIRST.prompt: GOOD_FIRST})
-        self.assertEqual((await self.written(aid))["evaluation"], "marked")
-        self.assertEqual((await self.reason(aid))["provider"], FAKE)
-        failed, marked = await self.ledger()
+        self.assertEqual((await self.written(aid))["evaluation"], "awaiting")
+        self.assertEqual((await self.reason(aid))["reason"], "provider error")
+        [failed] = await self.ledger()
         self.assertEqual((failed["provider"], failed["outcome"], failed["cost_micros"]), (SECOND_FAKE, "http_error", 0))
-        self.assertEqual((marked["provider"], marked["outcome"]), (FAKE, "ok"))
-        self.assertEqual({k["provider"]: k["state"] for k in (await self.page())["keys"]},
-                         {SECOND_FAKE: "ready", FAKE: "ready"})
-        self.assertEqual((await self.page())["quotas"]["calls_today"], 1)
+        self.assertEqual((len(self.second.calls), len(self.fake.calls)), (1, 0))
+        page = await self.page()
+        self.assertEqual({k["provider"]: k["state"] for k in page["keys"]}, {SECOND_FAKE: "ready", FAKE: "ready"})
+        self.assertEqual([(e["model"], e["paused_until"], e["pause_reason"]) for e in page["entries"]],
+                         [("mistyped-model", START + 60_000, "provider error"), ("fake-overlap", None, None)])
+        self.assertEqual(page["quotas"]["calls_today"], 0)      # a call the provider refused marks nobody
 
-    async def test_a_cut_off_reply_passes_the_call_down_and_the_attempt_counts_once_toward_the_quotas(self):
+    async def test_a_cut_off_reply_counts_on_the_answer_and_the_attempt_counts_once_toward_the_quotas(self):
         self.settings = EvaluationSettings(user_daily=1, global_daily=2)
         self.api = self.build()
         await self.add_entry(SECOND_FAKE, "second-model")
@@ -1096,13 +1111,21 @@ class RoutingTest(EvalCase):
         self.second._respond = lambda req, model: EvaluatorReply(
             "truncated", text="{", http_status=200, input_tokens=900, output_tokens=14_000)
         aid = await self.take({FIRST.prompt: GOOD_FIRST})
-        self.assertEqual((await self.written(aid))["evaluation"], "marked")
-        self.assertEqual((await self.reason(aid))["provider"], FAKE)
-        self.assertEqual([(c["provider"], c["outcome"]) for c in await self.ledger()],
-                         [(SECOND_FAKE, "truncated"), (FAKE, "ok")])
+        self.assertEqual((await self.written(aid))["evaluation"], "awaiting")
+        self.assertEqual((await self.reason(aid))["reason"], "reply cut off")
+        self.assertEqual([(c["provider"], c["outcome"]) for c in await self.ledger()], [(SECOND_FAKE, "truncated")])
+        self.assertEqual(len(self.fake.calls), 0)               # not passed down the list
         self.assertEqual((await self.page())["quotas"]["calls_today"], 1)
         later = await self.take({FIRST.prompt: GOOD_FIRST})
         self.assertEqual((await self.reason(later))["reason"], "daily limit per person reached")
+        # Its second try, a minute later, is the same attempt: still one toward the quotas.
+        self.second._respond = None
+        self.clock.advance(60_000)
+        await self.ok("POST", f"/attempts/{aid}/submit")
+        self.assertEqual((await self.written(aid))["evaluation"], "marked")
+        self.assertEqual([(c["provider"], c["outcome"]) for c in await self.ledger()],
+                         [(SECOND_FAKE, "truncated"), (SECOND_FAKE, "ok")])
+        self.assertEqual((await self.page())["quotas"]["calls_today"], 1)
 
     async def test_a_timeout_ends_the_walk_and_leaves_the_answer_awaiting(self):
         await self.add_entry(SECOND_FAKE, "second-model")
@@ -1188,13 +1211,13 @@ class QuotaTest(EvalCase):
         await self.take({FIRST.prompt: GOOD_FIRST})
         waiting = await self.take({FIRST.prompt: GOOD_FIRST})
         got = await self.ok("POST", "/admin/evaluations/rerun", None, ADMIN)
-        self.assertEqual(got, {"attempts_tried": 1, "still_awaiting": 0})
+        self.assertEqual(got, {"attempts_tried": 1, "still_awaiting": 0, "unmarked": 0})
         self.assertEqual((await self.written(waiting))["evaluation"], "marked")
         self.assertEqual([c["trigger"] for c in await self.ledger()], ["submit", "rerun"])
 
 
 class StaleClaimTest(EvalCase):
-    async def test_only_an_admin_rerun_takes_over_a_claim_that_never_finished(self):
+    async def test_a_claim_that_never_finished_is_taken_over_once_it_is_stale(self):
         await self.add_entry()
         aid = await self.take({FIRST.prompt: GOOD_FIRST}, submit=False)
         await self.ok("POST", f"/attempts/{aid}/submit")
@@ -1203,14 +1226,19 @@ class StaleClaimTest(EvalCase):
             "UPDATE attempt_text_marks SET status = 'awaiting', awarded = 0, level = NULL, feedback = NULL, "
             "claim = 'dead', claimed_at = ? WHERE attempt_id = ?"
         ).bind(START, aid).run()
-        await self.ok("POST", f"/attempts/{aid}/submit")
-        self.assertEqual(len(self.fake.calls), 1)  # a submit never takes over a claim
-        await self.ok("POST", "/admin/evaluations/rerun", None, ADMIN)
-        self.assertEqual(len(self.fake.calls), 1)  # not stale yet
-        self.clock.advance(11 * 60 * 1000)
-        await self.ok("POST", "/admin/evaluations/rerun", None, ADMIN)
+        self.clock.advance(CLAIM_STALE_MS)
+        for run in ("a head start", "a re-run", "a sweep"):   # at the stale time exactly: still held
+            await {"a head start": lambda: self.ok("POST", f"/attempts/{aid}/submit"),
+                   "a re-run": lambda: self.ok("POST", "/admin/evaluations/rerun", None, ADMIN),
+                   "a sweep": self.api.sweep}[run]()
+            self.assertEqual(len(self.fake.calls), 1, run)
+        self.clock.advance(1)
+        await self.api.sweep()                                 # nobody clicks: the sweep takes it over
         self.assertEqual(len(self.fake.calls), 2)
         self.assertEqual((await self.written(aid))["evaluation"], "marked")
+        # The run that was cut off may have made a call nobody recorded: it is counted.
+        row = await self.db.prepare("SELECT lost_calls FROM attempt_text_marks WHERE attempt_id = ?").bind(aid).first()
+        self.assertEqual(row["lost_calls"], 1)
 
 
 class LegacyAttemptTest(EvalCase):

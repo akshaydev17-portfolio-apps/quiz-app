@@ -21,6 +21,7 @@ from ..models import (
     QuestionResult,
     ReviewQuestion,
     TextMark,
+    WrittenStanding,
     text_answer_limit,
 )
 from ..ports import AttemptRepository
@@ -335,26 +336,32 @@ class D1AttemptRepository(AttemptRepository):
     async def text_marks(self, attempt_id: str) -> dict[int, TextMark]:
         rows = (await self._db.prepare(
             "SELECT attempt_question_id, status, awarded, max_marks, level, feedback, reason, "
-            "provider, model FROM attempt_text_marks WHERE attempt_id = ?"
+            "provider, model, failed_at FROM attempt_text_marks WHERE attempt_id = ?"
         ).bind(attempt_id).all()).results
         return {
             row["attempt_question_id"]: TextMark(
                 question_id=row["attempt_question_id"], status=row["status"],
                 awarded=row["awarded"], max_marks=row["max_marks"], level=row["level"],
                 feedback=row["feedback"], reason=row["reason"], provider=row["provider"],
-                model=row["model"],
+                model=row["model"], failed=row["failed_at"] is not None,
             )
             for row in rows
         }
 
-    async def awaiting_by_attempt(self, email: str) -> dict[str, int]:
-        """How many written answers of each of the person's attempts still await evaluation."""
+    async def written_standing(self, email: str) -> dict[str, WrittenStanding]:
+        """The written answers of each of the person's attempts that have no mark: still
+        awaiting evaluation, and "couldn't be marked" (``failed_at`` set), with what those
+        were out of."""
         rows = (await self._db.prepare(
-            "SELECT m.attempt_id, COUNT(*) AS n FROM attempt_text_marks m "
-            "JOIN attempts a ON a.id = m.attempt_id "
+            "SELECT m.attempt_id, SUM(m.failed_at IS NULL) AS awaiting, SUM(m.failed_at IS NOT NULL) AS unmarked, "
+            "SUM(CASE WHEN m.failed_at IS NOT NULL THEN m.max_marks ELSE 0 END) AS unmarked_marks "
+            "FROM attempt_text_marks m JOIN attempts a ON a.id = m.attempt_id "
             "WHERE a.user_email = ? AND m.status = ? GROUP BY m.attempt_id"
         ).bind(email, AWAITING).all()).results
-        return {row["attempt_id"]: row["n"] for row in rows}
+        return {
+            row["attempt_id"]: WrittenStanding(row["awaiting"], row["unmarked"], row["unmarked_marks"])
+            for row in rows
+        }
 
     async def for_user(self, email: str) -> list[Attempt]:
         rows = (await self._db.prepare(

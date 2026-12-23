@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formatScore, isMarked, MARKING_RULE, maxMarks, percent, scoreLine, writeIntroRules, WRITTEN_RULE } from './score.ts';
+import { formatScore, isMarked, MARKING_RULE, maxMarks, percent, scoreLine, writeIntroRules, writtenAnswers,
+  WRITTEN_RULE } from './score.ts';
 
 test('formatScore trims trailing zeros and caps at 2 decimals', () => {
   assert.equal(formatScore(4), '4');
@@ -48,6 +49,18 @@ test('scoreLine reads Not marked, never 0 / 0, when nothing in the attempt is ma
 test('scoreLine says how many written answers still await the evaluator', () => {
   assert.equal(scoreLine(12, 20, 1), '12 / 20 · 1 awaiting');
   assert.equal(scoreLine(12, 20, 0), '12 / 20');
+});
+
+test('scoreLine says how many written answers couldn’t be marked, beside any still awaiting', () => {
+  assert.equal(scoreLine(12, 20, 0, 1), '12 / 20 · 1 couldn’t be marked');
+  assert.equal(scoreLine(12, 20, 2, 1), '12 / 20 · 2 awaiting · 1 couldn’t be marked');
+  assert.equal(scoreLine(12, 20, 0, 0), '12 / 20');
+  assert.equal(scoreLine(0, 0, 0, 1), 'Not marked');
+});
+
+test('writtenAnswers counts written answers in words', () => {
+  assert.equal(writtenAnswers(1), '1 written answer');
+  assert.equal(writtenAnswers(11), '11 written answers');
 });
 
 test('the intro of an all-subjective set drops the choice-only copy and gives the written rule', () => {

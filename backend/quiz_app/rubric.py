@@ -45,7 +45,8 @@ ITEM_KEY = "Q1"
 MAX_CALL_CHARS = 120_000
 """The most characters of question, model answer, key points and answer text one call may
 carry, about 30k tokens: under Claude Haiku 5.5's 100k-token price step and far under
-every context window. An answer that could never fit is flagged (``fits``), not sent."""
+every context window. An answer that could never fit is not sent (``fits``): it "couldn't
+be marked" (ADR 0030)."""
 
 MAX_OUTPUT_TOKENS = 2_600
 """``max_tokens`` of a call: what the bundled call of ADR 0010 allowed for one answer
@@ -213,7 +214,8 @@ def build_request(item: EvaluationItem, reveal: bool, nonce: str) -> EvaluationR
 
 
 def fits(item: EvaluationItem) -> bool:
-    """Whether the answer can be sent at all. One that cannot is flagged, never sent."""
+    """Whether the answer can be sent at all. One that cannot is never sent: it "couldn't be
+    marked", with no call made and no 0 scored."""
     return item.size <= MAX_CALL_CHARS
 
 

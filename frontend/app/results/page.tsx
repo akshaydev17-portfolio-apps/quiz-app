@@ -6,7 +6,7 @@ import { Suspense, useEffect, useState } from 'react';
 import { countUnanswered } from '../../lib/answers';
 import { ApiError, getMe, getResults, isSessionExpired, signOut } from '../../lib/api';
 import { letter } from '../../lib/letters';
-import { formatScore, isMarked, NOT_MARKED, percent } from '../../lib/score';
+import { formatScore, isMarked, NOT_MARKED, percent, writtenAnswers } from '../../lib/score';
 import { clearReauthFlag, handleSessionExpired } from '../../lib/session';
 import type { ChoiceResult, Me, Results, SubjectiveResult } from '../../lib/types';
 import Markdown from '../components/Markdown';
@@ -45,6 +45,8 @@ function writtenMark(q: SubjectiveResult): { cls: string; text: string } {
     }
     case 'awaiting':
       return { cls: 'wait', text: `Awaiting evaluation · –${outOf}` };
+    case 'unmarked':
+      return { cls: 'wait', text: `Couldn’t be marked · –${outOf}` };
     case 'flagged':
       return { cls: 'bad', text: `Flagged for review · 0${outOf}` };
     case 'blank':
@@ -57,6 +59,7 @@ function writtenMark(q: SubjectiveResult): { cls: string; text: string } {
 /** What the solver is told about an answer the evaluator has not marked. */
 const WRITTEN_NOTE: Partial<Record<NonNullable<SubjectiveResult['evaluation']>, string>> = {
   awaiting: 'Waiting for the AI evaluator. It adds to your score once marked; until then it counts nothing.',
+  unmarked: 'The AI evaluator couldn’t mark this answer. It counts nothing towards your score; it was not scored 0.',
   flagged: 'The AI evaluator could not mark this answer, so it scores 0 and is flagged for review.',
 };
 
@@ -172,6 +175,7 @@ function ResultsView() {
   // Every blank question: a choice one (it cost −2) and a written one (it scored 0, never less).
   const unanswered = results ? countUnanswered(results.questions) : 0;
   const awaiting = results?.attempt.awaiting_count ?? 0;
+  const unmarked = results?.attempt.unmarked_count ?? 0;
 
   return (
     <div className="frame">
@@ -190,6 +194,13 @@ function ResultsView() {
             <p className="written-note provisional">
               {awaiting === 1 ? 'One written answer is' : `${awaiting} written answers are`} still waiting for the
               AI evaluator, so this score is provisional. Written answers only add marks, never take them away.
+              Marking carries on by itself; reload this page to see new marks.
+            </p>
+          )}
+          {unmarked > 0 && (
+            <p className="written-note provisional">
+              {writtenAnswers(unmarked)} couldn’t be marked, so this is the score so far. Nothing was scored 0
+              for {unmarked === 1 ? 'it' : 'them'}.
             </p>
           )}
           <div className="stats">
@@ -201,7 +212,7 @@ function ResultsView() {
                     <span className="nw">{formatScore(results.attempt.score)}</span>{' '}
                     <span className="nw">/ {formatScore(results.attempt.max_score)}</span>
                   </span>
-                  <span className="k">{awaiting > 0 ? 'Score so far' : 'Score'}</span>
+                  <span className="k">{results.attempt.provisional ? 'Score so far' : 'Score'}</span>
                 </div>
                 <div>
                   <span className="v">{formatScore(percent(results.attempt.score, results.attempt.max_score))}%</span>

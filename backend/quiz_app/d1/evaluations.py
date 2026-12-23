@@ -1,25 +1,34 @@
 """D1-backed evaluation state: the admin's keys and ordered entries, the spend ledger,
-and the claims and marks on ``attempt_text_marks``.
+the claims and marks on ``attempt_text_marks``, and how each model endpoint that has failed
+stands (``evaluation_endpoints``).
 
-One model call marks one answer (ADR 0029). Four guards hold under concurrent requests,
-each a single conditional statement or one batch. D1 is one single-threaded SQLite per
-database: it runs one statement, and one batch, at a time, so nothing another invocation
-sends can land in the middle of one.
+One model call marks one answer (ADR 0029), in the background, by a run that anything may
+cut off (ADR 0030). Four guards hold under concurrent runs, each a single conditional
+statement or one batch. D1 is one single-threaded SQLite per database: it runs one
+statement, and one batch, at a time, so nothing another invocation sends can land in the
+middle of one.
 
-* ``claim`` stamps a request's token on awaiting answers that nobody holds, then reads back
-  only the rows carrying that token. Two requests can never both send the same answer.
+* ``claim`` stamps a run's token on awaiting answers that nobody holds (or whose holder
+  claimed them too long ago to still be running), then reads back only the rows carrying
+  that token. Two runs can never both send the same answer. A background run takes only
+  answers that are due (``next_try_at``) and have not failed for good (``failed_at``); an
+  admin re-run takes those too, and starts a failed answer's counts again.
 * ``reserve`` inserts the call's ledger row only if this month's spend of the entry plus
   the reservation stays within the entry's cap (when it has one), the daily quotas still
   have room, and fewer than the cap of calls are in flight at the call's model endpoint. A
-  refused insert writes nothing. The row is the slot: a ledger row with no outcome yet is a
-  call in flight, settling it frees the slot, and a row whose holder was cut off stops
-  counting once it is older than the lease.
+  marking call (``Gate``) is also refused while its endpoint is paused or its key is
+  marked and not yet due its one test call, and an endpoint that has failed takes one call
+  at a time. A refused insert writes nothing. The row is the slot: a ledger row with no
+  outcome yet is a call in flight, settling it frees the slot, and a row whose holder was
+  cut off stops counting once it is older than the lease.
 * ``save_mark`` is the only writer of a written mark. In one transaction it writes that
   answer's mark, under the claim (a row whose claim moved on is left alone), and re-totals
   the attempt's score from every stored row. Marks of one attempt that finish at the same
   time therefore each total over all the rows stored before them, and the last one stored
   totals over all of them, in any order.
-* ``release`` hands a claimed answer back, still awaiting, also under the claim.
+* ``release`` and ``settle`` hand a claimed answer back, still awaiting, also under the
+  claim, with when it may be tried again, its counts of failed calls, and ``failed_at``
+  once it "couldn't be marked". Neither ever writes an award.
 
 Key values reach this module only sealed (``keycipher``); it never sees a plaintext key.
 """
@@ -27,7 +36,7 @@ Key values reach this module only sealed (``keycipher``); it never sees a plaint
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ..errors import Conflict, NotFound
 from ..models import AWAITING, FLAGGED, MARKED
@@ -92,6 +101,97 @@ class ClaimedAnswer:
     model_answer: str
     key_points: tuple[str, ...]
     text: str
+    #: Unusable replies and calls with no usable response so far (``bad_replies``,
+    #: ``lost_calls``): what the run adds one to, since only the claim's holder writes them.
+    bad_replies: int = 0
+    lost_calls: int = 0
+
+
+@dataclass(frozen=True)
+class HandBack:
+    """One claimed answer handed back, still awaiting. ``next_try_at`` is when background
+    marking may try it again (``None``: at the next run), and never sooner than the end of
+    ``endpoint``'s pause as it is stored when this is written. ``bad_replies`` and
+    ``lost_calls`` replace the stored counts (``None``: unchanged). ``failed_at`` set means
+    the answer "couldn't be marked": no award is written and background marking leaves it
+    alone."""
+
+    attempt_id: str
+    question_id: int
+    reason: str | None
+    next_try_at: int | None = None
+    endpoint: str | None = None
+    bad_replies: int | None = None
+    lost_calls: int | None = None
+    failed_at: int | None = None
+
+
+@dataclass(frozen=True)
+class EndpointState:
+    """How a model endpoint that has failed stands: paused until when and why, how many
+    failures in a row (``streak``; above 0 it takes one call at a time), and since when."""
+
+    endpoint: str
+    paused_until: int | None
+    reason: str | None
+    streak: int
+    failing_since: int | None
+
+
+@dataclass(frozen=True)
+class Backoff:
+    """How long an endpoint pauses after a failure: ``first_ms``, doubling with each
+    failure in a row up to ``max_ms``; once it has been failing for ``long_after_ms``,
+    ``long_wait_ms``. Never less than the provider's own ``retry-after``."""
+
+    first_ms: int
+    max_ms: int
+    long_after_ms: int
+    long_wait_ms: int
+
+
+@dataclass(frozen=True)
+class EndpointFailure:
+    """A call to ``endpoint`` failed at ``at`` in a way that pauses the endpoint for
+    everyone. ``retry_after_ms`` is what the provider asked for (0 when it named nothing)."""
+
+    endpoint: str
+    reason: str
+    at: int
+    retry_after_ms: int
+    backoff: Backoff
+
+
+@dataclass(frozen=True)
+class EndpointOk:
+    """``endpoint`` answered a call at ``at``: its failures are over, unless a pause that
+    began while the call was in flight still runs."""
+
+    endpoint: str
+    at: int
+
+
+@dataclass(frozen=True)
+class Gate:
+    """What a marking call must also pass to be reserved (ADR 0030), judged at ``now``: its
+    endpoint is not paused, and its key is not marked, or was marked no later than
+    ``key_marked_until``, so that it is due its one test call. An endpoint that has failed
+    takes one call at a time. A probe passes no gate."""
+
+    now: int
+    key_marked_until: int
+
+
+@dataclass(frozen=True)
+class Queue:
+    """Written answers not yet marked: ``awaiting`` (still to be tried), ``failed``
+    ("couldn't be marked"), each by reason, and ``flagged`` (scored 0 before ADR 0030)."""
+
+    awaiting: int
+    failed: int
+    flagged: int
+    reasons: dict[str, int]
+    failed_reasons: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -121,14 +221,15 @@ class Reservation:
 @dataclass(frozen=True)
 class Routing:
     """What one marking run routes by, read together: the entries in the admin's order, the
-    keys, this month's tracked spend by entry, and today's attempts evaluated (everyone's
-    and one person's, see ``calls_today``)."""
+    keys, this month's tracked spend by entry, today's attempts evaluated (everyone's and
+    one person's, see ``calls_today``), and the endpoints that have failed."""
 
     entries: list[EvaluatorEntry]
     keys: list[EvaluatorKey]
     spend: dict[int, int]
     evaluated_today: int
     evaluated_today_by_user: int
+    endpoints: dict[str, EndpointState] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -144,9 +245,10 @@ class KeyMark:
 @dataclass(frozen=True)
 class MarkToSave:
     """One answer's mark, for ``save_mark``: ``status`` is ``marked`` (with its level, award
-    and feedback) or ``flagged`` (0, with the reason), written only while ``claim`` still
-    holds the answer. ``provider`` and ``model`` are who marked it (``None`` when no model
-    was called)."""
+    and feedback), written only while ``claim`` still holds the answer. ``provider`` and
+    ``model`` are who marked it. (``flagged``, 0 with a reason, is what marking wrote for an
+    unusable reply before ADR 0030; nothing writes it now, and the rows that have it keep
+    it.)"""
 
     attempt_id: str
     question_id: int
@@ -163,6 +265,8 @@ class MarkToSave:
 
 #: Why ``reserve`` refused a call.
 REFUSED_QUOTA_GLOBAL, REFUSED_QUOTA_USER, REFUSED_CAP, REFUSED_BUSY = "quota_global", "quota_user", "cap", "busy"
+#: A marking call only (``Gate``): its key is marked and not due a test call; its endpoint is paused.
+REFUSED_KEY, REFUSED_PAUSED = "key", "paused"
 
 
 @dataclass(frozen=True)
@@ -236,6 +340,16 @@ def _entry(row: dict) -> EvaluatorEntry:
 
 def _unique_clash(error: Exception) -> bool:
     return "UNIQUE constraint failed" in str(error)
+
+
+def _endpoint(row: dict) -> EndpointState:
+    return EndpointState(row["endpoint"], row["paused_until"], row["reason"], row["streak"], row["failing_since"])
+
+
+_ENDPOINT_COLUMNS = "endpoint, paused_until, reason, streak, failing_since"
+#: Answers a background run may take, as SQL over ``attempt_text_marks`` (alias ``m`` or
+#: none). The literals match ``idx_attempt_text_marks_due``, so the index serves it.
+_OPEN = f"status = '{AWAITING}' AND failed_at IS NULL"
 
 
 class D1EvaluationRepository:
@@ -426,6 +540,7 @@ class D1EvaluationRepository:
                 "FROM evaluation_calls WHERE month = ? AND entry_id IS NOT NULL GROUP BY entry_id"
             ).bind(month),
             self._db.prepare(_CALLS_TODAY).bind(email, day, other_than),
+            self._db.prepare(f"SELECT {_ENDPOINT_COLUMNS} FROM evaluation_endpoints"),
         ])
         today = results[3].results[0]
         return Routing(
@@ -434,11 +549,12 @@ class D1EvaluationRepository:
             spend={row["entry_id"]: row["spent"] or 0 for row in results[2].results},
             evaluated_today=today["everyone"],
             evaluated_today_by_user=today["mine"],
+            endpoints={row["endpoint"]: _endpoint(row) for row in results[4].results},
         )
 
     async def reserve(
         self, r: Reservation, cap_micros: int | None, global_limit: int | None, user_limit: int | None,
-        slot_limit: int, in_flight_since: int,
+        slot_limit: int, in_flight_since: int, gate: Gate | None = None,
     ) -> str | None:
         """Reserve one call: its ledger row, which is also its slot at the model endpoint.
 
@@ -450,9 +566,16 @@ class D1EvaluationRepository:
         take the last slot. In the same transaction a marking call is counted on its answer
         (``tries``).
 
+        With ``gate`` (every marking call, ADR 0030) the row is also not inserted while the
+        endpoint is paused, or while the key is marked and was marked after
+        ``gate.key_marked_until``; and an endpoint that has failed and whose pause is over
+        takes one call at a time, not ``slot_limit``. A call reserved on a marked key is
+        that key's test call: the same transaction moves the key's mark time to now, so the
+        next one is not due until the retry time has passed again, whoever asks.
+
         ``None`` when the call was reserved; else why not, one of ``REFUSED_*``. A quota is
-        named before the cap and the cap before a full endpoint, because only a full
-        endpoint is worth waiting for."""
+        named before the cap, the cap before a marked key or a paused endpoint, and a full
+        endpoint last, because only a full endpoint is worth waiting for."""
         in_flight = ("(SELECT COUNT(*) FROM evaluation_calls "
                      "WHERE endpoint = ? AND outcome IS NULL AND created_at > ?)")
         spent = ("(SELECT COALESCE(SUM(COALESCE(cost_micros, reserved_micros)), 0) FROM evaluation_calls "
@@ -461,6 +584,27 @@ class D1EvaluationRepository:
                     f"WHERE day = ? AND {_MARKING} AND attempt_id IS NOT ?)")
         mine = ("(SELECT COUNT(DISTINCT attempt_id) FROM evaluation_calls "
                 f"WHERE day = ? AND user_email = ? AND {_MARKING} AND attempt_id IS NOT ?)")
+        paused_until = "(SELECT paused_until FROM evaluation_endpoints WHERE endpoint = ?)"
+        key_marked_at = "(SELECT unusable_at FROM evaluator_keys WHERE id = ? AND unusable IS NOT NULL)"
+        failing = "EXISTS (SELECT 1 FROM evaluation_endpoints WHERE endpoint = ? AND streak > 0)"
+        binds = [
+            r.token, r.entry_id, r.key_id, r.provider, r.model, r.endpoint, r.attempt_id,
+            r.user_email, r.trigger, r.day, r.month, r.reserved_micros, r.rubric, r.created_at,
+            cap_micros, r.entry_id, r.month, r.reserved_micros, cap_micros,
+            global_limit, r.day, r.attempt_id, global_limit,
+            user_limit, r.day, r.user_email, r.attempt_id, user_limit,
+        ]
+        if gate is None:
+            gated = f"AND {in_flight} < ? "
+            binds += [r.endpoint, in_flight_since, slot_limit]
+        else:
+            key_marked_since = ("EXISTS (SELECT 1 FROM evaluator_keys WHERE id = ? AND unusable IS NOT NULL "
+                                "AND unusable_at > ?)")
+            gated = (f"AND COALESCE({paused_until}, 0) <= ? "
+                     f"AND NOT {key_marked_since} "
+                     f"AND {in_flight} < CASE WHEN {failing} THEN 1 ELSE ? END ")
+            binds += [r.endpoint, gate.now, r.key_id, gate.key_marked_until,
+                      r.endpoint, in_flight_since, r.endpoint, slot_limit]
         statements = [
             self._db.prepare(
                 "INSERT INTO evaluation_calls (token, entry_id, key_id, provider, model, endpoint, attempt_id, "
@@ -469,27 +613,26 @@ class D1EvaluationRepository:
                 f"(? IS NULL OR {spent} + ? <= ?) "
                 f"AND (? IS NULL OR {everyone} < ?) "
                 f"AND (? IS NULL OR {mine} < ?) "
-                f"AND {in_flight} < ? "
+                f"{gated}"
                 "RETURNING id"
-            ).bind(
-                r.token, r.entry_id, r.key_id, r.provider, r.model, r.endpoint, r.attempt_id,
-                r.user_email, r.trigger, r.day, r.month, r.reserved_micros, r.rubric, r.created_at,
-                cap_micros, r.entry_id, r.month, r.reserved_micros, cap_micros,
-                global_limit, r.day, r.attempt_id, global_limit,
-                user_limit, r.day, r.user_email, r.attempt_id, user_limit,
-                r.endpoint, in_flight_since, slot_limit,
-            ),
+            ).bind(*binds),
             # Read only when the insert was refused, to say why.
             self._db.prepare(
-                f"SELECT {spent} AS spent, {everyone} AS everyone, {mine} AS mine, {in_flight} AS in_flight"
+                f"SELECT {spent} AS spent, {everyone} AS everyone, {mine} AS mine, {in_flight} AS in_flight, "
+                f"{paused_until} AS paused_until, {key_marked_at} AS key_marked_at"
             ).bind(r.entry_id, r.month, r.day, r.attempt_id, r.day, r.user_email, r.attempt_id,
-                   r.endpoint, in_flight_since),
+                   r.endpoint, in_flight_since, r.endpoint, r.key_id),
         ]
+        reserved = "EXISTS (SELECT 1 FROM evaluation_calls WHERE token = ?)"
         if r.attempt_id is not None and r.question_id is not None:
             statements.append(self._db.prepare(
                 "UPDATE attempt_text_marks SET tries = tries + 1 WHERE attempt_id = ? AND attempt_question_id = ? "
-                "AND EXISTS (SELECT 1 FROM evaluation_calls WHERE token = ?)"
+                f"AND {reserved}"
             ).bind(r.attempt_id, r.question_id, r.token))
+        if gate is not None:
+            statements.append(self._db.prepare(
+                f"UPDATE evaluator_keys SET unusable_at = ? WHERE id = ? AND unusable IS NOT NULL AND {reserved}"
+            ).bind(gate.now, r.key_id, r.token))
         results = await self._db.batch(statements)
         if results[0].results:
             return None
@@ -500,6 +643,10 @@ class D1EvaluationRepository:
             return REFUSED_QUOTA_USER
         if cap_micros is not None and seen["spent"] + r.reserved_micros > cap_micros:
             return REFUSED_CAP
+        if gate is not None and seen["key_marked_at"] is not None and seen["key_marked_at"] > gate.key_marked_until:
+            return REFUSED_KEY
+        if gate is not None and (seen["paused_until"] or 0) > gate.now:
+            return REFUSED_PAUSED
         return REFUSED_BUSY
 
     def _settle(self, token: str, s: Settlement):
@@ -516,35 +663,141 @@ class D1EvaluationRepository:
             "UPDATE evaluator_keys SET unusable = ?, unusable_at = ? WHERE id = ?"
         ).bind(mark.unusable, mark.at if mark.unusable else None, mark.key_id)
 
-    async def settle(self, token: str, s: Settlement, key_mark: KeyMark | None = None) -> None:
-        """Record how a call ended, which frees its slot; with ``key_mark``, mark or clear
-        its key in the same transaction."""
-        await self._db.batch([self._settle(token, s)] + ([self._mark_key(key_mark)] if key_mark else []))
+    def _endpoint_failed(self, f: EndpointFailure):
+        """Pause the endpoint. A first failure, or one after its pause had ended (the test
+        call's), adds one to the streak and pauses for the wait that streak has earned, or
+        for the provider's ``retry-after`` when that is longer. A failure that arrives while
+        the endpoint is already paused belongs to a call that was in flight when the pause
+        began: it is the same failure seen again, so the streak stays and the pause is only
+        made to last at least its ``retry-after``."""
+        b = f.backoff
+        paused = "paused_until IS NOT NULL AND paused_until > excluded.updated_at"
+        return self._db.prepare(
+            "INSERT INTO evaluation_endpoints (endpoint, paused_until, reason, streak, failing_since, updated_at) "
+            "VALUES (?, ? + MAX(?, ?), ?, 1, ?, ?) "
+            "ON CONFLICT(endpoint) DO UPDATE SET "
+            f"paused_until = CASE WHEN {paused} THEN MAX(paused_until, excluded.updated_at + ?) "
+            " WHEN streak > 0 AND failing_since IS NOT NULL AND excluded.updated_at - failing_since >= ? "
+            "  THEN excluded.updated_at + MAX(?, ?) "
+            " ELSE excluded.updated_at + MAX(?, MIN(? << MIN(streak, 20), ?)) END, "
+            f"streak = CASE WHEN {paused} THEN streak ELSE streak + 1 END, "
+            "failing_since = CASE WHEN streak = 0 OR failing_since IS NULL THEN excluded.updated_at "
+            " ELSE failing_since END, "
+            f"reason = CASE WHEN {paused} THEN reason ELSE excluded.reason END, "
+            "updated_at = excluded.updated_at"
+        ).bind(
+            f.endpoint, f.at, f.retry_after_ms, b.first_ms, f.reason, f.at, f.at,
+            f.retry_after_ms,
+            b.long_after_ms, f.retry_after_ms, b.long_wait_ms,
+            f.retry_after_ms, b.first_ms, b.max_ms,
+        )
+
+    def _endpoint_ok(self, ok: EndpointOk):
+        return self._db.prepare(
+            "UPDATE evaluation_endpoints SET paused_until = NULL, reason = NULL, streak = 0, "
+            "failing_since = NULL, updated_at = ? "
+            "WHERE endpoint = ? AND streak > 0 AND (paused_until IS NULL OR paused_until <= ?)"
+        ).bind(ok.at, ok.endpoint, ok.at)
+
+    def _endpoint_statement(self, endpoint: EndpointFailure | EndpointOk):
+        return self._endpoint_failed(endpoint) if isinstance(endpoint, EndpointFailure) else self._endpoint_ok(endpoint)
+
+    def _hand_back(self, claim: str, b: HandBack):
+        return self._db.prepare(
+            "UPDATE attempt_text_marks SET claim = NULL, claimed_at = NULL, reason = ?, "
+            "next_try_at = NULLIF(MAX(COALESCE(?, 0), COALESCE("
+            "(SELECT paused_until FROM evaluation_endpoints WHERE endpoint = ?), 0)), 0), "
+            "bad_replies = COALESCE(?, bad_replies), lost_calls = COALESCE(?, lost_calls), failed_at = ? "
+            f"WHERE attempt_id = ? AND attempt_question_id = ? AND claim = ? AND status = '{AWAITING}'"
+        ).bind(b.reason, b.next_try_at, b.endpoint, b.bad_replies, b.lost_calls, b.failed_at,
+               b.attempt_id, b.question_id, claim)
+
+    async def settle(
+        self, token: str, s: Settlement, key_mark: KeyMark | None = None,
+        endpoint: EndpointFailure | EndpointOk | None = None, back: tuple[str, HandBack] | None = None,
+    ) -> None:
+        """Record how a call ended, which frees its slot. In the same transaction: with
+        ``key_mark``, mark or clear its key; with ``endpoint``, pause its endpoint or end
+        the endpoint's failures; with ``back`` (the claim and the hand-back), hand its
+        answer back under the claim, after the endpoint's pause is stored so that the
+        answer can wait for it."""
+        statements = [self._settle(token, s)]
+        if key_mark is not None:
+            statements.append(self._mark_key(key_mark))
+        if endpoint is not None:
+            statements.append(self._endpoint_statement(endpoint))
+        if back is not None:
+            statements.append(self._hand_back(*back))
+        await self._db.batch(statements)
+
+    # -- endpoints -----------------------------------------------------------
+
+    async def list_endpoints(self) -> dict[str, EndpointState]:
+        """Every endpoint that has failed and not answered since, by endpoint."""
+        rows = (await self._db.prepare(
+            f"SELECT {_ENDPOINT_COLUMNS} FROM evaluation_endpoints WHERE streak > 0 OR paused_until IS NOT NULL"
+        ).all()).results
+        return {row["endpoint"]: _endpoint(row) for row in rows}
+
+    async def clear_endpoint(self, endpoint: str, now: int) -> None:
+        """The endpoint answered an admin's check: end its pause and its failures at once."""
+        await self._db.prepare(
+            "UPDATE evaluation_endpoints SET paused_until = NULL, reason = NULL, streak = 0, "
+            "failing_since = NULL, updated_at = ? WHERE endpoint = ?"
+        ).bind(now, endpoint).run()
 
     # -- awaiting answers --------------------------------------------------
 
+    async def due(self, now: int, stale_before: int) -> bool:
+        """Is any answer waiting for a background run at ``now``: awaiting, not failed for
+        good, due, and held by nobody (or by a claim older than ``stale_before``)? Two
+        probes of ``idx_attempt_text_marks_due``, so it reads no row when nothing is due."""
+        free = "(claim IS NULL OR claimed_at < ?)"
+        row = await self._db.prepare(
+            f"SELECT EXISTS (SELECT 1 FROM attempt_text_marks WHERE {_OPEN} AND next_try_at IS NULL AND {free}) "
+            f"OR EXISTS (SELECT 1 FROM attempt_text_marks WHERE {_OPEN} AND next_try_at <= ? AND {free}) AS due"
+        ).bind(stale_before, now, stale_before).first()
+        return bool(row["due"])
+
     async def claim(
-        self, token: str, now: int, limit: int, attempt_id: str | None = None, stale_before: int | None = None
+        self, token: str, now: int, limit: int, attempt_id: str | None = None, stale_before: int | None = None,
+        rerun: bool = False,
     ) -> list[ClaimedAnswer]:
         """Take up to ``limit`` awaiting answers of closed attempts that nobody holds (or,
         with ``stale_before``, whose holder claimed them before that time and never
         finished): one attempt's, in served order, or with no ``attempt_id`` anyone's, the
         attempt that closed first coming first. Each answer is claimed on its own row, so
-        each is later saved or released on its own."""
+        each is later saved or handed back on its own.
+
+        A background run takes only answers that are due at ``now`` and have not failed for
+        good. An admin re-run (``rerun``) takes those too, due or not, and a failed answer
+        it takes starts again: ``failed_at`` cleared and both counts back to 0. Taking over
+        a claim adds one to the answer's ``lost_calls``."""
+        # A claim that is being taken over belongs to a run that never finished: whatever
+        # call it made for the answer was never recorded, so it is counted as a call lost.
+        taken_over = "lost_calls + (claim IS NOT NULL)"
+        if rerun:
+            sets = (", bad_replies = CASE WHEN failed_at IS NULL THEN bad_replies ELSE 0 END, "
+                    f"lost_calls = CASE WHEN failed_at IS NULL THEN {taken_over} ELSE 0 END, failed_at = NULL")
+            which, binds = f"m.status = '{AWAITING}'", []
+        else:
+            sets = f", lost_calls = {taken_over}"
+            which = f"m.status = '{AWAITING}' AND m.failed_at IS NULL AND (m.next_try_at IS NULL OR m.next_try_at <= ?)"
+            binds = [now]
         results = await self._db.batch([
             self._db.prepare(
-                "UPDATE attempt_text_marks SET claim = ?, claimed_at = ? WHERE rowid IN ("
+                f"UPDATE attempt_text_marks SET claim = ?, claimed_at = ?{sets} WHERE rowid IN ("
                 " SELECT m.rowid FROM attempt_text_marks m"
                 " JOIN attempts a ON a.id = m.attempt_id"
                 " JOIN attempt_questions aq ON aq.id = m.attempt_question_id"
-                " WHERE m.status = ? AND a.status <> 'in_progress'"
+                f" WHERE {which} AND a.status <> 'in_progress'"
                 " AND (m.claim IS NULL OR (? IS NOT NULL AND m.claimed_at < ?))"
                 " AND (? IS NULL OR m.attempt_id = ?)"
                 " ORDER BY a.finished_at, a.id, aq.position LIMIT ?)"
-            ).bind(token, now, AWAITING, stale_before, stale_before, attempt_id, attempt_id, limit),
+            ).bind(token, now, *binds, stale_before, stale_before, attempt_id, attempt_id, limit),
             self._db.prepare(
-                "SELECT m.attempt_id, m.attempt_question_id, m.max_marks, a.user_email, a.reveal_answers, "
-                "aq.prompt, aq.model_answer, aq.key_points, t.body "
+                "SELECT m.attempt_id, m.attempt_question_id, m.max_marks, m.bad_replies, m.lost_calls, "
+                "a.user_email, a.reveal_answers, aq.prompt, aq.model_answer, aq.key_points, t.body "
                 "FROM attempt_text_marks m "
                 "JOIN attempts a ON a.id = m.attempt_id "
                 "JOIN attempt_questions aq ON aq.id = m.attempt_question_id "
@@ -559,26 +812,31 @@ class D1EvaluationRepository:
                 user_email=row["user_email"], reveal_answers=bool(row["reveal_answers"]),
                 max_marks=row["max_marks"], prompt=row["prompt"], model_answer=row["model_answer"] or "",
                 key_points=key_points_from_json(row["key_points"]), text=row["body"],
+                bad_replies=row["bad_replies"], lost_calls=row["lost_calls"],
             )
             for row in results[1].results
         ]
 
-    async def release(self, token: str, answers: list[tuple[str, int, str | None]]) -> None:
-        """Hand claimed answers (attempt id, question id, why) back, still awaiting, each
-        noting why for admins. One transaction; an answer this token no longer holds, or
-        that has been marked, is left alone."""
+    async def release(self, token: str, answers: list[HandBack]) -> None:
+        """Hand claimed answers back, still awaiting, each noting why for admins and when it
+        may be tried again. One transaction; an answer this token no longer holds, or that
+        has been marked, is left alone."""
         if not answers:
             return
-        await self._db.batch([
-            self._db.prepare(
-                "UPDATE attempt_text_marks SET claim = NULL, claimed_at = NULL, reason = ? "
-                "WHERE attempt_id = ? AND attempt_question_id = ? AND claim = ? AND status = ?"
-            ).bind(reason, attempt_id, question_id, token, AWAITING)
-            for attempt_id, question_id, reason in answers
-        ])
+        await self._db.batch([self._hand_back(token, answer) for answer in answers])
+
+    async def wake_waiting(self) -> None:
+        """Make every answer that is waiting for a later time due now: the admin has added
+        or changed a key, an entry or a cap, or a check has passed, so whatever each was
+        waiting for may be over. Only ``next_try_at`` changes; an answer that "couldn't be
+        marked" stays so, and a paused endpoint stays paused."""
+        await self._db.prepare(
+            f"UPDATE attempt_text_marks SET next_try_at = NULL WHERE {_OPEN} AND next_try_at IS NOT NULL"
+        ).run()
 
     async def save_mark(
-        self, mark: MarkToSave, call: tuple[str, Settlement] | None = None, key_mark: KeyMark | None = None
+        self, mark: MarkToSave, call: tuple[str, Settlement] | None = None, key_mark: KeyMark | None = None,
+        endpoint: EndpointOk | None = None,
     ) -> None:
         """Save one answer's mark: the only writer of a written mark (ADR 0029).
 
@@ -588,17 +846,20 @@ class D1EvaluationRepository:
         the rows and never added to, marks of one attempt saved at the same time, in any
         order, leave a score equal to the sum of the stored rows.
 
-        ``call`` settles the model call that produced the mark (freeing its slot) and
-        ``key_mark`` clears its key's mark, in the same transaction."""
+        ``call`` settles the model call that produced the mark (freeing its slot),
+        ``key_mark`` clears its key's mark and ``endpoint`` ends its endpoint's failures,
+        in the same transaction."""
         m = mark
         statements = []
         if call is not None:
             statements.append(self._settle(*call))
         if key_mark is not None:
             statements.append(self._mark_key(key_mark))
+        if endpoint is not None:
+            statements.append(self._endpoint_ok(endpoint))
         statements.append(self._db.prepare(
             "UPDATE attempt_text_marks SET status = ?, level = ?, awarded = ?, feedback = ?, reason = ?, "
-            "provider = ?, model = ?, claim = NULL, claimed_at = NULL, marked_at = ? "
+            "provider = ?, model = ?, claim = NULL, claimed_at = NULL, marked_at = ?, next_try_at = NULL "
             "WHERE attempt_id = ? AND attempt_question_id = ? AND claim = ? AND status = ?"
         ).bind(
             m.status, m.level if m.status == MARKED else None, m.awarded if m.status == MARKED else 0,
@@ -613,16 +874,21 @@ class D1EvaluationRepository:
         ).bind(m.attempt_id, m.attempt_id, m.attempt_id))
         await self._db.batch(statements)
 
-    async def queue(self) -> tuple[int, int, dict[str, int]]:
-        """(answers awaiting, answers flagged, awaiting by reason)."""
+    async def queue(self) -> Queue:
+        """The written answers not yet marked, counted (``Queue``)."""
         rows = (await self._db.prepare(
-            "SELECT status, COALESCE(reason, 'not yet tried') AS reason, COUNT(*) AS n "
-            "FROM attempt_text_marks WHERE status IN (?, ?) GROUP BY status, reason"
+            "SELECT status, failed_at IS NOT NULL AS failed, COALESCE(reason, 'not yet tried') AS reason, "
+            "COUNT(*) AS n FROM attempt_text_marks WHERE status IN (?, ?) "
+            "GROUP BY status, failed_at IS NOT NULL, reason"
         ).bind(AWAITING, FLAGGED).all()).results
-        awaiting = sum(r["n"] for r in rows if r["status"] == AWAITING)
-        flagged = sum(r["n"] for r in rows if r["status"] == FLAGGED)
         reasons: dict[str, int] = {}
+        failed_reasons: dict[str, int] = {}
+        flagged = 0
         for r in rows:
-            if r["status"] == AWAITING:
-                reasons[r["reason"]] = reasons.get(r["reason"], 0) + r["n"]
-        return awaiting, flagged, reasons
+            if r["status"] == FLAGGED:
+                flagged += r["n"]
+            else:
+                into = failed_reasons if r["failed"] else reasons
+                into[r["reason"]] = into.get(r["reason"], 0) + r["n"]
+        return Queue(awaiting=sum(reasons.values()), failed=sum(failed_reasons.values()), flagged=flagged,
+                     reasons=reasons, failed_reasons=failed_reasons)

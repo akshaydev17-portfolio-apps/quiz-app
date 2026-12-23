@@ -45,14 +45,17 @@
 			]
 		}
 	],
-	// No scheduled job: the Worker has no `scheduled` handler. The list is empty, not left
-	// out, on purpose: a deploy whose configuration has no "triggers" leaves the Worker's
-	// existing cron triggers in place, and the `*/5 * * * *` trigger of the one test email
-	// (ADR 0027) was live. Deploying an empty list is what removes it (ADR 0028). Keep
-	// this block until a scheduled job is added again.
+	// One scheduled job: every minute the Worker's `scheduled` handler marks the written
+	// answers that are due (ADR 0030). With nothing due a run is one D1 read and no model
+	// call. A new or changed trigger can take up to 15 minutes to start firing.
+	// To stop it, deploy `"crons": []`, never a config without this block: a deploy whose
+	// configuration has no "triggers" leaves the Worker's existing cron triggers running
+	// (ADR 0028). Rolling this Worker back needs that same empty list deployed.
 	// https://developers.cloudflare.com/workers/configuration/cron-triggers/
 	"triggers": {
-		"crons": []
+		"crons": [
+			"* * * * *"
+		]
 	},
 	// Secrets, never "vars": each is set by the owner with `wrangler secret put NAME`
 	// and never lands in the repo or in GitHub (docs/deploy.md §C).

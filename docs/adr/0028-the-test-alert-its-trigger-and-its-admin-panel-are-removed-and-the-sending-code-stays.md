@@ -1,7 +1,13 @@
 # 28. The test alert, its cron trigger and its admin card are removed once the test passed; the sending code and the email layout stay
 
-Status: Accepted. Amends [ADR 0027](0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md)
+Status: Accepted (amended 2026-12-23 by [ADR 0030](0030-marking-runs-in-the-background-and-recovers-by-itself.md)). Amends [ADR 0027](0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md)
 Date: 2026-12-23
+
+Amended: the Worker has a scheduled job again, for marking written answers, and
+`wrangler.jsonc` holds the cron trigger `* * * * *`. It sends no email. Where the text
+below says the Worker has no scheduled job and the list of triggers is empty, it is the
+record as it was decided; ADR 0030 says what exists now. The rule it gives still holds:
+to remove a trigger, deploy `"crons": []`, never a configuration without `triggers`.
 
 ## Context
 

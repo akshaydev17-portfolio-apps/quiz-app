@@ -13,14 +13,18 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-#: Response headers kept, for the request id logged with each call. Nothing else is kept.
+#: Response headers kept, for the request id logged with each call.
 REQUEST_ID_HEADERS = ("request-id", "x-amzn-requestid", "apim-request-id")
+#: How long the provider asks callers to wait before the next request (on a 429, ADR 0030).
+RETRY_AFTER_HEADER = "retry-after"
+#: Every response header kept. Nothing else is.
+KEPT_HEADERS = (*REQUEST_ID_HEADERS, RETRY_AFTER_HEADER)
 
 
 @dataclass(frozen=True)
 class HttpResponse:
     status: int
-    headers: dict[str, str]   # lowercased names; only those in REQUEST_ID_HEADERS are kept
+    headers: dict[str, str]   # lowercased names; only those in KEPT_HEADERS are kept
     text: str
 
 
@@ -41,7 +45,7 @@ async def urllib_send(method: str, url: str, headers: dict, body: str | None, ti
                 status, raw, got = response.status, response.read(), response.headers
         except urllib.error.HTTPError as e:
             status, raw, got = e.code, e.read(), e.headers
-        kept = {h: got.get(h) for h in REQUEST_ID_HEADERS if got.get(h)}
+        kept = {h: got.get(h) for h in KEPT_HEADERS if got.get(h)}
         return HttpResponse(status, kept, raw.decode("utf-8", "replace"))
 
     return await asyncio.get_running_loop().run_in_executor(None, call)

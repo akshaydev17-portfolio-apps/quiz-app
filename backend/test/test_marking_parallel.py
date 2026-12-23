@@ -2,6 +2,11 @@
 one attempt finish together, when two requests go for the same answer, and when more
 answers wait than a model endpoint may be called for at once.
 
+Marking runs in the background (ADR 0030): a submit's head start once the response has
+gone, the every-minute sweep, an admin re-run. Here a submit's head start runs before the
+request returns (no ``after`` is given), which changes when it runs and nothing else; what
+waits, pauses, recovers and is cut off is ``test_marking_recovery.py``'s subject.
+
 The backend is the real one, in this process, over a real SQLite database: the same ``Api``,
 services and SQL the Worker runs. Nothing of the store is mocked. Two kinds of "at the same
 time" are tested, because they fail differently:
@@ -65,7 +70,7 @@ from quiz_app.evaluators import (
     model_endpoint,
 )
 from quiz_app.models import MARKED
-from quiz_app.rubric import MAX_CALL_CHARS, TIMEOUT_S
+from quiz_app.rubric import TIMEOUT_S
 from quiz_app.services import evaluation
 from quiz_app.services.evaluation import (
     CALL_SUBREQUESTS,
@@ -74,6 +79,7 @@ from quiz_app.services.evaluation import (
     SLOT_LIMIT,
     SLOT_TRIES,
     SUBMIT_SUBREQUESTS,
+    SWEEP_SUBREQUESTS,
     EvaluationSettings,
 )
 from quiz_app.validation import QuestionImport
@@ -282,6 +288,15 @@ class Case(unittest.IsolatedAsyncioTestCase):
         finally:
             self.slot_waiters -= 1
 
+    async def a_turn(self, seconds: float) -> None:
+        """In place of the real wait, for a run the test does not steer: the answer asks
+        again as soon as the other tasks have had a turn."""
+        await asyncio.sleep(0)
+
+    def sweep(self, db=None):
+        """One tick of the every-minute trigger, as its own invocation."""
+        return self.invocation(db, sleep=self.a_turn).sweep()
+
     async def let_waiting_ask_again(self, how_many: int | None = None) -> None:
         """Wake answers waiting for a slot: ``how_many`` of them, or all there are."""
         for _ in range(self.slot_waiters if how_many is None else min(how_many, self.slot_waiters)):
@@ -300,10 +315,11 @@ class Case(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({r["model"]: r["n"] for r in rows}, mine)
         self.assertLessEqual(max(mine.values(), default=0), SLOT_LIMIT)
 
-    def invocation(self, db=None, sleep=None):
+    def invocation(self, db=None, sleep=None, after=None):
         return build_api(
             db or self.db, [ADMIN.email], self.clock, cipher=self.cipher, providers=self.providers(),
             send=self.send, settings=self.settings, log=self.logs.append, sleep=sleep or self.wait_for_slot,
+            after=after,
         )
 
     async def ok(self, api, method, path, body=None, ident=ADMIN, status=200):
@@ -351,6 +367,11 @@ class Case(unittest.IsolatedAsyncioTestCase):
     def submit(self, aid: str, who: Identity, api=None):
         return self.ok(api or self.invocation(), "POST", f"/attempts/{aid}/submit", None, who)
 
+    def close_only(self, aid: str, who: Identity):
+        """Submit, and lose the head start before it claims anything (as when the Worker is
+        cut off right after the response): the attempt is closed, every answer due at once."""
+        return self.ok(self.invocation(after=lambda work: work.close()), "POST", f"/attempts/{aid}/submit", None, who)
+
     async def idle(self) -> None:
         """Let every task run until each is waiting on something the test controls."""
         for _ in range(300):
@@ -361,7 +382,8 @@ class Case(unittest.IsolatedAsyncioTestCase):
 
     async def marks(self, aid: str) -> list[dict]:
         return await self.rows(
-            "SELECT m.status, m.awarded, m.reason, m.tries, m.claim, aq.prompt FROM attempt_text_marks m "
+            "SELECT m.status, m.awarded, m.reason, m.tries, m.claim, m.bad_replies, m.lost_calls, m.failed_at, "
+            "m.next_try_at, aq.prompt FROM attempt_text_marks m "
             "JOIN attempt_questions aq ON aq.id = m.attempt_question_id WHERE m.attempt_id = ? "
             "ORDER BY aq.prompt", aid)
 
@@ -480,25 +502,29 @@ class SaveTotalsTest(Case):
         self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + sum(levels))
         self.assertEqual({m["status"] for m in await self.marks(aid)}, {"marked"})
 
-    async def test_a_flag_and_a_failure_beside_marks_leave_the_total_the_sum_of_the_rows(self):
+    async def test_an_unusable_reply_and_a_failure_beside_marks_leave_the_total_the_sum_of_the_rows(self):
         await self.add_entry()
         sid = await self.publish(4)
         aid = await self.answer(sid, taker(0), [4, 3, 2, 1])
         prompts = [q.prompt for q in written(4)]
         request = asyncio.create_task(self.submit(aid, taker(0)))
         await self.idle()
-        self.first.end(prompts[2], EvaluatorReply("http_error", http_status=500))   # stays awaiting
+        self.first.end(prompts[2], EvaluatorReply("http_error", http_status=500))   # waits for the endpoint
         self.first.end(prompts[0])                                                   # marked 4
-        self.first.end(prompts[3], EvaluatorReply("ok", text="not a verdict", http_status=200))  # flagged 0
+        self.first.end(prompts[3], EvaluatorReply("ok", text="not a verdict", http_status=200))  # waits, counted
         self.first.end(prompts[1])                                                   # marked 3
         await request
-        self.assertEqual([(m["status"], m["awarded"]) for m in await self.marks(aid)],
-                         [("marked", 4), ("marked", 3), ("awaiting", 0), ("flagged", 0)])
+        # Neither is scored: a 0 here is the row's unset award, not a mark, and nothing is flagged.
+        self.assertEqual([(m["status"], m["awarded"], m["bad_replies"]) for m in await self.marks(aid)],
+                         [("marked", 4, 0), ("marked", 3, 0), ("awaiting", 0, 0), ("awaiting", 0, 1)])
         self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 7)
-        # The answer that failed is marked by the next submit, and the total follows.
+        # Once their waits are over, a sweep marks both, and the total follows.
         self.first.hold = False
-        await self.submit(aid, taker(0))
-        self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 9)
+        self.clock.advance(2 * 60_000)
+        await self.sweep()
+        self.assertEqual([(m["status"], m["awarded"]) for m in await self.marks(aid)],
+                         [("marked", 4), ("marked", 3), ("marked", 2), ("marked", 1)])
+        self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 10)
 
     async def test_a_save_writes_only_under_its_own_claim(self):
         await self.add_entry()
@@ -525,7 +551,8 @@ class OverlappingSavesTest(FileCase):
             who = taker(round_)
             aid = await self.answer(sid, who)
             await self.submit(aid, who, self.api)  # no evaluator yet: closed, every answer awaiting
-            claimed = await self.repo.claim("the-run", START, self.ANSWERS, aid)
+            # Taken as a re-run takes them: with no evaluator they wait for a later time.
+            claimed = await self.repo.claim("the-run", START, self.ANSWERS, aid, rerun=True)
             self.assertEqual(len(claimed), self.ANSWERS)
             levels = [shuffler.randrange(5) for _ in claimed]
 
@@ -583,14 +610,14 @@ class ClaimRaceTest(Case):
 
 class FailedRunTest(Case):
     """A run that fails part-way hands back every answer it claimed and has not marked, so
-    the next submit or re-run can take it at once."""
+    the next run can take it at once."""
 
-    CLOSE, CLAIM, ROUTING, FIRST_SAVE = range(4)   # the batches a submit sends, in order
+    CLOSE, CLAIM, ROUTING, FIRST_RESERVE = range(4)   # the batches a submit sends, in order
 
     async def assert_all_handed_back_then_marked(self, aids: list[str], statuses: list[str]) -> None:
         for aid in aids:
             self.assertEqual({(m["status"], m["claim"], m["reason"], m["tries"]) for m in await self.marks(aid)},
-                             {("awaiting", None, "not reached in this request", 0)})
+                             {("awaiting", None, "not reached in this run", 0)})
             self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX)
         self.assertEqual(self.first.calls, [])
         self.first.hold = False
@@ -615,16 +642,23 @@ class FailedRunTest(Case):
         self.assertIn("RuntimeError", self.logs[-1])
         await self.assert_all_handed_back_then_marked(aids, ["marked"] * 6)
 
-    async def test_a_submit_that_cannot_save_the_flag_of_an_answer_too_long_to_send(self):
+    async def test_a_submit_whose_first_reservation_cannot_be_written(self):
         await self.add_entry()
         aid = await self.answer(await self.publish(3), taker(0))
-        await self.db.prepare(
-            "UPDATE attempt_questions SET model_answer = ? WHERE id = "
-            "(SELECT MAX(attempt_question_id) FROM attempt_text_answers WHERE attempt_id = ?)"
-        ).bind("a" * (MAX_CALL_CHARS + 1), aid).run()
-        await self.submit(aid, taker(0), self.invocation(FailingD1(self.db, self.FIRST_SAVE)))
-        self.assertIn("RuntimeError", self.logs[-1])
-        await self.assert_all_handed_back_then_marked([aid], ["flagged", "marked", "marked"])
+        self.first.hold = False
+        await self.submit(aid, taker(0), self.invocation(FailingD1(self.db, self.FIRST_RESERVE)))
+        self.assertTrue(any("RuntimeError" in line for line in self.logs))
+        # The answer whose reservation failed made no call, and is handed back with the
+        # failure counted on it, so that whatever it was cannot repeat without end.
+        self.assertEqual(sorted((m["status"], m["claim"], m["reason"], m["tries"], m["lost_calls"])
+                                for m in await self.marks(aid)),
+                         [("awaiting", None, "provider error", 0, 1), ("marked", None, None, 1, 0),
+                          ("marked", None, None, 1, 0)])
+        self.assertEqual(len(self.first.calls), 2)
+        self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 2 * 2)
+        await self.ok(self.invocation(), "POST", "/admin/evaluations/rerun")
+        self.assertEqual({m["status"] for m in await self.marks(aid)}, {"marked"})
+        self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 3 * 2)
 
 
 class OverlappingClaimsTest(FileCase):
@@ -712,8 +746,12 @@ class CapTest(Case):
         self.assertEqual([(m["status"], m["tries"]) for m in await self.marks(aid)], [("marked", 1)] * 9)
 
     async def test_a_lone_attempt_never_competes_with_itself_however_long_its_calls_take(self):
+        # A head start starts no call later than 8 s after it began (the runtime ends it 30 s
+        # after the response); what it has not started by then is handed back, and the
+        # sweep marks it. Either way its own answers never ask for a slot they cannot get.
         await self.add_entry()
-        for n, durations in enumerate(([4.5] * 10, [17.4] * 10, [4.1, 17.4, 6, 9, 12, 5, 4.2, 17, 8, 4.3])):
+        cases = (([4.5] * 10, 10), ([17.4] * 10, 5), ([4.1, 17.4, 6, 9, 12, 5, 4.2, 17, 8, 4.3], 7))
+        for n, (durations, by_head_start) in enumerate(cases):
             with self.subTest(durations=durations):
                 [(aid, who)] = [(await self.answer(await self.publish(10), taker(n)), taker(n))]
                 stand_in_time, lasting = StandInTime(self.clock), iter(durations)
@@ -729,14 +767,25 @@ class CapTest(Case):
                 request = asyncio.create_task(self.submit(aid, who, self.invocation(sleep=wait_for_slot)))
                 await stand_in_time.pass_until_done(self.idle, request)
                 self.assertEqual(slot_waits, [])      # no reservation was ever refused for a full endpoint
+                self.assertEqual(sorted((m["status"], m["reason"] or "", m["tries"]) for m in await self.marks(aid)),
+                                 [("awaiting", "not reached in this run", 0)] * (10 - by_head_start)
+                                 + [("marked", "", 1)] * by_head_start)
+                self.assertEqual(self.first.peak, {"stand-in-model": SLOT_LIMIT})
+                if by_head_start == 10:
+                    self.assertAlmostEqual(stand_in_time.now, 2 * durations[0])   # two waves of five
+                sweep = asyncio.create_task(self.invocation(sleep=wait_for_slot).sweep())
+                await stand_in_time.pass_until_done(self.idle, sweep)
+                self.assertEqual(slot_waits, [])
                 self.assertEqual([(m["status"], m["reason"], m["tries"]) for m in await self.marks(aid)],
                                  [("marked", None, 1)] * 10)
                 self.assertEqual(self.first.peak, {"stand-in-model": SLOT_LIMIT})
                 self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 10 * 2)
-                if len(set(durations)) == 1:
-                    self.assertAlmostEqual(stand_in_time.now, 2 * durations[0])   # two waves of five
 
-    async def test_answers_beyond_the_five_wait_long_enough_to_be_marked_as_slots_free(self):
+    async def test_answers_beyond_the_five_wait_for_a_slot_while_their_head_start_has_time(self):
+        # Three head starts, twelve answers, calls of 4.5 s. Five go at once; the seven that
+        # found the endpoint full ask again at 5 s, when five slots are free. The two still
+        # refused would ask next at 10 s, past a head start's time: they are handed back,
+        # and the sweep marks them.
         await self.add_entry()
         attempts = await self.waiting(takers=3, answers=4)
         stand_in_time = StandInTime(self.clock)
@@ -746,53 +795,73 @@ class CapTest(Case):
                     for aid, who in attempts]
         await stand_in_time.pass_until_done(self.idle, *requests)
         self.assertEqual(self.first.peak, {"stand-in-model": SLOT_LIMIT})
+        marks = [m for aid, _ in attempts for m in await self.marks(aid)]
+        self.assertEqual(sorted((m["status"], m["tries"], m["reason"] or "") for m in marks),
+                         [("awaiting", 0, "all 5 marking slots busy")] * 2 + [("marked", 1, "")] * 10)
+        sweep = asyncio.create_task(self.invocation(sleep=stand_in_time.sleep).sweep())
+        await stand_in_time.pass_until_done(self.idle, sweep)
+        self.assertEqual(self.first.peak, {"stand-in-model": SLOT_LIMIT})
         for aid, _ in attempts:
             self.assertEqual([(m["status"], m["tries"]) for m in await self.marks(aid)], [("marked", 1)] * 4)
             self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 4 * 2)
 
-    async def test_an_answer_outwaits_the_longest_call_while_its_request_can_pay_to_ask(self):
-        # Every call takes the longest a call may. The answers that found the endpoint full
-        # ask for the fifth time after it has ended. Each refused ask spends one of the
-        # request's subrequests: with five answers waiting that long, two are left.
+    async def test_a_sweep_outwaits_the_longest_call_of_another_run(self):
+        # A head start holds all five slots with calls that take the longest a call may. A
+        # sweep that finds the endpoint full asks again every five seconds, and its fifth
+        # ask comes after those calls have ended. Each refused ask spends one of the
+        # sweep's subrequests, and it has room for all of them.
         await self.add_entry()
-        for answers, left_waiting in ((4, 0), (5, 2)):
-            with self.subTest(answers=answers):
-                attempts = await self.waiting(takers=2, answers=answers)
-                stand_in_time = StandInTime(self.clock)
-                self.first.hold = False
-                self.first.turn = lambda: stand_in_time.sleep(TIMEOUT_S)
-                requests = [asyncio.create_task(self.submit(aid, who, self.invocation(sleep=stand_in_time.sleep)))
-                            for aid, who in attempts]
-                await stand_in_time.pass_until_done(self.idle, *requests)
-                marks = [m for aid, _ in attempts for m in await self.marks(aid)]
-                self.assertEqual(sorted((m["status"], m["tries"], m["reason"] or "") for m in marks),
-                                 [("awaiting", 0, "all 5 marking slots busy")] * left_waiting
-                                 + [("marked", 1, "")] * (2 * answers - left_waiting))
-                for aid, _ in attempts:
-                    await self.assert_total_is_the_sum_of_the_stored_rows(aid)
+        sid = await self.publish(5)
+        stand_in_time = StandInTime(self.clock)
+        self.first.hold = False
+        self.first.turn = lambda: stand_in_time.sleep(TIMEOUT_S)
+        left_waiting = await self.answer(sid, taker(1))
+        await self.close_only(left_waiting, taker(1))
+        aid = await self.answer(sid, taker(0))
+        head_start = asyncio.create_task(self.submit(aid, taker(0), self.invocation(sleep=stand_in_time.sleep)))
+        await self.idle()
+        self.assertEqual(self.first.in_flight(), SLOT_LIMIT)
+        db = CountingD1(self.db)
+        sweep = asyncio.create_task(self.invocation(db, sleep=stand_in_time.sleep).sweep())
+        await stand_in_time.pass_until_done(self.idle, head_start, sweep)
+        self.assertAlmostEqual(stand_in_time.now, 20 + TIMEOUT_S)   # reserved at the fifth ask, at 20 s
+        for attempt in (aid, left_waiting):
+            self.assertEqual([(m["status"], m["tries"]) for m in await self.marks(attempt)], [("marked", 1)] * 5)
+            self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(attempt), CHOICE_MAX + 5 * 2)
+        self.assertEqual(self.first.peak, {"stand-in-model": SLOT_LIMIT})
+        # due, claim, routing; five answers refused four times each; five reserves and five saves.
+        self.assertEqual(db.subrequests + 5, 3 + 5 * 4 + 5 * CALL_SUBREQUESTS)
+        self.assertLessEqual(db.subrequests + 5, FREE_PLAN_SUBREQUESTS)
 
-    async def test_a_failed_call_frees_its_slot(self):
+    async def test_a_call_that_ends_badly_frees_its_slot(self):
         await self.add_entry()
         attempts = await self.waiting(takers=2, answers=4)
         requests = [asyncio.create_task(self.submit(aid, who)) for aid, who in attempts]
         await self.idle()
         self.assertEqual((self.first.in_flight(), self.slot_waiters), (SLOT_LIMIT, 3))
-        failures = [
-            EvaluatorReply("http_error", http_status=529),                # an error status
-            EvaluatorReply("network", usage_unknown=True),                # a timeout
-            EvaluatorReply("truncated", text="{", http_status=200),       # a reply cut off
-            EvaluatorReply("refusal", http_status=200),                   # a reply that marks nothing (flagged)
+        unusable = [
+            EvaluatorReply("truncated", text="{", http_status=200),          # a reply cut off
+            EvaluatorReply("refusal", http_status=200),                      # the model declined
+            EvaluatorReply("ok", text="not a verdict", http_status=200),     # no valid verdict
         ]
-        for n, failure in enumerate(failures):
-            with self.subTest(failure=failure.outcome):
-                self.first.end(0, failure)
+        for reply in unusable:
+            with self.subTest(reply=reply.outcome):
+                self.first.end(0, reply)
                 await self.idle()
                 self.assertEqual(self.first.in_flight(), SLOT_LIMIT - 1)
                 await self.assert_the_ledger_agrees(self.first)
                 # The slot it held is free: a waiting answer that asks again gets it.
                 await self.let_waiting_ask_again(1)
-                self.assertEqual(self.first.in_flight(), SLOT_LIMIT if n < 3 else SLOT_LIMIT - 1)
+                self.assertEqual(self.first.in_flight(), SLOT_LIMIT)
                 await self.assert_the_ledger_agrees(self.first)
+        # A call the provider fails, and one that times out, free their slots as well. They
+        # also pause the endpoint, so nothing new is reserved there (test_marking_recovery).
+        for n, failure in enumerate((EvaluatorReply("http_error", http_status=529),
+                                     EvaluatorReply("network", usage_unknown=True)), start=1):
+            self.first.end(0, failure)
+            await self.idle()
+            self.assertEqual(self.first.in_flight(), SLOT_LIMIT - n)
+            await self.assert_the_ledger_agrees(self.first)
         while self.first.in_flight():
             self.first.end(0)
             await self.idle()
@@ -800,53 +869,46 @@ class CapTest(Case):
         self.assertEqual(self.first.peak, {"stand-in-model": SLOT_LIMIT})
         self.assertEqual(await self.in_flight_in_ledger(), 0)
         marks = [m for aid, _ in attempts for m in await self.marks(aid)]
-        self.assertEqual(sorted(m["status"] for m in marks), ["awaiting"] * 3 + ["flagged"] + ["marked"] * 4)
+        self.assertEqual(sorted(m["status"] for m in marks), ["awaiting"] * 5 + ["marked"] * 3)
         self.assertEqual(sorted(m["reason"] for m in marks if m["status"] == "awaiting"),
-                         ["provider error", "provider error", "reply cut off"])
+                         ["invalid reply", "model declined", "provider error", "provider failing, marking paused",
+                          "reply cut off"])
         self.assertEqual({m["tries"] for m in marks}, {1})
+        self.assertEqual((sum(m["bad_replies"] for m in marks), sum(m["lost_calls"] for m in marks)), (3, 1))
+        self.assertEqual({m["failed_at"] for m in marks}, {None})
+        for aid, _ in attempts:
+            await self.assert_total_is_the_sum_of_the_stored_rows(aid)
 
-    async def test_a_call_passed_down_the_list_and_a_later_retry_each_take_a_slot(self):
-        # The first entry fails every call at once; each is passed to the second entry, at
-        # another endpoint, whose calls the test holds open.
+    async def test_a_call_passed_down_the_list_takes_a_slot_at_the_next_endpoint(self):
+        # The first entry's key is refused on every call; each call is passed to the second
+        # entry, at another endpoint, whose calls the test holds open.
         self.first.hold = False
-        self.first.answer = lambda request: EvaluatorReply("http_error", http_status=500)
-        self.second.answer = lambda request: EvaluatorReply("truncated", text="{", http_status=200)
+        self.first.answer = lambda request: EvaluatorReply("key_refused", http_status=401)
         await self.add_entry(FAKE, "first-model")
         await self.add_entry(OTHER, "second-model")
         attempts = await self.waiting(takers=2, answers=4)
-
-        async def both_submit() -> None:
-            requests = [asyncio.create_task(self.submit(aid, who)) for aid, who in attempts]
+        requests = [asyncio.create_task(self.submit(aid, who)) for aid, who in attempts]
+        await self.idle()
+        # Eight answers went for the first endpoint: five were sent, refused, and passed
+        # on; three found it full and wait.
+        self.assertEqual((len(self.first.calls), self.second.in_flight(), self.slot_waiters), (5, 5, 3))
+        await self.let_waiting_ask_again()
+        # Those three ask again: the key is marked by now, so they pass the first entry over
+        # with no call, and find the second endpoint full.
+        self.assertEqual((len(self.first.calls), self.second.in_flight(), self.slot_waiters), (5, 5, 3))
+        while self.second.in_flight():
+            self.second.end(0)
             await self.idle()
-            # Eight answers went for the first endpoint: five were sent and failed, and
-            # were passed on; three found it full and wait.
-            self.assertEqual((len(self.first.calls) % 8, self.second.in_flight(), self.slot_waiters), (5, 5, 3))
-            await self.let_waiting_ask_again()
-            # Those three were sent, failed, and now find the second endpoint full.
-            self.assertEqual((len(self.first.calls) % 8, self.second.in_flight(), self.slot_waiters), (0, 5, 3))
-            while self.second.in_flight():
-                self.second.end(0)
-                await self.idle()
-                await self.assert_the_ledger_agrees(self.first, self.second)
-                await self.let_waiting_ask_again(1)
-                await self.assert_the_ledger_agrees(self.first, self.second)
-            await asyncio.gather(*requests)
-            self.assertEqual(self.first.peak, {"first-model": SLOT_LIMIT})
-            self.assertEqual(self.second.peak, {"second-model": SLOT_LIMIT})
-
-        await both_submit()
+            await self.assert_the_ledger_agrees(self.first, self.second)
+            await self.let_waiting_ask_again(1)
+            await self.assert_the_ledger_agrees(self.first, self.second)
+        await asyncio.gather(*requests)
+        self.assertEqual(self.first.peak, {"first-model": SLOT_LIMIT})
+        self.assertEqual(self.second.peak, {"second-model": SLOT_LIMIT})
+        self.assertEqual((len(self.first.calls), len(self.second.calls)), (5, 8))
+        marks = [m for aid, _ in attempts for m in await self.marks(aid)]
+        self.assertEqual(sorted((m["status"], m["tries"]) for m in marks), [("marked", 1)] * 3 + [("marked", 2)] * 5)
         for aid, _ in attempts:
-            self.assertEqual([(m["status"], m["reason"], m["tries"]) for m in await self.marks(aid)],
-                             [("awaiting", "reply cut off", 2)] * 4)
-        # The retry: both people submit again. The same eight answers go down the same list
-        # and wait for slots like any other call.
-        self.second.answer = level_typed
-        self.first.peak.clear()
-        self.second.peak.clear()
-        await both_submit()
-        self.assertEqual((len(self.first.calls), len(self.second.calls)), (16, 16))
-        for aid, _ in attempts:
-            self.assertEqual([(m["status"], m["tries"]) for m in await self.marks(aid)], [("marked", 4)] * 4)
             self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 4 * 2)
 
     async def test_each_model_endpoint_has_its_own_five(self):
@@ -1121,9 +1183,9 @@ class _WatchedStatement:
 
 
 class OneWriterTest(Case):
-    """Every request of this test goes through ``WatchingD1``: submits whose calls mark,
-    flag and fail, in several finishing orders; a re-run; an attempt closed by a read; the
-    reads of results, history and the admin page; and "check now"."""
+    """Every invocation of this test goes through ``WatchingD1``: submits whose calls mark,
+    come back unusable and fail, in several finishing orders; a sweep; a re-run; an attempt
+    closed by a read; the reads of results, history and the admin page; and "check now"."""
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -1138,7 +1200,7 @@ class OneWriterTest(Case):
         sid = await self.publish(4, time_limit_minutes=5)
         prompts = [q.prompt for q in written(4)]
         replies = [None, EvaluatorReply("ok", text="not a verdict", http_status=200),
-                   EvaluatorReply("http_error", http_status=500), None]
+                   EvaluatorReply("truncated", text="{", http_status=200), None]
         attempts = []
         for n, order in enumerate(((0, 1, 2, 3), (3, 2, 1, 0), (2, 0, 3, 1))):
             aid = await self.answer(sid, taker(n), [4, 3, 2, 1], api=api)
@@ -1150,27 +1212,40 @@ class OneWriterTest(Case):
                 await self.idle()
             await request
             await self.ok(self.watched(), "GET", f"/attempts/{aid}/results", ident=taker(n))
-        # One more is left open past its deadline and closed by a read, then submitted.
+        # One whose call the provider fails: its endpoint pauses and its answer waits.
+        paused = await self.answer(sid, taker(8), [1, 1, 1, 1], api=api)
+        request = asyncio.create_task(self.submit(paused, taker(8), api=self.watched()))
+        await self.idle()
+        self.first.end(0, EvaluatorReply("http_error", http_status=503))
+        while self.first.in_flight():
+            self.first.end(0)
+            await self.idle()
+        await request
+        # One more is left open past its deadline and closed by a read; a sweep, by then
+        # past every wait, marks it with everything the calls above left.
         late = await self.answer(sid, taker(9), [2, 2, 2, 2], api=api)
         self.clock.advance(6 * 60_000)
         self.first.hold = False
         await self.ok(self.watched(), "GET", f"/attempts/{late}/results", ident=taker(9))
-        await self.submit(late, taker(9), api=self.watched())
-        # A re-run marks what the failed calls left, and the pages that only read are read.
+        await self.sweep(self.watch)
+        # A re-run finds nothing left, and the pages that only read are read.
         await self.ok(self.watched(), "POST", "/admin/evaluations/rerun")
         page = await self.ok(self.watched(), "GET", "/admin/evaluators")
         await self.ok(self.watched(), "POST", f"/admin/evaluators/keys/{page['keys'][0]['id']}/check")
-        for aid, who in attempts + [(late, taker(9))]:
+        everyone = attempts + [(paused, taker(8)), (late, taker(9))]
+        for aid, who in everyone:
             await self.ok(self.watched(), "GET", f"/attempts/{aid}/results", ident=who)
             await self.ok(self.watched(), "GET", "/attempts", ident=who)
         self.assertEqual(self.watch.broken, [])
-        # Sixteen answers: thirteen marked and three flagged, each written once.
-        self.assertEqual(self.watch.mark_writes, 16)
-        statuses = [m["status"] for aid in [aid for aid, _ in attempts] + [late] for m in await self.marks(aid)]
-        self.assertEqual(sorted(statuses), ["flagged"] * 3 + ["marked"] * 13)
+        # Twenty answers, each marked and written once: nothing is flagged, and an answer
+        # that waits is never written as a mark.
+        self.assertEqual(self.watch.mark_writes, 20)
+        statuses = [m["status"] for aid, _ in everyone for m in await self.marks(aid)]
+        self.assertEqual(statuses, ["marked"] * 20)
         self.assertGreater(self.watch.round_trips, 150)
         for aid, _ in attempts:
-            self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 4 + 0 + 2 + 1)
+            self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 4 + 3 + 2 + 1)
+        self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(paused), CHOICE_MAX + 4)
         self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(late), CHOICE_MAX + 8)
 
     async def test_the_watch_catches_a_mark_written_any_other_way(self):
@@ -1193,13 +1268,15 @@ class OneWriterTest(Case):
 # -- inside the Free plan's fifty subrequests ----------------------------------------------
 
 class SubrequestBudgetTest(Case):
-    """One model call costs a request three subrequests (the reserve, the call, the save),
-    and a Worker invocation on the Free plan may make fifty. These count what a submit and
-    a re-run really send to the database and to the endpoint. Reading the caller's identity
-    from Cloudflare Access (tried at most twice, and possibly a subrequest) is outside
-    what is counted here; five are left spare for it."""
+    """One model call costs a run three subrequests (the reserve, the call, the save), and a
+    Worker invocation on the Free plan may make fifty. These count what a submit with its
+    head start, a sweep and a re-run really send to the database and to the endpoint: a
+    head start runs in the submit's own invocation, after the response, so the two are
+    counted together. Reading the caller's identity from Cloudflare Access (tried at most
+    twice, and possibly a subrequest) is outside what is counted here; five are left spare
+    for it."""
 
-    SUBMIT_REST, RERUN_REST = 15, 6
+    SUBMIT_REST, SWEEP_REST, RERUN_REST = 14, 4, 6
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -1217,7 +1294,30 @@ class SubrequestBudgetTest(Case):
     def test_the_room_for_calls_leaves_the_rest_of_the_request_and_five_spare(self):
         self.assertEqual(CALL_SUBREQUESTS, 3)
         self.assertLessEqual(SUBMIT_SUBREQUESTS + self.SUBMIT_REST + 5, FREE_PLAN_SUBREQUESTS)
+        self.assertLessEqual(SWEEP_SUBREQUESTS + self.SWEEP_REST + 5, FREE_PLAN_SUBREQUESTS)
         self.assertLessEqual(RERUN_SUBREQUESTS + self.RERUN_REST + 5, FREE_PLAN_SUBREQUESTS)
+        # The ten answers a submit's invocation marks is ADR 0029's number, unchanged.
+        self.assertEqual(SUBMIT_SUBREQUESTS // CALL_SUBREQUESTS, 10)
+
+    async def test_a_sweep_marks_thirteen_answers_and_an_idle_one_makes_one_read(self):
+        await self.add_entry()
+        sid = await self.publish(14)
+        aid = await self.answer(sid, taker(0))
+        await self.close_only(aid, taker(0))
+        db = CountingD1(self.db)
+        await self.sweep(db)
+        calls = len(self.first.calls)
+        self.assertEqual(calls, SWEEP_SUBREQUESTS // CALL_SUBREQUESTS)
+        self.assertEqual(db.subrequests + calls, calls * CALL_SUBREQUESTS + self.SWEEP_REST - 1)  # nothing to hand back
+        self.assertLessEqual(db.subrequests + calls, FREE_PLAN_SUBREQUESTS)
+        self.assertEqual(sorted(m["status"] for m in await self.marks(aid)), ["awaiting"] + ["marked"] * 13)
+        db = CountingD1(self.db)
+        await self.sweep(db)                       # the next minute: the one that was left
+        self.assertEqual((db.subrequests, len(self.first.calls)), (3 + 2, 14))
+        self.assertEqual({m["status"] for m in await self.marks(aid)}, {"marked"})
+        db = CountingD1(self.db)
+        await self.sweep(db)                       # and with nothing due
+        self.assertEqual((db.subrequests, len(self.first.calls)), (1, 14))
 
     async def test_a_submit_marks_ten_answers_and_leaves_the_rest_awaiting(self):
         await self.add_entry()
@@ -1229,11 +1329,12 @@ class SubrequestBudgetTest(Case):
         self.assertLessEqual(total, FREE_PLAN_SUBREQUESTS)
         marks = await self.marks(aid)
         self.assertEqual(sorted(m["status"] for m in marks), ["awaiting"] * 4 + ["marked"] * 10)
-        # The four it had no room for were never claimed, tried or given a reason.
-        self.assertEqual({(m["claim"], m["reason"], m["tries"]) for m in marks if m["status"] == "awaiting"},
-                         {(None, None, 0)})
+        # The four it had no room for were never claimed, tried or given a reason: they are
+        # due, and the next sweep takes them (test_marking_recovery).
+        self.assertEqual({(m["claim"], m["reason"], m["tries"], m["next_try_at"]) for m in marks
+                          if m["status"] == "awaiting"}, {(None, None, 0, None)})
         self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 10 * 2)
-        # The next submit of the attempt marks them: nothing was lost.
+        # So does another submit of the attempt: nothing was lost.
         total, calls = await self.counted("POST", f"/attempts/{aid}/submit", taker(0))
         self.assertEqual(calls, 4)
         self.assertLessEqual(total, FREE_PLAN_SUBREQUESTS)
@@ -1259,7 +1360,7 @@ class SubrequestBudgetTest(Case):
         self.assertEqual(await shown(), (so_far, 1))     # shown as waiting, not as a 0
 
         got = await self.ok(self.invocation(), "POST", "/admin/evaluations/rerun")
-        self.assertEqual(got, {"attempts_tried": 1, "still_awaiting": 0})
+        self.assertEqual(got, {"attempts_tried": 1, "still_awaiting": 0, "unmarked": 0})
         self.assertEqual([(m["prompt"], m["status"], m["awarded"], m["tries"]) for m in await self.marks(aid)],
                          [(prompt, "marked", level, 1) for prompt, level in sorted(worth.items())])
         self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + sum(levels))
@@ -1267,12 +1368,13 @@ class SubrequestBudgetTest(Case):
         self.assertEqual(len(self.first.calls), 11)
 
     async def test_an_answer_starts_only_while_there_is_room_for_its_whole_walk(self):
-        # Two entries that fail before one that answers: an answer needs three calls. Were
-        # every claimed answer started regardless, ten calls would go to the two that fail
-        # and nothing would be marked.
-        self.first.answer = lambda request: EvaluatorReply("http_error", http_status=500)
-        await self.add_entry(FAKE, "first-model")
-        await self.add_entry(FAKE, "second-model")
+        # Two entries whose keys are refused before one that answers: until the refusals
+        # have marked those keys, an answer needs three calls. Were every claimed answer
+        # started regardless, ten calls would go to the two that refuse and nothing would
+        # be marked.
+        self.first.answer = lambda request: EvaluatorReply("key_refused", http_status=401)
+        await self.add_entry(FAKE, "first-model", label="first key")
+        await self.add_entry(FAKE, "second-model", label="second key")
         await self.add_entry(OTHER, "third-model")
         sid = await self.publish(14)
         aid = await self.answer(sid, taker(0))
@@ -1283,7 +1385,7 @@ class SubrequestBudgetTest(Case):
         marks = await self.marks(aid)
         self.assertEqual({m["claim"] for m in marks}, {None})          # every claimed answer was handed back
         self.assertEqual(sorted((m["status"], m["tries"], m["reason"]) for m in marks if m["tries"] or m["reason"]),
-                         [("awaiting", 0, "not reached in this request")] * 7 + [("marked", 3, None)] * 3)
+                         [("awaiting", 0, "not reached in this run")] * 7 + [("marked", 3, None)] * 3)
         self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 2 * 3)
 
     async def test_once_an_entry_has_answered_the_room_is_kept_only_as_far_as_it(self):
@@ -1300,16 +1402,16 @@ class SubrequestBudgetTest(Case):
         self.assertEqual(sorted(m["status"] for m in await self.marks(aid)), ["awaiting"] * 4 + ["marked"] * 10)
 
     async def test_a_list_longer_than_the_room_is_still_tried_from_the_top(self):
-        self.first.answer = lambda request: EvaluatorReply("http_error", http_status=500)
+        self.first.answer = lambda request: EvaluatorReply("key_refused", http_status=401)
         for n in range(12):
-            await self.add_entry(FAKE, f"model-{n}")
+            await self.add_entry(FAKE, f"model-{n}", label=f"key {n}")
         sid = await self.publish(2)
         aid = await self.answer(sid, taker(0))
         total, calls = await self.counted("POST", f"/attempts/{aid}/submit", taker(0))
         self.assertEqual(calls, SUBMIT_SUBREQUESTS // CALL_SUBREQUESTS)
         self.assertLessEqual(total, FREE_PLAN_SUBREQUESTS)
         self.assertEqual(sorted((m["status"], m["tries"], m["reason"]) for m in await self.marks(aid)),
-                         [("awaiting", 0, "not reached in this request"), ("awaiting", 10, "provider error")])
+                         [("awaiting", 0, "not reached in this run"), ("awaiting", 10, "key refused by provider")])
 
     async def test_a_rerun_marks_twelve_answers_of_any_attempts(self):
         sid = await self.publish(5)
@@ -1328,7 +1430,7 @@ class SubrequestBudgetTest(Case):
         self.assertEqual([sum(m["status"] == "marked" for m in await self.marks(aid)) for aid in attempts],
                          [5, 5, 2, 0])
         got = await self.ok(self.invocation(), "POST", "/admin/evaluations/rerun")
-        self.assertEqual(got, {"attempts_tried": 2, "still_awaiting": 0})
+        self.assertEqual(got, {"attempts_tried": 2, "still_awaiting": 0, "unmarked": 0})
 
     async def test_an_attempt_with_nothing_awaiting_costs_a_submit_one_query(self):
         await self.add_entry()
@@ -1336,7 +1438,7 @@ class SubrequestBudgetTest(Case):
         aid = await self.answer(sid, taker(0))
         await self.submit(aid, taker(0))
         total, calls = await self.counted("POST", f"/attempts/{aid}/submit", taker(0))
-        self.assertEqual((total, calls), (2 + 1 + 1 + 1, 0))  # who, the attempt, the empty claim, the attempt
+        self.assertEqual((total, calls), (2 + 1 + 1, 0))  # who, the attempt, the empty claim
 
 
 if __name__ == "__main__":

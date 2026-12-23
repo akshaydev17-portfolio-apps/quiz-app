@@ -17,7 +17,7 @@ from __future__ import annotations
 from js import AbortSignal, Object, fetch  # type: ignore[import-not-found]
 from pyodide.ffi import to_js  # type: ignore[import-not-found]
 
-from .transport import REQUEST_ID_HEADERS, HttpResponse
+from .transport import KEPT_HEADERS, HttpResponse
 
 
 async def worker_send(method: str, url: str, headers: dict, body: str | None, timeout_s: float) -> HttpResponse:
@@ -28,5 +28,5 @@ async def worker_send(method: str, url: str, headers: dict, body: str | None, ti
     text = await response.text()
     # Headers.has, not a None check on get(): over the FFI a missing header's JS null
     # arrives as pyodide's `jsnull`, not None (seen in workerd), and would read "jsnull".
-    kept = {name: str(response.headers.get(name)) for name in REQUEST_ID_HEADERS if response.headers.has(name)}
+    kept = {name: str(response.headers.get(name)) for name in KEPT_HEADERS if response.headers.has(name)}
     return HttpResponse(int(response.status), kept, str(text))

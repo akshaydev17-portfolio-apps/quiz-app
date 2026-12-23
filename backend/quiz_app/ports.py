@@ -16,6 +16,7 @@ from .models import (
     TextMark,
     TopicInfo,
     User,
+    WrittenStanding,
 )
 from .set_changes import SetChange
 from .validation import QuestionImport, SetImport
@@ -217,8 +218,9 @@ class AttemptRepository(ABC):
         """How each subjective question of a marked attempt stands; empty for any other."""
 
     @abstractmethod
-    async def awaiting_by_attempt(self, email: str) -> dict[str, int]:
-        """Written answers still awaiting evaluation, per attempt id of the person's."""
+    async def written_standing(self, email: str) -> dict[str, WrittenStanding]:
+        """The person's written answers that have no mark, per attempt id: still awaiting
+        evaluation, and "couldn't be marked". Absent when an attempt has none."""
 
     @abstractmethod
     async def for_user(self, email: str) -> list[Attempt]:

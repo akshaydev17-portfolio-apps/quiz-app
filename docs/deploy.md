@@ -202,10 +202,12 @@ each one unit however many entries it tries), `EVAL_GLOBAL_DAILY_LIMIT` (300 for
 site) and `EVAL_DEFAULT_MONTHLY_CAP_USD` (5, the cap prefilled for a new entry).
 Change them there and deploy.
 
-Once a key and an entry exist, press **Re-run awaiting evaluations** on the same
-page to mark what waited. One press marks a limited number of answers
-([ADR 0029](adr/0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md));
-press it again while any still wait.
+Once a key and an entry exist, answers that waited are marked by themselves: saving
+a key, an entry or a cap makes them due, and the Worker's scheduled job marks up to
+13 a minute ([ADR 0030](adr/0030-marking-runs-in-the-background-and-recovers-by-itself.md)).
+**Re-run awaiting evaluations** on the same page does the same at once, up to 12
+answers a press, and is the only thing that tries an answer that "couldn't be marked"
+again.
 
 **Rotating a key**: make the new key at the provider, **Replace** it on the admin
 page, press **Check now**, then disable the old key at the provider. **A suspected
@@ -230,10 +232,17 @@ The app sends no email yet, and no receiving address is in the repo. The binding
 that sends through it and the shared email layout are kept for the emails it will send
 ([ADR 0028](adr/0028-the-test-alert-its-trigger-and-its-admin-panel-are-removed-and-the-sending-code-stays.md)).
 
-The same file declares `"triggers": {"crons": []}`: the Worker has no scheduled job. The
-empty list is deliberate. A deploy whose configuration has no `triggers` leaves the
-Worker's existing cron triggers in place, so the list stays, empty, until a scheduled job
-is added again.
+The same file declares `"triggers": {"crons": ["* * * * *"]}`: every minute Cloudflare
+calls the Worker's `scheduled` handler, which marks the written answers that are due
+([ADR 0030](adr/0030-marking-runs-in-the-background-and-recovers-by-itself.md)). With
+nothing due a run is one database read. A new or changed trigger can take up to 15
+minutes to start after a deploy.
+
+**To stop the scheduled marking, deploy `"triggers": {"crons": []}`.** Do not delete the
+`triggers` block: a deploy whose configuration has none leaves the Worker's existing cron
+triggers in place. This applies to a rollback too. With the trigger off, a submit still
+marks up to 10 answers after its response and the admin re-run still works; nothing else
+picks up a waiting answer.
 
 ## D. Deploy
 
@@ -299,7 +308,7 @@ themes (`npm run test:overflow`). On
 `main`, after the tests pass, two jobs run under `environment: production`:
 **Deploy API** (Access check, secrets check, D1 reachability check,
 `d1 migrations apply`, `pywrangler deploy`, which also deploys the Worker's email
-binding and its empty list of cron triggers with the same token) and **Deploy Frontend** (Access
+binding and its cron trigger with the same token) and **Deploy Frontend** (Access
 check, `npm run build`, `wrangler deploy`). The Access check runs first in
 each job, right after checkout. Both jobs run the same script,
 `.github/scripts/access_check.py`; the test job runs its fixtures
@@ -387,6 +396,10 @@ cryptography`; a dev-only dependency, the Worker uses Web Crypto) under
 `KEY_ENCRYPTION_KEY` from the server's environment, or under a key made at start,
 which loses stored keys on restart. For a real provider, use a separate dev key with
 a tiny spend limit, never the production key. Tests always use the fake.
+
+The local server marks in the background as the Worker does: after the submit's
+response, and from a sweep on a thread every `SWEEP_SECONDS` (default 60; `0` switches
+it off, and then only a submit or the admin re-run marks).
 
 Frontend, pointed at that server:
 
@@ -529,7 +542,8 @@ This confirms Python `None` binds as D1 `NULL`.
 Worker's `fetch`.** With `KEY_ENCRYPTION_KEY` set (§C), add a key and an entry on
 `/quiz/admin` → AI evaluators and press **Check now**: it must read *working*. Then
 take a set with a subjective question, type an answer and submit. The results page
-must show *AI-marked · N/4* with feedback, and the evaluator page a few cents or
+opens at once with the answer *Awaiting evaluation*; reload it after a few seconds and
+it must show *AI-marked · N/4* with feedback, and the evaluator page a few cents or
 less spent. This confirms `backend/quiz_app/worker_crypto.py` (AES-GCM through
 `crypto.subtle`) and the `js.fetch` call in `backend/quiz_app/worker_http.py`
 (outbound `fetch` from a Python Worker, through the FFI, with an
@@ -541,3 +555,18 @@ answer that stays *awaiting evaluation* has its reason on the admin page:
 `provider error` with no request reaching the provider points at `worker_http.py`;
 the Worker's logs hold one `evaluation_call` line per call
 (status, request id, model, tokens, latency, never the prompt or the key).
+
+**(i) Marking goes on after the response, and the scheduled job finishes it.** Not yet
+seen on Cloudflare with the app's own code
+([ADR 0030](adr/0030-marking-runs-in-the-background-and-recovers-by-itself.md), "What is
+not covered"). Submit an attempt with 11 or more written answers and leave the page.
+Within about two minutes every answer must be marked, the first ten within seconds of
+the submit and the rest at the next minute, with nobody pressing anything. The Worker's
+logs show the scheduled runs (`wrangler tail`, or Workers → the Worker → Logs).
+
+*If not:* answers that stay *awaiting* carry their reason on the admin page. `marking
+run cut off` means runs are being ended by the runtime before they finish (the CPU or
+subrequest limit). Answers that stay `not yet tried`, or `not reached in this run`, for
+more than a few minutes were never taken by a scheduled run, so the trigger is not
+firing: check Workers → the Worker → Settings → Trigger Events for `* * * * *`, and
+allow 15 minutes after a deploy.
