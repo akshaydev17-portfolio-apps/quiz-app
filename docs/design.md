@@ -145,7 +145,7 @@ Design notes:
 | Time left is **computed by the server** wherever it is displayed | A paused attempt's `deadline_at` may already be in the past (the clock only extends on resume), so anything deriving a remainder from the deadline alone reads zero. The topics card carries `remaining_ms`, not `deadline_at`, for exactly this reason. |
 | Partial unique index: one `in_progress` attempt per (set, user) | Pressing "Start" twice, or in two tabs, resumes the same attempt instead of creating a second one. |
 | `attempt_selections` is one row per ticked option | Multi-select needs no JSON column. Saving an answer is a delete-then-insert of that question's rows in one D1 `batch()`. |
-| A **subjective** question (`kind = 'subjective'`) has no options and an authored `model_answer`; the solver's typed answer is one `attempt_text_answers` row | Typed answers get their own table because `attempt_selections` is keyed and foreign-keyed by option. Saving replaces the row; blank text deletes it. The importer accepts `"type": "subjective"` with a required `model_answer`, optional `key_points` and no `options` or `points`; the take page answers it in a text box, and the admin editor switches a question between choice and subjective. How it is marked, and the `attempt_text_marks` and `evaluation_calls` tables, are ADR 0010; the `evaluator_keys` and `evaluator_entries` tables are ADR 0011; when a waiting answer is tried again (`next_try_at`, `bad_replies`, `lost_calls`, `cut_offs`, `failed_at`) and the `evaluation_endpoints` table of paused model endpoints are ADR 0030. |
+| A **subjective** question (`kind = 'subjective'`) has no options and an authored `model_answer`; the solver's typed answer is one `attempt_text_answers` row | Typed answers get their own table because `attempt_selections` is keyed and foreign-keyed by option. Saving replaces the row; blank text deletes it. The importer accepts `"type": "subjective"` with a required `model_answer`, optional `key_points` and no `options` or `points`; the take page answers it in a text box, and the admin editor switches a question between choice and subjective. How it is marked, and the `attempt_text_marks` and `evaluation_calls` tables, are ADR 0010; the `evaluator_keys` and `evaluator_entries` tables are ADR 0011; when a waiting answer is tried again (`next_try_at`, `bad_replies`, `lost_calls`, `cut_offs`, `failed_at`) and the `evaluation_endpoints` table of paused model endpoints are ADR 0030; its taker's retries of the day (`retry_day`, `retry_count`) are ADR 0032. |
 | `scheduled_test_alert` holds at most one row (`CHECK (id = 1)`): `send_id`, `started_at`, `outcome` (`accepted`, `failed` or NULL), `finished_at`, `message_id`, `error` | No code reads or writes it. It is the record of the one test email the live Worker's scheduled job sent on 2026-12-23 (ADR 0027); the code that used it is removed and the table and its row are left in place (ADR 0028). |
 | `attempt_results` is written **once**, at grading | Scores never move afterwards, even if an author later edits the question. |
 | An attempt **owns its paper**: `attempt_questions`/`attempt_options` are copied at start | Editing or deleting a set must never rewrite a solver's record. Everything after "start" reads the paper, never `questions`/`options`, so the live set can change freely. `source_*_id` is provenance only, deliberately without a foreign key. |
@@ -372,7 +372,9 @@ provisional while any answer is awaiting or couldn't be marked (`awaiting_count`
 `awarded_points` (`null` unless marked), `evaluation`, `marking_status` (for an answer
 without a mark, which of five it is: `being_marked`, `not_set_up`, `paused`,
 `limit_reached` or `could_not_be_marked`, read from the stored marking state when asked;
-[ADR 0031](adr/0031-a-written-answer-without-a-mark-says-which-of-five-statuses-it-is-in.md)), `feedback`, the solver's
+[ADR 0031](adr/0031-a-written-answer-without-a-mark-says-which-of-five-statuses-it-is-in.md)), `ask_again` (for an `unmarked` answer, the retries
+its taker has left today and when they return, else `null`;
+[ADR 0032](adr/0032-an-answer-that-couldnt-be-marked-can-be-set-to-be-marked-again.md)), `feedback`, the solver's
 `text_answer`, and the `model_answer` when `reveal_answers` is on; never which provider
 or model marked it. One call per written answer, at most five at a time per model
 endpoint, each mark saved on its own with `score` re-totalled from the stored rows
@@ -395,7 +397,9 @@ is tried again once an hour while an answer waits for it. With no entry, a reach
 or a daily limit, no call is made and the answer is looked at again within the hour, or
 at once when the admin saves a key, an entry or a cap, which also revives an answer that
 couldn't be marked because its calls were lost. The admin re-run does the same on
-a click and also takes answers that couldn't be marked.
+a click and also takes answers that couldn't be marked. A retry, by the answer's taker
+or an admin, makes one such answer due again, and marking takes it like any other
+([ADR 0032](adr/0032-an-answer-that-couldnt-be-marked-can-be-set-to-be-marked-again.md)).
 An attempt started before written answers were marked (`subjective_marks` `NULL`) keeps
 them unmarked: they add nothing to its score or `max_score`, and results show `points`,
 `awarded_points` and `evaluation` as `null`. Such an attempt on a set of only subjective

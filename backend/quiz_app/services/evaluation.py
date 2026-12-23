@@ -700,10 +700,12 @@ class EvaluationService:
         use (``marking_now``): the answer would only wait, and refusing costs the taker no
         retry. Unlike a status, it counts a marked key whose hourly test call is due as
         usable: the head start makes that call with a retried answer, and if the key is
-        still refused the retry is used and the answer waits. That read and the write are two steps, so marking may stop in between, and
-        each answer is judged alone, so a cap with room for one call lets through every
-        answer that would fit alone; the retry is then counted and the answer waits like
-        any other. An admin's retry is accepted whatever marking could do now, has no daily
+        still refused the retry is used and the answer waits.
+
+        That read and the write are two steps, so marking may stop in between, and each
+        answer is judged alone, so a cap with room for one call lets through every answer
+        that would fit alone; the retry is then counted and the answer waits like any
+        other. An admin's retry is accepted whatever marking could do now, has no daily
         count and leaves the taker's alone; ``Retried.waits_for`` says why the answer will
         wait. An answer too long to send is refused for both: no retry changes that.
 
