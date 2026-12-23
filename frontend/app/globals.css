@@ -196,6 +196,11 @@ textarea.written:disabled { opacity: .55; cursor: not-allowed; }
 .answer-block.model { border-left-color: var(--ok); background: color-mix(in oklab, var(--ok) 7%, var(--card)); }
 .answer-block.model .lab { color: var(--ok); }
 .answer-block.model > div:last-child { font-size: 1rem; }
+/* A model answer with a long unbroken string (a URL, a token, a line with no spaces) breaks it
+   instead of running past the card and the page, at every width. Its own box may shrink below
+   that string, so a fenced block inside it scrolls instead of widening it. */
+.answer-block.model { min-width: 0; overflow-wrap: anywhere; }
+.answer-block.model > div:last-child { min-width: 0; }
 /* On a phone, quiz Markdown (prompts, options, explanations) never widens its card
    or the page: the flex items may shrink below their longest line, so a fenced block
    scrolls inside them, and a long unbroken word or URL breaks instead of running past
@@ -314,6 +319,29 @@ pre code, pre code.hljs { display: block; overflow: visible; background: none; p
 .view-foot a.btn { margin-left: auto; }
 .banner { font-family: var(--mono); font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--danger);
           border-left: 2px solid var(--danger); padding: var(--s1) var(--s3); margin-bottom: var(--s4); }
+/* marking alerts (ADR 0033): under the masthead, one per quiz and kind of problem. The words on
+   the left, the link to the results and Dismiss on the right; on a phone the two buttons go
+   under the words, side by side, each tall enough to tap. The link is an <a> and Dismiss a
+   <button>: a button keeps the browser's own line height ("normal") where a.btn has 1.1, which
+   set "Dismiss" about two thirds of a pixel lower in a box of the same height. Both are laid
+   out the same way here, so the two texts sit on one line. */
+.alerts { display: grid; gap: var(--s2); margin-bottom: var(--s5); }
+.alert { display: flex; align-items: center; gap: var(--s3) var(--s4); padding: var(--s3) var(--s4);
+         border: 1px solid var(--rule-2); border-left: 3px solid var(--warn); border-radius: 4px;
+         background: color-mix(in oklab, var(--warn) 7%, var(--card)); }
+.alert.could_not_be_marked { border-left-color: var(--danger); background: color-mix(in oklab, var(--danger) 6%, var(--card)); }
+.alert-body { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.alert-body p { margin: 2px 0 0; font-size: 1rem; line-height: 1.5; color: var(--body); }
+.alert-body strong { font-weight: 600; color: var(--ink); }
+.alert .alert-label { display: block; color: var(--warn); }
+.alert.could_not_be_marked .alert-label { color: var(--danger); }
+.alert-actions { display: flex; flex: 0 0 auto; gap: var(--s2); }
+.alert-actions .btn { display: inline-flex; align-items: center; justify-content: center; line-height: 1.1;
+                      padding: .45rem .9rem; white-space: nowrap; }
+@media (max-width: 680px) {
+  .alert { flex-direction: column; align-items: stretch; }
+  .alert-actions .btn { flex: 1 1 0; min-height: 2.75rem; }
+}
 /* tables (history, admin): hairline rules, mono headers. Each sits in a .table-scroll,
    which scrolls sideways when the table is wider than the screen, so the page never does
    (on a phone, history is laid out as blocks instead: .table.attempts below). */

@@ -6,8 +6,13 @@ https://developers.cloudflare.com/workers/languages/python/
 
 It also has ``async def scheduled(self, controller, env, ctx)``, which the every-minute
 cron trigger in ``wrangler.jsonc`` calls with nobody signed in. All it does is one sweep of
-the written answers that are due for marking (ADR 0030).
+the written answers that are due for marking (ADR 0030), followed by the alerts that are
+due to their takers (ADR 0033).
 https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/
+
+The Worker sends those alerts' emails itself through its ``send_email`` binding, ``EMAIL``.
+``mail_templates`` is imported here, at start, so that loading Jinja and compiling the
+templates is not paid inside the scheduled run that sends (ADR 0027).
 
 Marking never holds up a response: a submit hands its head start to ``ctx.waitUntil``,
 which keeps the invocation alive for it after the response has gone, for 30 seconds at
@@ -20,6 +25,7 @@ import json
 
 from workers import Response, WorkerEntrypoint
 
+from . import mail_templates  # noqa: F401  (loaded at start; see the module's text)
 from .api import decode_body, response_headers
 from .auth import CloudflareAccessIdentity, parse_emails, request_path
 from .composition import build_api, settings_from
@@ -62,6 +68,7 @@ def _cipher(env):
 class Default(WorkerEntrypoint):
     def _api(self, after=None):
         from .worker_http import worker_send  # Worker-only: needs the js and pyodide modules
+        from .worker_mail import worker_mail  # Worker-only, for the same reason
 
         return build_api(
             self.env.DB,
@@ -70,6 +77,7 @@ class Default(WorkerEntrypoint):
             send=worker_send,
             settings=settings_from(lambda name: _setting(self.env, name)),
             after=after,
+            mail=worker_mail(self.env),
         )
 
     def _after_response(self):
@@ -106,8 +114,8 @@ class Default(WorkerEntrypoint):
         return _response(status, payload, response_headers(path, status))
 
     async def scheduled(self, controller, env=None, ctx=None):
-        """One tick of the cron trigger: one sweep of the written answers that are due. The
-        runtime passes all three arguments; the bindings are read from ``self.env``, as in
-        ``fetch``. The sweep contains its own failures, so a tick never ends in an error
-        that would be retried."""
+        """One tick of the cron trigger: one sweep of the written answers that are due, then
+        the alerts that are due. The runtime passes all three arguments; the bindings are
+        read from ``self.env``, as in ``fetch``. Both contain their own failures, so a tick
+        never ends in an error that would be retried."""
         await self._api().sweep()

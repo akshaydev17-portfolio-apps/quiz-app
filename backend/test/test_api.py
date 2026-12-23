@@ -740,6 +740,8 @@ SIGNED_IN_PROBES = [
     ("GET", "/attempts/abc/marking"),
     ("POST", "/attempts/abc/retry-marking"),
     ("POST", "/attempts/abc/answers/1/retry-marking"),
+    ("GET", "/alerts"),
+    ("POST", "/attempts/abc/alerts/paused/dismiss"),
     ("GET", "/admin/sets"),
     ("POST", "/admin/sets"),
     ("GET", "/admin/sets/1"),

@@ -207,7 +207,8 @@ subrequests, and every D1 query or batch is one
 (https://developers.cloudflare.com/workers/platform/limits/). A head start shares its
 invocation with the submit request, which with the run's own claim, routing read and
 hand-back makes 14 at most; a sweep's own are 4 (is anything due, claim, routing,
-hand-back); the rest of a re-run is 6 (``test_marking_parallel.SubrequestBudgetTest`` and
+hand-back), and the alerts after it add up to 5 (``alerts.ALERT_SUBREQUESTS``); the rest
+of a re-run is 6 (``test_marking_parallel.SubrequestBudgetTest`` and
 ``test_marking_recovery`` count them). A run claims no more answers than this pays for;
 when calls are passed down the list it runs out before every claimed answer is reached,
 and those are handed back, due at the next sweep."""

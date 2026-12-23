@@ -25,6 +25,7 @@ import { clearReauthFlag, handleSessionExpired } from '../../lib/session';
 import type { ChoiceResult, Marking, Me, Results, SubjectiveResult } from '../../lib/types';
 import Markdown from '../components/Markdown';
 import ModelAnswer from '../components/ModelAnswer';
+import MarkingAlerts from '../components/MarkingAlerts';
 import Masthead, { type Crumb } from '../components/Masthead';
 import SignInAgain from '../components/SignInAgain';
 
@@ -276,6 +277,7 @@ function ResultsView() {
     <div className="frame">
       <Masthead me={me} onSignOut={signOut} tail={TAIL} />
       {expired && <SignInAgain />}
+      <MarkingAlerts signedIn={!!me && !expired} open={attemptId} />
       {error && <div className="banner">{error}</div>}
       {!error && !expired && !results && <p className="mc">Loading…</p>}
       {results && (

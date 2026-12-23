@@ -1,0 +1,6 @@
+{#- An answer of a quiz, or several, couldn't be marked. -#}
+{%- extends "alert.html" -%}
+{%- block eyebrow -%}Couldn't be marked{%- endblock -%}
+{%- block heading -%}{{ count }} of your answers couldn't be marked{%- endblock -%}
+{%- block body -%}AI marking couldn't mark every answer in your quiz. Your answers are saved, and you can retry marking from your results where that's possible.{%- endblock -%}
+{%- block count_label -%}Couldn't be marked{%- endblock -%}

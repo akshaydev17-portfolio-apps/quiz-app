@@ -32,10 +32,10 @@
 	],
 	// The app's own email (ADR 0027). Sending needs no API token and no secret: the binding
 	// is the credential. The one sender it may use is fixed here, so no code path can send
-	// as anyone else. Recipients are not listed: the repo is public. On the Workers Free
-	// plan Cloudflare delivers only to addresses verified on the account. No "remote":
-	// `wrangler dev` sends nothing real. Nothing sends through it yet: the one test email
-	// is done, and the binding is kept for the emails the app will send (ADR 0028).
+	// as anyone else. Recipients are not listed: the repo is public, and the binding adds
+	// no limit on them. On the Workers Free plan Cloudflare delivers only to addresses
+	// verified on the account; on Workers Paid, to anyone. No "remote": `wrangler dev`
+	// sends nothing real. What sends through it is the alert to a quiz's taker (ADR 0033).
 	// https://developers.cloudflare.com/email-service/configuration/send-bindings/
 	"send_email": [
 		{
@@ -46,8 +46,9 @@
 		}
 	],
 	// One scheduled job: every minute the Worker's `scheduled` handler marks the written
-	// answers that are due (ADR 0030). With nothing due a run is one D1 read and no model
-	// call. A new or changed trigger can take up to 15 minutes to start firing.
+	// answers that are due (ADR 0030), then tells the takers who are owed an alert (ADR
+	// 0033). With neither to do a run is two D1 reads and no model call. A new or
+	// changed trigger can take up to 15 minutes to start firing.
 	// To stop it, deploy `"crons": []`, never a config without this block: a deploy whose
 	// configuration has no "triggers" leaves the Worker's existing cron triggers running
 	// (ADR 0028). Rolling this Worker back needs that same empty list deployed.

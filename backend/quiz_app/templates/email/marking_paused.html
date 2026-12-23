@@ -1,0 +1,6 @@
+{#- Marking has stopped before it finished a quiz. The words are the owner's own. -#}
+{%- extends "alert.html" -%}
+{%- block eyebrow -%}Marking paused{%- endblock -%}
+{%- block heading -%}{{ count }} of your answers {{ "isn't" if count == 1 else "aren't" }} marked yet{%- endblock -%}
+{%- block body -%}AI marking stopped before it finished your quiz. Your answers are saved, and they'll be marked automatically when it resumes.{%- endblock -%}
+{%- block count_label -%}Not marked{%- endblock -%}

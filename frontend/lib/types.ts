@@ -270,7 +270,18 @@ export type UnmarkedAnswer = {
   quiz: string; question_number: number; prompt: string;           // the start of the prompt, one line
   since: number;                                                   // when marking gave up on it
   reason: string | null; calls: number;                            // why, and after how many model calls
+  /** Too long to send to a model, which no retry can change: the list offers no retry for it. */
+  too_long?: boolean;
 };
+/**
+ * One alert a taker is shown as a banner (ADR 0033): which of their quizzes, what it is about,
+ * and how many of its answers that is right now.
+ */
+export type MarkingAlert = {
+  attempt_id: string; kind: 'paused' | 'could_not_be_marked';
+  quiz: string; answers: number;
+};
+export type MarkingAlerts = { alerts: MarkingAlert[] };
 export type EntryFields = { monthly_cap_usd: number | null; input_price_per_mtok: number; output_price_per_mtok: number };
 export type NewKey = { provider: string; label: string; fields: Record<string, string>;
   billing?: Record<string, string> | null };

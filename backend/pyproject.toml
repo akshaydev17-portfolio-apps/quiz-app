@@ -7,8 +7,9 @@ requires-python = ">=3.11"
 # these into the bundle (python_modules/) at deploy.
 #
 # Jinja renders the app's emails (quiz_app/mail_templates.py, ADR 0027). It is the
-# Worker's only dependency: nothing else in quiz_app imports a package, and nothing loads
-# that module until the app sends an email (ADR 0028), so local_server.py runs without it.
+# Worker's only dependency: nothing else in quiz_app imports a package. The Worker loads
+# that module at start (entry.py, ADR 0033); local_server.py has no mail binding, never
+# renders an email, and so runs without it.
 dependencies = [
   "jinja2>=3.1.6,<4",
 ]

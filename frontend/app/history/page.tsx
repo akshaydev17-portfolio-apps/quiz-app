@@ -8,6 +8,7 @@ import { canRetry, keepRefusals, RETRY_FAILED, RETRY_LABEL } from '../../lib/mar
 import { historyParts } from '../../lib/score';
 import { clearReauthFlag, handleSessionExpired } from '../../lib/session';
 import type { History, Me } from '../../lib/types';
+import MarkingAlerts from '../components/MarkingAlerts';
 import Masthead from '../components/Masthead';
 import SignInAgain from '../components/SignInAgain';
 
@@ -101,6 +102,7 @@ export default function HistoryPage() {
   return (
     <div className="frame">
       <Masthead me={me} onSignOut={signOut} tail={[{ label: 'History' }]} />
+      <MarkingAlerts signedIn={!!me && !expired} />
       <p style={{ marginBottom: 'var(--s4)' }}>
         <Link className="linkbtn" href="/">← All quizzes</Link>
       </p>

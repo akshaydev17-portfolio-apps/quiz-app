@@ -1,0 +1,38 @@
+{#- An alert to a quiz's taker (ADR 0033): the eyebrow that names the problem, the heading
+    that counts the answers, what it means, a card with the quiz, its score as it stands
+    and the count, and the button to that quiz's results. marking_paused.html and
+    could_not_be_marked.html fill the words; alert.txt is the same in plain text.
+
+    It says nothing about itself: no id, no time, no note on how or why it was sent. -#}
+{%- extends "layout.html" -%}
+{%- import "theme.html" as t -%}
+
+{%- block preheader -%}{{ self.heading() }}{%- endblock -%}
+
+{#- One row of the card. The last row's key is the message's own (`count_label`). -#}
+{%- macro row(key, first=false, last=false) -%}
+<tr{% if not first %} class="qr-row-next"{% endif %}>
+<td class="qr-key qr-muted" width="150" valign="top" style="{{ t.label }}width:150px;padding:15px 0 14px 20px;{% if not first %}border-top:1px solid {{ t.line }};{% endif %}">{% if last %}{{ self.count_label() }}{% else %}{{ key }}{% endif %}</td>
+<td class="qr-value qr-ink" valign="top" style="font-family:{{ t.serif }};font-size:17px;line-height:24px;color:{{ t.ink }};padding:12px 20px 12px 12px;{% if not first %}border-top:1px solid {{ t.line }};{% endif %}">{{ caller() }}</td>
+</tr>
+{%- endmacro -%}
+
+{%- block content %}
+<div class="qr-muted" style="{{ t.label }}margin:0 0 10px 0;">{% block eyebrow %}{% endblock %}</div>
+<h1 class="qr-title qr-ink" style="margin:0;font-family:{{ t.serif }};font-size:27px;line-height:33px;font-weight:600;letter-spacing:-0.3px;color:{{ t.ink }};">{% block heading %}{% endblock %}</h1>
+<p class="qr-ink" style="margin:14px 0 0 0;font-family:{{ t.serif }};font-size:17px;line-height:26px;color:{{ t.ink }};">{% block body %}{% endblock %}</p>
+
+<table role="presentation" class="qr-card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{{ t.card }}" style="margin:22px 0 0 0;background-color:{{ t.card }};border:1px solid {{ t.card_line }};border-radius:10px;border-collapse:separate;">
+{% call row("Quiz", first=true) %}{{ quiz }}{% endcall %}
+{% call row("Score so far") %}{{ score }}{% endcall %}
+{% call row("", last=true) %}{{ count }} written answer{{ "" if count == 1 else "s" }}{% endcall %}
+</table>
+
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:22px 0 0 0;">
+<tr>
+<td class="qr-button" align="center" bgcolor="{{ t.accent }}" style="background-color:{{ t.accent }};border-radius:5px;">
+<a href="{{ results_url }}" style="display:inline-block;padding:13px 24px;font-family:{{ t.mono }};font-size:14px;line-height:18px;letter-spacing:0.3px;color:{{ t.on_accent }};text-decoration:none;border-radius:5px;">See your results</a>
+</td>
+</tr>
+</table>
+{%- endblock -%}

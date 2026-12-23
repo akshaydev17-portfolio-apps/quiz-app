@@ -1,0 +1,1 @@
+{{ count }} answer{{ "" if count == 1 else "s" }} couldn't be marked: {{ quiz_name }}

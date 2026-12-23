@@ -413,6 +413,10 @@ class RetryTest(RetryCase):
         page = await self.admin_retry(aid, too_long)
         self.assertEqual((page["retry"]["refused"], page["retry"]["waits_for"]), ("too_long", None))
         self.assertEqual((await self.stored(), len(self.first.calls)), (before, calls))
+        # The admin's list marks it, so the page offers no retry for it. Its reason stays.
+        [listed] = page["queue"]["unmarked_answers"]
+        self.assertEqual((listed["question_id"], listed["reason"], listed["too_long"]),
+                         (too_long, "too long to evaluate", True))
 
 
 # -- a retry that cannot run now ------------------------------------------------------------
@@ -887,7 +891,8 @@ class AdminTest(RetryCase):
             "WHERE m.failed_at IS NOT NULL ORDER BY m.failed_at DESC, m.attempt_id, aq.position")
         names = {row["id"]: row["name"] for who in (ME, OTHER_TAKER)
                  for row in (await self.ok(self.api, "GET", "/attempts", ident=who))["attempts"]}
-        self.assertEqual(queue["unmarked_answers"], [{**row, "quiz": names[row["attempt_id"]]} for row in expected])
+        self.assertEqual(queue["unmarked_answers"],
+                         [{**row, "quiz": names[row["attempt_id"]], "too_long": False} for row in expected])
         self.assertEqual([(a["attempt_id"], a["taker"], a["reason"], a["calls"]) for a in queue["unmarked_answers"]],
                          [(newer, OTHER_TAKER.email, "invalid reply", 3)] * 2 + [(older, ME.email, "invalid reply", 3)])
         self.assertGreater(queue["unmarked_answers"][0]["since"], queue["unmarked_answers"][2]["since"])

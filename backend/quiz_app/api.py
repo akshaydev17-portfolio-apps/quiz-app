@@ -17,6 +17,7 @@ from . import serializers
 from .auth import Identity
 from .errors import Conflict, Forbidden, Invalid, NotFound, QuizError
 from .models import User
+from .services.alerts import AlertService
 from .services.attempts import AttemptService
 from .services.authoring import AuthoringService
 from .services.catalog import PublicCatalogService
@@ -140,6 +141,7 @@ class Api:
         public: PublicCatalogService,
         evaluation: EvaluationService,
         evaluators: EvaluatorAdmin,
+        alerts: AlertService,
     ):
         self._users = users
         self._authoring = authoring
@@ -147,6 +149,7 @@ class Api:
         self._public = public
         self._evaluation = evaluation
         self._evaluators = evaluators
+        self._alerts = alerts
         sid, aid, qid = r"(\d{1,15})", r"([^/]{1,64})", r"(\d{1,15})"
         #: GET only, relative to /public. Handlers take no user.
         self._public_routes: list[tuple[re.Pattern[str], Handler]] = [
@@ -174,6 +177,8 @@ class Api:
                 ("GET", f"/attempts/{aid}/marking", self._marking),
                 ("POST", f"/attempts/{aid}/retry-marking", self._retry_marking),
                 ("POST", f"/attempts/{aid}/answers/{qid}/retry-marking", self._retry_marking),
+                ("GET", "/alerts", self._alerts_shown),
+                ("POST", f"/attempts/{aid}/alerts/([a-z_]{{1,32}})/dismiss", self._dismiss_alert),
                 ("GET", "/admin/sets", self._admin_list),
                 ("POST", "/admin/sets", self._admin_import),
                 ("GET", f"/admin/sets/{sid}", self._admin_get_set),
@@ -312,6 +317,16 @@ class Api:
             quota_exempt=user.can_edit_sets)
         return 200, serializers.retried(view)
 
+    async def _alerts_shown(self, user: User, body: object) -> Response:
+        # The banners a signed-in page shows (ADR 0033): the alerts raised for the reader's
+        # own quizzes whose problem still stands. Reads only: it raises no alert, sends no
+        # email and writes nothing, so a banner is gone by itself once its problem is over.
+        return 200, serializers.alerts(await self._alerts.banners(user))
+
+    async def _dismiss_alert(self, user: User, body: object, attempt_id: str, kind: str) -> Response:
+        # 200 with what is still shown; 404 for somebody else's quiz, 422 for no such kind.
+        return 200, serializers.alerts(await self._alerts.dismiss(user, attempt_id, kind))
+
     async def _pause(self, user: User, body: object, attempt_id: str) -> Response:
         # The body carries whatever the solver had not yet saved, so the freeze and
         # those answers commit together instead of the freeze racing an autosave.
@@ -444,6 +459,9 @@ class Api:
 
     async def sweep(self) -> int:
         """One tick of the cron trigger (``entry.Default.scheduled``): mark whatever
-        written answers are due. Nobody is signed in and nothing is returned to anyone.
+        written answers are due, and then, with that run over, tell the takers who are
+        owed an alert (ADR 0033). Nobody is signed in and nothing is returned to anyone.
         Never raises."""
-        return await self._evaluation.sweep()
+        claimed = await self._evaluation.sweep()
+        await self._alerts.run()
+        return claimed

@@ -5,6 +5,7 @@ import { getMe, getPublicTopics, getTopics, isSessionExpired, isSignedOut, signO
 import { pluralize, subtopicGroupLabel } from '../lib/names';
 import { clearReauthFlag, handleSessionExpired } from '../lib/session';
 import type { Me, PublicSetCard as PublicCard, SetCard as Card, Topics } from '../lib/types';
+import MarkingAlerts from './components/MarkingAlerts';
 import Masthead, { type Session } from './components/Masthead';
 import NamePrompt from './components/NamePrompt';
 import PublicSetCard from './components/PublicSetCard';
@@ -97,6 +98,7 @@ export default function Home() {
     <div className="frame">
       <Masthead me={me} onSignOut={signOut} tail={[]} session={expired ? 'signed-in' : session} />
       {expired && <SignInAgain />}
+      <MarkingAlerts signedIn={!!me && !expired} />
       {error && <div className="banner">{error}</div>}
       {!error && !expired && !topics && <p className="mc">Loading…</p>}
       {topics && topics.length === 0 && <p className="mc">No quizzes yet</p>}

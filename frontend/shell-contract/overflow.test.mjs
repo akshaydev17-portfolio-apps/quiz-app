@@ -8,8 +8,9 @@
 // page out, so innerWidth alone cannot catch it). A failure names the widest
 // element that sticks out past the phone's width. A further test holds the results score to one
 // line in its tile and the history to the phone's width, at 320 and 390 px; others hold History's
-// score cell from 320 px to desktop, a result's option tag on a phone, and "Retry marking" on the
-// results page, in History and in the admin's list. The quiz API is answered from the fixtures below.
+// score cell from 320 px to desktop, a result's option tag on a phone, "Retry marking" on the
+// results page, in History and in the admin's list, a model answer that is one long unbroken
+// string, and the marking alerts' banners. The quiz API is answered from the fixtures below.
 //
 //   SITE_THEMES_DIR=/path/to/site-themes npm run test:overflow
 import assert from 'node:assert/strict';
@@ -219,6 +220,10 @@ const adminEvaluators = {
                question_number: 7, prompt: WAITING[0][1], since: NOW - 4 * HOUR, reason: 'invalid reply', calls: 3 },
              { attempt_id: 'a0', question_id: 31, taker: 'b@example.com', taker_name: null, quiz: 'Consensus and replication · Set 1',
                question_number: 2, prompt: WAITING[3][1], since: NOW - 29 * HOUR, reason: 'provider error', calls: 6 },
+             // Too long to send to a model: no retry can change that, so the list offers none.
+             { attempt_id: 'a5', question_id: 23, taker: 'c@example.com', taker_name: null, quiz: 'Consensus and replication · Set 1',
+               question_number: 3, prompt: WAITING[2][1], since: NOW - 30 * HOUR, reason: 'too long to evaluate', calls: 0,
+               too_long: true },
            ] },
   quotas: { per_user_daily: 20, global_daily: 300, calls_today: 17 },
 };
@@ -237,8 +242,25 @@ const publicSet = {
   ]),
 };
 
+// A model answer that is one unbroken string, as a pasted token or a line without spaces is.
+const UNBROKEN = 'retrieval'.repeat(400);
+const unbrokenResults = {
+  attempt: { ...unmarkedResults.attempt, id: 'a6', score: 3, max_score: 4 },
+  set: results.set,
+  questions: [writtenResult(written.id, written.prompt, { evaluation: 'marked', awarded_points: 3, feedback: FEEDBACK,
+    text_answer: 'Each model has its own space.', model_answer: UNBROKEN })],
+};
+// The banners a signed-in reader is shown (GET /alerts): one of each kind, the first with a long quiz name.
+const alerts = { alerts: [
+  { attempt_id: 'a1', kind: 'paused',
+    quiz: 'Chunking strategies for long technical documents with tables and code · Set 12', answers: 3 },
+  { attempt_id: 'a5', kind: 'could_not_be_marked',
+    quiz: 'Embeddings and vector space · Set 1', answers: 1 },
+] };
+
 /** GET /quiz/api<path> → body. */
 const API = {
+  '/alerts': alerts, '/attempts/a6/results': unbrokenResults, '/attempts/a6/marking': markingOf(unbrokenResults),
   '/me': me, '/topics': topics, '/sets/2': setIntro, '/attempts/a2': attemptSession, '/attempts/a3': writtenSession, '/attempts/a1/results': results,
   '/attempts/a1/marking': markingOf(results),
   '/attempts/a4/results': unmarkedResults, '/attempts/a4/marking': markingOf(unmarkedResults),
@@ -256,6 +278,7 @@ const PAGES = {
   '/quiz/results?attempt=a1': { ready: '.answer-block.model' },
   '/quiz/results?attempt=a4': { ready: '.answer-block.model' },
   '/quiz/results?attempt=a5': { ready: '.retry .btn' },
+  '/quiz/results?attempt=a6': { ready: '.answer-block.model' },
   '/quiz/history': { ready: '.table td' },
   '/quiz/admin': { ready: '.table td' },
   '/quiz/admin/edit?id=2': { ready: 'textarea' },
@@ -503,7 +526,8 @@ test('marks and score arrive on the open results page without a reload, and it s
   const marking = asked.marking;
   await page.waitForTimeout(7_000);              // longer than one 5 s wait
   assert.equal(asked.marking, marking, 'with every answer marked it asks no more');
-  assert.deepEqual(asked.other, []);
+  // The banner's one read when the page opened (ADR 0033). It shows nothing, so it is not asked again.
+  assert.deepEqual(asked.other, ['/alerts']);
 
   await context.close();
 });
@@ -708,7 +732,7 @@ test('the admin’s list names each answer that couldn’t be marked, and its re
       posts.push(path);
       const [, ...left] = adminEvaluators.queue.unmarked_answers;
       return route.fulfill({ json: { ...adminEvaluators,
-        queue: { ...adminEvaluators.queue, awaiting: 4, unmarked: 1, unmarked_answers: left },
+        queue: { ...adminEvaluators.queue, awaiting: 4, unmarked: 2, unmarked_answers: left },
         retry: { attempt_id: 'a5', question_id: 21, refused: null, waits_for: 'paused' } } });
     }
     return route.fulfill({ json: API[path] ?? me });
@@ -718,18 +742,251 @@ test('the admin’s list names each answer that couldn’t be marked, and its re
   const section = page.locator('.ev-list').last();
   await section.locator('.ev-entry').first().waitFor();
   const items = await section.locator('.ev-entry').allTextContents();
-  assert.equal(items.length, 2);
+  assert.equal(items.length, 3);
   for (const part of ['Chunking strategies for long technical documents · Set 12 · Question 7', WAITING[0][1],
     'Aarav Krishnamurthy-Venkataraman (a.reader.with.a.very.long.address@students.example.com)', 'invalid reply', '3 calls']) {
     assert.ok(items[0].includes(part), `the first answer names "${part}"`);
   }
   assert.ok(items[1].includes('b@example.com · since') && items[1].includes('provider error · 6 calls'));
+  // An answer too long to send has no retry: its reason is still there, the button is not.
+  assert.ok(items[2].includes('c@example.com · since') && items[2].includes('too long to evaluate · 0 calls'));
+  assert.deepEqual(await section.locator('.ev-entry').evaluateAll((els) => els.map((el) => el.querySelectorAll('button').length)),
+    [1, 1, 0]);
+  assert.equal(await page.getByRole('button', { name: 'Retry marking' }).count(), 2);
   await section.locator('.ev-entry').first().getByRole('button', { name: 'Retry marking' }).click();
   await page.waitForFunction(() => document.querySelector('.ev-retried')?.textContent);
   assert.equal(await page.locator('.ev-retried').textContent(),
     'Chunking strategies for long technical documents · Set 12 · Question 7: Set to be marked again. '
     + 'Marking cannot take it now (Marking paused); it is marked when that clears.');
   assert.deepEqual(posts, ['/admin/attempts/a5/answers/21/retry-marking']);
-  assert.equal(await page.locator('.ev-list').last().locator('.ev-entry').count(), 1, 'the answer is no longer in the list');
+  assert.equal(await page.locator('.ev-list').last().locator('.ev-entry').count(), 2, 'the answer is no longer in the list');
+  await context.close();
+});
+
+test('the admin saves a monthly cap of 0 as a cap of nothing, not as no cap, and the page shows it', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  // The server's side is a stand-in that answers as the real one does for the cap it is sent
+  // (backend/test/test_alerts.py, SpendingCapOfZeroTest, has the real one): a cap of 0 has no
+  // room, so the entry is passed over; no cap (null) has no limit.
+  const puts = [];
+  let state = adminEvaluators;
+  await context.route((url) => url.pathname.startsWith('/quiz/api/'), (route) => {
+    const path = new URL(route.request().url()).pathname.slice('/quiz/api'.length);
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON();
+      puts.push([path, body]);
+      const cap = body.monthly_cap_usd;
+      state = { ...state, entries: state.entries.map((e) => (path !== `/admin/evaluators/${e.id}` ? e : { ...e,
+        monthly_cap_usd: cap, left_of_cap_usd: cap === null ? null : Math.max(0, cap - e.spent_usd),
+        usable: cap === null || cap > e.spent_usd, problem: cap === null || cap > e.spent_usd ? null : 'monthly cap reached' })) };
+      return route.fulfill({ json: state });
+    }
+    return route.fulfill({ json: path === '/admin/evaluators' ? state : API[path] ?? me });
+  });
+  const page = await context.newPage();
+  await page.goto(`${s.base}/quiz/admin/evaluators`, { waitUntil: 'load' });
+  // The second entry has no cap: an empty field, and "No cap" in its line.
+  const entry = page.locator('.ev-list').first().locator('.ev-entry').nth(1);
+  await entry.waitFor();
+  const cap = entry.getByLabel('Monthly cap, USD (empty: none)');
+  const save = entry.getByRole('button', { name: 'Save' });
+  assert.equal(await cap.inputValue(), '');
+  assert.match(await entry.locator('.ev-sub').first().textContent(), /· No cap$/);
+  assert.equal(await entry.locator('.chip').textContent(), 'usable');
+
+  await cap.fill('0');
+  await save.click();
+  await page.waitForFunction(() => document.querySelectorAll('.ev-list')[0].querySelectorAll('.ev-entry')[1]
+    .querySelector('.chip').textContent.includes('monthly cap reached'));
+  assert.deepEqual(puts, [['/admin/evaluators/2', { monthly_cap_usd: 0, input_price_per_mtok: 2, output_price_per_mtok: 10 }]]);
+  assert.equal(await cap.inputValue(), '0', 'the field shows the 0 that was saved');
+  assert.match(await entry.locator('.ev-sub').first().textContent(), /· \$0\.00 left of a \$0\.00 cap$/);
+  assert.equal(await entry.locator('.chip').textContent(), 'monthly cap reached · passed over');
+  assert.ok(await save.isDisabled(), 'nothing is left to save');
+
+  // Emptied again, it is no cap.
+  await cap.fill('');
+  await save.click();
+  await page.waitForFunction(() => document.querySelectorAll('.ev-list')[0].querySelectorAll('.ev-entry')[1]
+    .querySelector('.chip').textContent === 'usable');
+  assert.deepEqual(puts[1], ['/admin/evaluators/2', { monthly_cap_usd: null, input_price_per_mtok: 2, output_price_per_mtok: 10 }]);
+  assert.equal(await cap.inputValue(), '');
+  assert.match(await entry.locator('.ev-sub').first().textContent(), /· No cap$/);
+  await context.close();
+});
+
+test('a model answer that is one long unbroken string wraps inside its card at 1280 and 390 px', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  for (const width of [1280, 390]) {
+    const phone = width < 700;
+    const context = await browser.newContext({ viewport: { width, height: 844 }, deviceScaleFactor: 2, isMobile: phone, hasTouch: phone });
+    await answerApi(context);
+    const page = await context.newPage();
+    await page.goto(`${s.base}/quiz/results?attempt=a6`, { waitUntil: 'load' });
+    await page.waitForSelector('.answer-block.model');
+    const box = await page.locator('.answer-block.model').evaluate((el) => {
+      const text = el.querySelector('p') ?? el.lastElementChild;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      const lines = [...range.getClientRects()].filter((b) => b.width > 0);
+      return { card: el.closest('.card').getBoundingClientRect().right, block: el.getBoundingClientRect().right,
+        text: Math.max(...lines.map((b) => b.right)), lines: new Set(lines.map((b) => Math.round(b.top))).size,
+        chars: text.textContent.length };
+    });
+    assert.equal(box.chars, UNBROKEN.length, `@${width}: the whole model answer is on the page`);
+    assert.ok(box.lines > 10, `@${width}: the string is broken over lines (${box.lines})`);
+    assert.ok(box.text <= box.block + 0.5, `@${width}: the text ends at ${box.text}, inside its block (${box.block})`);
+    assert.ok(box.block <= box.card + 0.5, `@${width}: the block ends at ${box.block}, inside its card (${box.card})`);
+    const m = await measure(page, width);
+    assert.equal(m.widest, null, `@${width}: nothing reaches past the page's right edge`);
+    if (phone) assert.equal(m.scrollWidth, width, `@${width}: the page is no wider than the phone`);
+    else assert.ok(m.scrollWidth <= width, `@${width}: the page does not scroll sideways (${m.scrollWidth})`);
+    await context.close();
+  }
+});
+
+test('a marking alert shows as a banner with a link to its results, can be dismissed, and goes by itself', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  for (const width of [1280, 390]) {
+    const phone = width < 700;
+    const context = await browser.newContext({ viewport: { width, height: 844 }, deviceScaleFactor: 2, isMobile: phone, hasTouch: phone });
+    // The server's side of it: what GET /alerts gives now, and what a dismissal leaves.
+    let shown = alerts.alerts;
+    const posts = [];
+    await context.route((url) => url.pathname.startsWith('/quiz/api/'), (route) => {
+      const path = new URL(route.request().url()).pathname.slice('/quiz/api'.length);
+      if (route.request().method() === 'POST') {
+        posts.push(path);
+        const [, id, kind] = path.match(/^\/attempts\/(\w+)\/alerts\/(\w+)\/dismiss$/);
+        shown = shown.filter((a) => !(a.attempt_id === id && a.kind === kind));
+        return route.fulfill({ json: { alerts: shown } });
+      }
+      if (path === '/alerts') return route.fulfill({ json: { alerts: shown } });
+      const body = API[path];
+      return body ? route.fulfill({ json: body }) : route.fulfill({ status: 404, json: { error: 'not found' } });
+    });
+    const page = await context.newPage();
+    const banners = page.locator('.alerts .alert');
+    const PAUSED = 'Marking paused3 of your answers in Chunking strategies for long technical documents with tables and code · Set 12 '
+      + 'aren’t marked yet. Your answers are saved, and they’ll be marked automatically when marking resumes.';
+    const COULD_NOT = 'Couldn’t be marked1 of your answers in Embeddings and vector space · Set 1 couldn’t be marked. '
+      + 'Your answers are saved, and you can retry marking from your results where that’s possible.';
+
+    // On the quiz home and in History: both banners, each with its words, its link and Dismiss.
+    for (const [path, ready] of [['/quiz', '.shead'], ['/quiz/history', '.table td']]) {
+      await page.goto(`${s.base}${path}`, { waitUntil: 'load' });
+      await page.waitForSelector(ready);
+      await banners.first().waitFor();
+      assert.deepEqual(await page.locator('.alert .alert-body').allTextContents(), [PAUSED, COULD_NOT], `@${width} ${path}`);
+      assert.deepEqual(await page.locator('.alert a.btn').evaluateAll((els) => els.map((a) => [a.textContent, a.getAttribute('href')])),
+        [['See your results', '/quiz/results?attempt=a1'], ['See your results', '/quiz/results?attempt=a5']], `@${width} ${path}`);
+      assert.deepEqual(await page.locator('.alert button').allTextContents(), ['Dismiss', 'Dismiss']);
+      const m = await measure(page, width);
+      assert.equal(m.widest, null, `@${width} ${path}: nothing reaches past the page's right edge`);
+      // Beside the words on a desktop; under them on a phone, side by side and tall enough to tap.
+      for (const box of await banners.evaluateAll((els) => els.map((el) => {
+        const words = el.querySelector('.alert-body').getBoundingClientRect();
+        const buttons = [...el.querySelectorAll('.alert-actions .btn')].map((b) => b.getBoundingClientRect());
+        // Where each button's own text is drawn: the link is an <a> and Dismiss a <button>.
+        const texts = [...el.querySelectorAll('.alert-actions .btn')].map((b) => {
+          const range = document.createRange();
+          range.selectNodeContents(b);
+          const r = range.getBoundingClientRect();
+          return [r.top, r.bottom];
+        });
+        return { words: [words.right, words.bottom], buttons: buttons.map((b) => [b.left, b.top, b.height]), texts };
+      }))) {
+        assert.equal(new Set(box.buttons.map((b) => Math.round(b[1]))).size, 1, `@${width} ${path}: the two buttons share a row`);
+        const [link, dismiss] = box.texts;
+        assert.ok(Math.abs(link[0] - dismiss[0]) < 0.05 && Math.abs(link[1] - dismiss[1]) < 0.05,
+          `@${width} ${path}: "Dismiss" sits on the same line as "See your results" (${JSON.stringify(box.texts)})`);
+        if (phone) {
+          assert.ok(box.buttons.every((b) => b[1] >= box.words[1] - 0.5 && b[2] >= 44), `@${width} ${path}: buttons under the words, 44 px tall`);
+        } else assert.ok(box.buttons.every((b) => b[0] >= box.words[0] - 0.5), `@${width} ${path}: buttons beside the words`);
+      }
+    }
+
+    // The link opens that attempt's results. That page does not show the banner about its own
+    // quiz, which the note under its title already says; the banner about the other quiz stays.
+    await page.locator('.alert a.btn').first().click();
+    await page.waitForURL(/\/quiz\/results\/?\?attempt=a1/);
+    await page.waitForSelector('.answer-block.model');
+    await banners.first().waitFor();
+    assert.deepEqual(await page.locator('.alert .alert-body').allTextContents(), [COULD_NOT], `@${width}: results of a1`);
+    assert.deepEqual(await page.locator('.alert-actions .btn').evaluateAll((els) => els.map((b) => [b.textContent, b.getAttribute('href')])),
+      [['See your results', '/quiz/results?attempt=a5'], ['Dismiss', null]], `@${width}: results of a1`);
+    assert.match(await page.locator('.written-note.provisional').textContent(), /marked/, `@${width}: the page's own note stands`);
+
+    // Dismissed: gone at once, the server is told which one, and it stays gone on the next page,
+    // where the banner about the first quiz shows again.
+    await banners.first().getByRole('button', { name: 'Dismiss' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.alerts .alert').length === 0);
+    assert.deepEqual(posts, ['/attempts/a5/alerts/could_not_be_marked/dismiss']);
+    await page.goto(`${s.base}/quiz/history`, { waitUntil: 'load' });
+    await page.waitForSelector('.table td');
+    await banners.first().waitFor();
+    assert.deepEqual(await page.locator('.alert .alert-body').allTextContents(), [PAUSED], `@${width}: the dismissed banner does not come back`);
+
+    // The problem ends (the server no longer lists the alert): the banner goes without a click
+    // or a reload, the next time the page asks.
+    let loads = 0;
+    page.on('load', () => { loads += 1; });
+    shown = [];
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForFunction(() => document.querySelectorAll('.alerts .alert').length === 0);
+    assert.equal(await page.locator('.alerts').count(), 0, `@${width}: no empty banner area is left`);
+    assert.deepEqual([loads, posts.length], [0, 1], `@${width}: no reload and no further write`);
+    await context.close();
+  }
+});
+
+test('a page that showed a marking alert asks a few more times after an empty read, and one that never did does not', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 844 } });
+  let shown = [];
+  let asked = 0;
+  await context.route((url) => url.pathname.startsWith('/quiz/api/'), (route) => {
+    const path = new URL(route.request().url()).pathname.slice('/quiz/api'.length);
+    if (path === '/alerts') { asked += 1; return route.fulfill({ json: { alerts: shown } }); }
+    const body = API[path];
+    return body ? route.fulfill({ json: body }) : route.fulfill({ status: 404, json: { error: 'not found' } });
+  });
+  const page = await context.newPage();
+  await page.clock.install();
+  let loads = 0;
+  page.on('load', () => { loads += 1; });
+  const banners = page.locator('.alerts .alert');
+  const minutePasses = async () => {
+    await page.clock.runFor(60_000);
+    await page.waitForTimeout(150);
+  };
+
+  await page.goto(`${s.base}/quiz/history`, { waitUntil: 'load' });
+  await page.waitForSelector('.table td');
+  for (let minute = 0; minute < 3; minute += 1) await minutePasses();
+  assert.equal(asked, 1, 'a page that has shown no banner asks once');
+
+  shown = alerts.alerts.slice(0, 1);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await banners.first().waitFor();
+  assert.equal(asked, 2);
+
+  shown = [];
+  await minutePasses();
+  await banners.first().waitFor({ state: 'detached' });
+  assert.equal(asked, 3);
+
+  shown = alerts.alerts.slice(0, 1);
+  await minutePasses();
+  await banners.first().waitFor();
+  assert.deepEqual([asked, await banners.count(), loads], [4, 1, 1], 'it is back at the next read, with no reload');
+
+  shown = [];
+  await minutePasses();
+  await banners.first().waitFor({ state: 'detached' });
+  assert.equal(asked, 5);
+  for (let minute = 0; minute < 8; minute += 1) await minutePasses();
+  assert.equal(asked, 10, 'five more reads that show nothing, and then no more');
   await context.close();
 });

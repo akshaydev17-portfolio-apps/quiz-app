@@ -1,0 +1,8 @@
+{%- extends "alert.txt" -%}
+{%- block eyebrow -%}MARKING PAUSED{%- endblock -%}
+{%- block heading -%}{{ count }} of your answers {{ "isn't" if count == 1 else "aren't" }} marked yet{%- endblock -%}
+{%- block body -%}
+AI marking stopped before it finished your quiz. Your answers are saved,
+and they'll be marked automatically when it resumes.
+{%- endblock -%}
+{%- block count_label -%}Not marked{%- endblock -%}
