@@ -100,9 +100,10 @@ function FieldInputs({ fields, values, onChange, disabled, secretHint }: {
 /**
  * The AI evaluators that mark written answers: admin only (the server refuses anyone else on
  * every route). The admin adds keys (stored sealed, never shown again), orders "Provider · key ·
- * model" entries with optional monthly caps, checks a key now, and re-runs answers that are not
- * marked yet. Marking itself needs no click: it runs after each submit and every minute. Money is
- * the provider's own budget where it reports one, else the app's tracking of the tokens it sent.
+ * model" entries with optional monthly caps, checks a key now, re-runs answers that are not
+ * marked yet, and retries one answer that couldn't be marked from the list of them. Marking
+ * itself needs no click: it runs after each submit and every minute. Money is the provider's own
+ * budget where it reports one, else the app's tracking of the tokens it sent.
  */
 export default function EvaluatorsPage() {
   const [me, setMe] = useState<Me | null>(null);

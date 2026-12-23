@@ -2,10 +2,10 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { getHistory, getMe, isSessionExpired, retryMarking, signOut } from '../../lib/api';
 import { canRetry, keepRefusals, RETRY_FAILED, RETRY_LABEL } from '../../lib/marking';
-import { historyScore } from '../../lib/score';
+import { historyParts } from '../../lib/score';
 import { clearReauthFlag, handleSessionExpired } from '../../lib/session';
 import type { History, Me } from '../../lib/types';
 import Masthead from '../components/Masthead';
@@ -18,6 +18,31 @@ const STATUS_LABEL: Record<Attempt['status'], string> = {
   submitted: 'Submitted',
   expired: 'Time ran out',
 };
+
+/**
+ * An attempt's score cell: the score on its own line, and under it how many written answers have
+ * no mark yet. Each count is one unbreakable phrase, so a narrow cell breaks the line between two
+ * counts and never inside "2 awaiting".
+ */
+function Score({ a }: { a: Attempt }) {
+  if (a.score === null || a.max_score === null) return <>—</>;
+  const { line, counts } = historyParts(a.score, a.max_score, a.awaiting_count, a.unmarked_count);
+  return (
+    <>
+      <span className="attempt-score">{line}</span>
+      {counts.length > 0 && (
+        <span className="attempt-counts">
+          {counts.map((count, i) => (
+            <Fragment key={count}>
+              {i > 0 && ' '}
+              <span>{count}{i < counts.length - 1 && ' ·'}</span>
+            </Fragment>
+          ))}
+        </span>
+      )}
+    </>
+  );
+}
 
 /** Finished attempts open their results; one still running opens the quiz. */
 function attemptHref(a: Attempt): string {
@@ -106,9 +131,7 @@ export default function HistoryPage() {
                   <td>{new Date(a.started_at).toLocaleString()}</td>
                   <td className="mc">{STATUS_LABEL[a.status]}</td>
                   <td className="num">
-                    {a.score !== null && a.max_score !== null
-                      ? historyScore(a.score, a.max_score, a.awaiting_count, a.unmarked_count)
-                      : '—'}
+                    <Score a={a} />
                     {canRetry(a) && (
                       <button className="btn ghost retry-row" disabled={retrying !== null} onClick={() => void retry(a)}>
                         {RETRY_LABEL}

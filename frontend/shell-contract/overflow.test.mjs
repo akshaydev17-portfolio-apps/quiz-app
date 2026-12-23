@@ -7,8 +7,9 @@
 // browser widens innerWidth along with the layout when it zooms a too-wide
 // page out, so innerWidth alone cannot catch it). A failure names the widest
 // element that sticks out past the phone's width. A further test holds the results score to one
-// line in its tile and the history to the phone's width, at 320 and 390 px. The quiz API is
-// answered from the fixtures below.
+// line in its tile and the history to the phone's width, at 320 and 390 px; others hold History's
+// score cell from 320 px to desktop, a result's option tag on a phone, and "Retry marking" on the
+// results page, in History and in the admin's list. The quiz API is answered from the fixtures below.
 //
 //   SITE_THEMES_DIR=/path/to/site-themes npm run test:overflow
 import assert from 'node:assert/strict';
@@ -421,8 +422,9 @@ test('a set with nothing marked reads Not marked wherever its score shows: resul
 
   await page.goto(`${s.base}/quiz/history`, { waitUntil: 'load' });
   await page.waitForSelector('.table td');
-  const scores = await page.locator('.table tbody tr td:last-child').allTextContents();
-  assert.deepEqual(scores, ['—', '9.5 / 12', 'Not marked', '−13.5 / 24 so far · 2 awaiting · 1 couldn’t be markedRetry marking'],
+  // As laid out: the score, the counts on the line under it, then the retry.
+  const scores = await page.locator('.table tbody tr td:last-child').allInnerTexts();
+  assert.deepEqual(scores, ['—', '9.5 / 12', 'Not marked', '−13.5 / 24 so far\n2 awaiting · 1 couldn’t be marked\nRetry marking'],
     'history: the unmarked attempt reads Not marked, a provisional one says so far and how many answers await or couldn’t be marked, '
     + 'and offers the retry the server says it has');
 
@@ -506,6 +508,96 @@ test('marks and score arrive on the open results page without a reload, and it s
   await context.close();
 });
 
+test('History fits from 320 px to desktop: the score on one line, the counts under it and whole, then the retry', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  // The longest lines History can show: a long quiz name, and a score below zero with decimals,
+  // two-digit counts of both kinds and the retry.
+  const longName = { ...history.attempts[1], id: 'a8', name: 'Chunking strategies for long technical documents with tables and code · Set 12' };
+  const worst = { ...history.attempts[3], id: 'a9', score: -127.5, max_score: 246, awaiting_count: 12, unmarked_count: 11, ask_again_count: 11 };
+  for (const width of [320, 390, 640, 641, 768, 769, 1024, 1280]) {
+    const phone = width < 600;
+    const context = await browser.newContext({ viewport: { width, height: 844 }, deviceScaleFactor: 2, isMobile: phone, hasTouch: phone });
+    await context.route((url) => url.pathname.startsWith('/quiz/api/'), (route) => {
+      const path = new URL(route.request().url()).pathname.slice('/quiz/api'.length);
+      const body = path === '/attempts' ? { attempts: [...history.attempts, longName, worst] } : API[path];
+      return body ? route.fulfill({ json: body }) : route.fulfill({ status: 404, json: { error: 'not found' } });
+    });
+    const page = await context.newPage();
+    await page.goto(`${s.base}/quiz/history`, { waitUntil: 'load' });
+    await page.waitForSelector('.table td');
+    const scroll = await page.locator('.table-scroll').evaluate((el) => [el.scrollWidth, el.clientWidth]);
+    assert.equal(scroll[0], scroll[1], `@${width}: the history does not scroll sideways`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, `@${width}: history is no wider than the window`);
+    const rows = await page.locator('.table tbody tr').evaluateAll((trs) => trs.map((tr) => {
+      /** The lines an element's text is drawn on, and its box. */
+      const drawn = (el) => {
+        if (!el) return null;
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const boxes = [...range.getClientRects()].filter((b) => b.width > 0);
+        return { text: el.textContent, lines: new Set(boxes.map((b) => Math.round(b.top))).size,
+          top: Math.min(...boxes.map((b) => b.top)), left: Math.min(...boxes.map((b) => b.left)),
+          right: Math.max(...boxes.map((b) => b.right)) };
+      };
+      const cells = [...tr.querySelectorAll('td')];
+      return { name: drawn(cells[0].querySelector('a')), nameCell: cells[0].getBoundingClientRect().width,
+        status: drawn(cells[3]), score: drawn(tr.querySelector('.attempt-score')),
+        counts: [...tr.querySelectorAll('.attempt-counts > span')].map(drawn), retry: drawn(tr.querySelector('.retry-row')) };
+    }));
+    for (const row of rows) {
+      const at = `@${width} "${row.name.text}"`;
+      for (const part of [row.name, row.status, row.score, ...row.counts, row.retry]) {
+        if (part) assert.ok(part.left >= -0.5 && part.right <= width + 0.5, `${at}: "${part.text}" is on screen`);
+      }
+      if (row.score) assert.equal(row.score.lines, 1, `${at}: the score "${row.score.text}" is one line`);
+      for (const count of row.counts) assert.equal(count.lines, 1, `${at}: "${count.text}" is not broken`);
+      if (row.counts.length) assert.ok(row.counts[0].top > row.score.top, `${at}: the counts are under the score`);
+      if (row.retry) assert.ok(row.retry.top > row.counts.at(-1).top, `${at}: the retry is under the counts`);
+    }
+    const last = rows.at(-1);
+    assert.deepEqual([last.score.text, last.counts.map((c) => c.text), last.retry.text],
+      ['−127.5 / 246 so far', ['12 awaiting ·', '11 couldn’t be marked'], 'Retry marking']);
+    if (width >= 1024) {
+      // As a table, the quiz name keeps room to read beside the widest score cell there is: the
+      // longest name takes two lines, where one long score line left it eight.
+      assert.ok(rows.at(-2).name.lines <= 2, `@${width}: the long quiz name is ${rows.at(-2).name.lines} lines`);
+      assert.ok(rows.at(-2).nameCell >= 300, `@${width}: the name column is ${Math.round(rows.at(-2).nameCell)} px`);
+    }
+    await context.close();
+  }
+});
+
+test('on a phone a result’s option keeps the row for its text: the "your pick" tag is under it', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  for (const [width, beside] of [[320, false], [390, false], [1280, true]]) {
+    const context = await browser.newContext({ viewport: { width, height: 844 }, deviceScaleFactor: 2, isMobile: !beside, hasTouch: !beside });
+    await answerApi(context);
+    const page = await context.newPage();
+    await page.goto(`${s.base}/quiz/results?attempt=a1`, { waitUntil: 'load' });
+    await page.waitForSelector('.ropt .tag');
+    const options = await page.locator('.ropt').evaluateAll((els) => els.map((el) => {
+      const text = el.children[1].getBoundingClientRect();
+      const tag = el.querySelector('.tag');
+      const box = tag.getBoundingClientRect();
+      return { tag: tag.textContent, shown: box.width > 0,
+        inner: el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight),
+        text: [text.left, text.right, text.bottom], tagBox: [box.left, box.right, box.top] };
+    }));
+    const tagged = options.filter((o) => o.tag);
+    assert.ok(tagged.length >= 2, 'the fixture has options with a tag');
+    for (const o of tagged) {
+      if (beside) assert.ok(o.tagBox[0] >= o.text[1] - 0.5, `@${width}: "${o.tag}" is beside the text`);
+      else {
+        assert.ok(o.tagBox[2] >= o.text[2] - 0.5, `@${width}: "${o.tag}" is under the text`);
+        assert.ok(Math.abs(o.tagBox[0] - o.text[0]) < 1, `@${width}: "${o.tag}" starts where the text does`);
+        assert.ok(o.text[1] >= o.inner - 1, `@${width}: the text of "${o.tag}" runs to the row's right edge`);
+      }
+    }
+    for (const o of options.filter((x) => !x.tag)) assert.equal(o.shown && !beside, false, `@${width}: an empty tag takes no line`);
+    await context.close();
+  }
+});
+
 test('an answer that couldn’t be marked offers Retry marking; a click shows Being marked and the mark arrives with no reload', async (t) => {
   const s = await session(t, [APP, SHELL]);
   const context = await browser.newContext({ timezoneId: 'Asia/Kolkata', locale: 'en-AU' });
@@ -556,7 +648,7 @@ test('an answer that couldn’t be marked offers Retry marking; a click shows Be
   // Accepted: "Being marked" at once, and the page starts asking again though it had stopped.
   refuse = null;
   await card(1).locator('.retry .btn').click();
-  await page.waitForSelector('.card.rq:nth-of-type(2) .mark.wait:text("Being marked")').catch(() => {});
+  await card(1).locator('.rq-head .mark', { hasText: 'Being marked' }).waitFor();
   assert.equal(await card(1).locator('.rq-head .mark').textContent(), 'Being marked · –/4');
   assert.equal(await card(1).locator('.retry').count(), 0, 'an answer being marked has no retry');
   assert.equal(await page.locator('.written-note.provisional').textContent(),

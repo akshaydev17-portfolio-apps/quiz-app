@@ -1,12 +1,18 @@
 # 30. Marking runs in the background and recovers by itself: a head start after submit, and a sweep every minute
 
-Status: Accepted (amended 2026-12-23 by [ADR 0031](0031-a-written-answer-without-a-mark-says-which-of-five-statuses-it-is-in.md)). Amends [ADR 0029](0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md) (marking no longer runs inside the submit request, and "retry" now has rules), [ADR 0010](0010-subjective-answers-are-marked-by-an-evaluator.md) (an answer the evaluator cannot mark is no longer scored 0), [ADR 0011](0011-evaluator-keys-are-entered-on-the-admin-page-and-sealed.md) (which failures go to the next entry) and [ADR 0028](0028-the-test-alert-its-trigger-and-its-admin-panel-are-removed-and-the-sending-code-stays.md) (the Worker has a scheduled job again)
+Status: Accepted (amended 2026-12-23 by [ADR 0031](0031-a-written-answer-without-a-mark-says-which-of-five-statuses-it-is-in.md) and [ADR 0032](0032-an-answer-that-couldnt-be-marked-can-be-set-to-be-marked-again.md)). Amends [ADR 0029](0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md) (marking no longer runs inside the submit request, and "retry" now has rules), [ADR 0010](0010-subjective-answers-are-marked-by-an-evaluator.md) (an answer the evaluator cannot mark is no longer scored 0), [ADR 0011](0011-evaluator-keys-are-entered-on-the-admin-page-and-sealed.md) (which failures go to the next entry) and [ADR 0028](0028-the-test-alert-its-trigger-and-its-admin-panel-are-removed-and-the-sending-code-stays.md) (the Worker has a scheduled job again)
 Date: 2026-12-23
 
 Amended: item 4 of the plan is built. The taker's wording under "What the taker and the
 admin see" is replaced: a waiting answer says which of five statuses it is in, the score
 reads "27 / 46 so far", and the results page shows new marks by itself, without a reload
 ([ADR 0031](0031-a-written-answer-without-a-mark-says-which-of-five-statuses-it-is-in.md)). How and when marking runs is unchanged.
+
+Amended: item 3 of the plan is built. Under "Couldn't be marked", the admin's re-run is no
+longer the only way back: the answer's taker can set it to be marked again, five times a
+day, and an admin can for any such answer, one at a time
+([ADR 0032](0032-an-answer-that-couldnt-be-marked-can-be-set-to-be-marked-again.md)). A retried answer is
+an ordinary waiting answer; how marking takes it is unchanged.
 
 ## Context
 

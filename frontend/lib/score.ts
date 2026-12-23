@@ -73,11 +73,21 @@ export function scoreLabel(provisional: boolean): string {
  * mark yet: `12 / 20 so far · 2 awaiting · 1 couldn’t be marked`.
  */
 export function historyScore(score: number, maxScore: number, awaiting = 0, unmarked = 0): string {
-  if (!isMarked(maxScore)) return NOT_MARKED;
-  const parts = [scoreLine(score, maxScore, awaiting > 0 || unmarked > 0)];
-  if (awaiting > 0) parts.push(`${awaiting} awaiting`);
-  if (unmarked > 0) parts.push(`${unmarked} couldn’t be marked`);
-  return parts.join(' · ');
+  const { line, counts } = historyParts(score, maxScore, awaiting, unmarked);
+  return [line, ...counts].join(' · ');
+}
+
+/**
+ * The same, as History lays it out: the score's own `line`, and under it the `counts` of written
+ * answers without a mark, each a phrase that is never broken (`2 awaiting`, `1 couldn’t be marked`).
+ * None for an attempt with nothing marked.
+ */
+export function historyParts(score: number, maxScore: number, awaiting = 0, unmarked = 0): { line: string; counts: string[] } {
+  if (!isMarked(maxScore)) return { line: NOT_MARKED, counts: [] };
+  const counts: string[] = [];
+  if (awaiting > 0) counts.push(`${awaiting} awaiting`);
+  if (unmarked > 0) counts.push(`${unmarked} couldn’t be marked`);
+  return { line: scoreLine(score, maxScore, awaiting > 0 || unmarked > 0), counts };
 }
 
 /** "1 written answer" or "3 written answers". */
