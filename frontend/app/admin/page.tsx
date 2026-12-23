@@ -16,7 +16,7 @@ import {
   signOut,
 } from '../../lib/api';
 import { clearReauthFlag, handleSessionExpired } from '../../lib/session';
-import { scheduledReport, sentReport, type AlertReport } from '../../lib/testAlert';
+import { scheduledReadFailedReport, scheduledReport, sentReport, type AlertReport } from '../../lib/testAlert';
 import type { AdminSets, Me, ScheduledTestAlert, TestAlertSent } from '../../lib/types';
 import Masthead from '../components/Masthead';
 import SignInAgain from '../components/SignInAgain';
@@ -114,6 +114,7 @@ export default function AdminPage() {
   const [alertError, setAlertError] = useState<string | null>(null);
   const [alertBusy, setAlertBusy] = useState(false);
   const [scheduled, setScheduled] = useState<ScheduledTestAlert | null>(null);
+  const [scheduledError, setScheduledError] = useState<string | null>(null);
 
   const fail = useCallback((err: unknown) => {
     if (isSessionExpired(err)) {
@@ -125,7 +126,10 @@ export default function AdminPage() {
   const reload = useCallback(() => adminListSets().then((r) => setSets(r.sets)), []);
   /** Kept apart from `reload`: a failure to read it must not hide the sets. */
   const reloadScheduled = useCallback(
-    () => adminTestAlertState().then((r) => setScheduled(r.scheduled), () => setScheduled(null)),
+    () => adminTestAlertState().then(
+      (r) => { setScheduled(r.scheduled); setScheduledError(null); },
+      (err) => setScheduledError(err instanceof Error ? err.message : 'Something went wrong'),
+    ),
     [],
   );
 
@@ -267,7 +271,12 @@ export default function AdminPage() {
                 <AlertReportView title="This press" report={{ tone: 'bad', headline: 'Not sent', detail: alertError, facts: [] }} />
               )}
               {alertSent && <AlertReportView title="This press" report={sentReport(alertSent)} />}
-              {scheduled && <AlertReportView title="Scheduled test" report={scheduledReport(scheduled)} />}
+              {scheduledError !== null && (
+                <AlertReportView title="Scheduled test" report={scheduledReadFailedReport(scheduledError, scheduled)} />
+              )}
+              {scheduledError === null && scheduled && (
+                <AlertReportView title="Scheduled test" report={scheduledReport(scheduled)} />
+              )}
             </div>
           </div>
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { scheduledReport, sentReport, utcText } from './testAlert.ts';
+import { scheduledReadFailedReport, scheduledReport, sentReport, utcText } from './testAlert.ts';
 import type { ScheduledTestAlert, TestAlertSent } from './types.ts';
 
 const AT = 1_798_011_000_000; // 2026-12-23 07:30:00 UTC
@@ -67,4 +67,18 @@ test('the scheduled test, started with no outcome, is not called sent', () => {
   assert.equal(report.tone, 'bad');
   assert.equal(report.headline, 'Started, with no outcome recorded');
   assert.match(report.note ?? '', /may or may not have gone out/);
+});
+
+test('the scheduled test, never read, shows the read error', () => {
+  assert.deepEqual(scheduledReadFailedReport('HTTP 500', null),
+    { tone: 'bad', headline: 'Could not be read', detail: 'HTTP 500', facts: [] });
+});
+
+test('the scheduled test, when a refresh fails, keeps its last known state and shows the read error', () => {
+  const last = scheduled({ state: 'failed', send_id: 'B81D03A6', at: AT, error: 'E_DAILY_LIMIT_EXCEEDED: daily limit' });
+  const { note, ...shown } = scheduledReadFailedReport('HTTP 500', last);
+  const { note: knownNote, ...known } = scheduledReport(last);
+  assert.deepEqual(shown, known);
+  assert.ok(note?.startsWith(knownNote ?? ''));
+  assert.match(note ?? '', /reading it again failed: HTTP 500/);
 });

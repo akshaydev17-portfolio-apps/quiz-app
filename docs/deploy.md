@@ -229,9 +229,10 @@ signed-in admin's own address. The one scheduled test alert goes to the address 
 `ADMIN_EMAILS`, and only when that secret holds exactly one address: with none, or more
 than one, nothing is sent and the admin page shows "Waiting" with the reason.
 
-The same file declares the cron trigger, `*/5 * * * *`. To remove it, deploy with
-`"triggers": {"crons": []}`. Deleting the block does not remove the trigger, and a
-rollback to a Worker with no `scheduled` handler must do this too, or every tick errors.
+The same file declares the cron trigger, `*/5 * * * *`. It is temporary: once the owner
+confirms that the scheduled email arrived, a follow-up change removes it by deploying
+`"triggers": {"crons": []}`. Deleting the block does not remove the trigger, so a revert
+to a Worker with no `scheduled` handler must deploy `"crons": []` too, or every tick errors.
 
 ## D. Deploy
 
@@ -555,12 +556,15 @@ tests pass a stand-in that sends nothing. Signed in as an admin, open
   `[The Quiz Room live app] Test alert,` and names its path, its time and its send id;
   both must match what the page shows. **Accepted is not delivered**: only the email
   arriving, with the matching send id, confirms the send. Check spam too.
+- Once the scheduled email is confirmed, remove the cron trigger with a follow-up change
+  that deploys `"triggers": {"crons": []}` (§C).
 
 *If not:* the page shows the exact failure in place of "Accepted".
 `E_RECIPIENT_PLAN_RESTRICTED` or `E_RECIPIENT_NOT_ALLOWED` means the address is not a
 verified destination on the account; `E_SENDER_DOMAIN_NOT_AVAILABLE`,
 `E_SENDER_DOMAIN_NOT_CONFIGURED` or `E_EMAIL_SENDING_NOT_READY` means the domain's
-Email Sending onboarding. *Scheduled test* reading **Waiting** names what is wrong with
+Email Sending onboarding. *Scheduled test* reading **Could not be read** means the page
+failed to fetch its state, and shows why; reload the page. **Waiting** names what is wrong with
 `ADMIN_EMAILS`; **Not run yet** more than twenty minutes after the deploy means the
 trigger is not firing (Workers → `quiz-app-backend` → Settings → Triggers, and its Cron
 Events); **Failed** or **Started, with no outcome recorded** is final, and is not sent

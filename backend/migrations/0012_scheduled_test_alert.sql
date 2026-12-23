@@ -16,7 +16,8 @@
 --   message_id   what Cloudflare returned for an accepted message
 --   error        the exact failure text of a failed one
 --
--- No address is stored: the recipient is read from the ADMIN_EMAILS secret at send time.
+-- The recipient has no column: it is read from the ADMIN_EMAILS secret at send time. The
+-- failure text in error is kept exactly as given, so it may contain that address.
 --
 -- Additive, one statement: a new table, and no existing table, row or index is touched.
 -- A Worker that does not know this table never reads it. Rolling back the Worker leaves

@@ -55,11 +55,11 @@ The backend had no dependency, no scheduled handler and no cron trigger.
 - **A misconfiguration does not use up the one test.** If `ADMIN_EMAILS` holds no address
   or more than one, or the Worker has no binding, the tick sends nothing, claims nothing,
   and the admin page shows "Waiting" with the reason. The job does not guess a recipient.
-- **The trigger runs every five minutes and stays.** `*/5 * * * *` gets the test out within
-  minutes of the deploy that adds it (Cloudflare says a new trigger can take up to 15
-  minutes to start). After the test, each tick is one read of one row. It is left in place
-  because the owner's reason for the scheduled path is that real alerts will go out that
-  way. It is removed by setting `"crons": []` and deploying; deleting the block does not
+- **The trigger runs every five minutes and is temporary.** `*/5 * * * *` gets the test out
+  within minutes of the deploy that adds it (Cloudflare says a new trigger can take up to 15
+  minutes to start). Once the test is claimed, each tick is one read of one row: no send and
+  no error. Once the owner confirms that the scheduled email arrived, a follow-up change
+  removes the trigger by deploying `"triggers": {"crons": []}`; deleting the block does not
   remove it.
 - **Every send carries a send id**, eight hex characters the Worker makes for that send.
   The email's subject and body state that the live quiz app sent it, by which path (admin
@@ -82,8 +82,11 @@ The backend had no dependency, no scheduled handler and no cron trigger.
   module at start, because a Python Worker runs its top-level imports once at deploy and
   restores them from a snapshot. The services reach it only when they send, so
   `local_server.py`, which cannot send, still runs with no package installed.
-- **No address is stored or logged.** The row holds the send id, times, outcome, message
-  id and failure text. The scheduled job logs one line per send with the address replaced.
+- **No address is logged, and none is stored except inside a failure text.** The row holds
+  the send id, times, outcome, message id and failure text. The failure text is kept exactly
+  as the binding gave it, for the admin page, so it may contain the recipient's address;
+  only an admin can read it. The scheduled job logs one line per send with the address
+  replaced.
 
 ## Evidence
 
@@ -127,8 +130,8 @@ own names and no public address, deleted afterwards and confirmed gone (404).
 - **The startup figure Wrangler prints cannot price Jinja.** The same code printed 779 ms
   and 2,566 ms a minute apart. Jinja's share is perhaps 200 to 400 ms. Deploys that printed
   more than the documented one second were accepted, with and without Jinja.
-- **288 scheduled runs a day that do nothing**, each one read of one row, until the
-  trigger is removed or given real work. Cloudflare allows five cron triggers per account
+- **288 scheduled runs a day that do nothing**, each one read of one row, from the test
+  until the follow-up change removes the trigger. Cloudflare allows five cron triggers per account
   on the free plan; this is one of them.
 - **The first deploy sends one email by itself**, within about twenty minutes, to the
   address in `ADMIN_EMAILS`.
@@ -136,8 +139,8 @@ own names and no public address, deleted afterwards and confirmed gone (404).
   configuration has no `triggers` leaves the existing triggers in place. So reverting this
   change and deploying would leave the cron trigger attached to a Worker with no
   `scheduled` handler, and each tick would error (nothing is sent and no request is
-  affected). A rollback therefore deploys
-  `"triggers": {"crons": []}`. The table stays, unused: the migration is one new table and
+  affected). A revert must therefore deploy
+  `"triggers": {"crons": []}`, so that no tick errors. The table stays, unused: the migration is one new table and
   touches nothing else.
 - **The deploy uploads more than the app.** It sends every `.py` under `backend/`, which
   includes the development environment `uv run` creates there, the tests and the
@@ -165,15 +168,16 @@ own names and no public address, deleted afterwards and confirmed gone (404).
 - **A cron expression for one exact minute.** That is how the throwaway Worker made sure it
   could not fire twice, and it works when the minute is known. A deploy's time is not, and
   a missed minute would mean a second change just to try again.
-- **Removing the trigger once the test is done.** It would save 288 idle runs a day and
-  need a second deploy, only for the next piece of work to add it back.
+- **Keeping the trigger for later alerts.** It would save the follow-up change that removes
+  it. Rejected: the accepted ask is one scheduled test email and no scaffolding for the later
+  alerts, so a trigger kept for them is outside it.
 - **Text built in Python with f-strings**, as the first draft was. Rejected by the owner:
   the email should look like the app, and the layout should be a template later alerts can
   reuse.
 - **Jinja templates held as strings in a Python module.** Not needed: the Worker reads the
   template files from its bundle.
 - **Storing the recipient with the scheduled test's row.** It would make the admin page's
-  line a little more complete, and put an address in a table for no need.
+  line a little more complete, and put an address in the table on every run for no need.
 
 ## Not covered
 

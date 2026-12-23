@@ -46,10 +46,11 @@
 		}
 	],
 	// The scheduled job: `Default.scheduled` in quiz_app/entry.py, every five minutes (UTC).
-	// All it does today is the one scheduled test alert, which is sent once and never
-	// again (a row in D1 marks it done); every later tick reads that row and stops.
-	// To remove the trigger, set "crons" to [] and deploy: deleting this block leaves the
-	// trigger running.
+	// All it does is the one scheduled test alert, which is sent once and never again (a
+	// row in D1 marks it done); every later tick reads that row and stops.
+	// Temporary: once the owner confirms the scheduled email arrived, a follow-up change
+	// sets "crons" to [] and deploys. Deleting this block leaves the trigger running, so
+	// a revert must deploy "crons": [] too.
 	// https://developers.cloudflare.com/workers/configuration/cron-triggers/
 	"triggers": {
 		"crons": [

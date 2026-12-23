@@ -66,3 +66,10 @@ export function scheduledReport(s: ScheduledTestAlert): AlertReport {
                note: 'The scheduled job sends it by itself, once, within a few minutes of a deploy.' };
   }
 }
+
+/** The scheduled test when reading its state failed: the last known state, if any, with the read error. */
+export function scheduledReadFailedReport(error: string, last: ScheduledTestAlert | null): AlertReport {
+  if (!last) return { tone: 'bad', headline: 'Could not be read', detail: error, facts: [] };
+  const known = scheduledReport(last);
+  return { ...known, note: `${known.note} This is the last known state; reading it again failed: ${error}` };
+}

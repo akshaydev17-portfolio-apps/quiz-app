@@ -37,7 +37,7 @@ anti-cheat (tab-switch detection, proctoring), public sharing of results.
 
 ```
 akshayprabhakant.com/quiz/api/*   → quiz-app-backend   (Python Worker, D1; a send_email
-                                    binding and a cron trigger, ADR 0027)
+                                    binding and a temporary cron trigger, ADR 0027)
 akshayprabhakant.com/quiz*        → quiz-app-frontend  (static-assets Worker)
 akshayprabhakant.com/api/*        → ai-chat-archive backend   (untouched)
 akshayprabhakant.com/chat-archives/*, /_next/* → archive frontend (untouched)
@@ -146,7 +146,7 @@ Design notes:
 | Partial unique index: one `in_progress` attempt per (set, user) | Pressing "Start" twice, or in two tabs, resumes the same attempt instead of creating a second one. |
 | `attempt_selections` is one row per ticked option | Multi-select needs no JSON column. Saving an answer is a delete-then-insert of that question's rows in one D1 `batch()`. |
 | A **subjective** question (`kind = 'subjective'`) has no options and an authored `model_answer`; the solver's typed answer is one `attempt_text_answers` row | Typed answers get their own table because `attempt_selections` is keyed and foreign-keyed by option. Saving replaces the row; blank text deletes it. The importer accepts `"type": "subjective"` with a required `model_answer`, optional `key_points` and no `options` or `points`; the take page answers it in a text box, and the admin editor switches a question between choice and subjective. How it is marked, and the `attempt_text_marks` and `evaluation_calls` tables, are ADR 0010; the `evaluator_keys` and `evaluator_entries` tables are ADR 0011. |
-| `scheduled_test_alert` holds at most one row (`CHECK (id = 1)`): `send_id`, `started_at`, `outcome` (`accepted`, `failed` or NULL), `finished_at`, `message_id`, `error` | It is the mark that the Worker's scheduled job has sent its one test alert, or tried to. A tick inserts the row before it sends, and only the tick whose insert made the row sends, so the test goes out once across cron ticks and deploys. No address is stored. ADR 0027. |
+| `scheduled_test_alert` holds at most one row (`CHECK (id = 1)`): `send_id`, `started_at`, `outcome` (`accepted`, `failed` or NULL), `finished_at`, `message_id`, `error` | It is the mark that the Worker's scheduled job has sent its one test alert, or tried to. A tick inserts the row before it sends, and only the tick whose insert made the row sends, so the test goes out once across cron ticks and deploys. The recipient is not stored, but `error` is the exact failure text and may contain the address. ADR 0027. |
 | `attempt_results` is written **once**, at grading | Scores never move afterwards, even if an author later edits the question. |
 | An attempt **owns its paper**: `attempt_questions`/`attempt_options` are copied at start | Editing or deleting a set must never rewrite a solver's record. Everything after "start" reads the paper, never `questions`/`options`, so the live set can change freely. `source_*_id` is provenance only, deliberately without a foreign key. |
 | The paper is written in **served order**; shuffle happens once, at start | Resuming, re-reading and reviewing all get the same order without re-deriving it, so a later edit to `shuffle_*` cannot reorder a running attempt. |
