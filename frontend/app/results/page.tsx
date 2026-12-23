@@ -2,14 +2,27 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { countUnanswered } from '../../lib/answers';
-import { ApiError, getMarking, getMe, getResults, isSessionExpired, signOut } from '../../lib/api';
+import { ApiError, getMarking, getMe, getResults, isSessionExpired, retryMarking, signOut } from '../../lib/api';
 import { letter } from '../../lib/letters';
-import { markingNote, markingOf, MarkPoller, STATUS_BADGE, STATUS_NOTE, statusOf, withMarking } from '../../lib/marking';
+import {
+  markingNote,
+  markingOf,
+  MarkPoller,
+  refusalNotes,
+  RETRY_FAILED,
+  RETRY_LABEL,
+  retryOffer,
+  STATUS_BADGE,
+  STATUS_NOTE,
+  statusOf,
+  takeRefusals,
+  withMarking,
+} from '../../lib/marking';
 import { formatScore, isMarked, NOT_MARKED, percent, scoreLabel } from '../../lib/score';
 import { clearReauthFlag, handleSessionExpired } from '../../lib/session';
-import type { ChoiceResult, Me, Results, SubjectiveResult } from '../../lib/types';
+import type { ChoiceResult, Marking, Me, Results, SubjectiveResult } from '../../lib/types';
 import Markdown from '../components/Markdown';
 import ModelAnswer from '../components/ModelAnswer';
 import Masthead, { type Crumb } from '../components/Masthead';
@@ -62,15 +75,29 @@ function writtenMark(q: SubjectiveResult): { cls: string; text: string } {
 /** What the solver is told under an answer flagged before "couldn’t be marked" existed. */
 const FLAGGED_NOTE = 'The AI evaluator could not mark this answer, so it scores 0 and is flagged for review.';
 
+/** What a written answer needs to offer its retry: see `ResultsView`. */
+type Retrying = {
+  /** A retry is on its way: every retry button waits for it. */
+  busy: boolean;
+  /** What the last retry of this answer came to, when there is something to say. */
+  said?: string;
+  onRetry: () => void;
+};
+
 /**
  * A written (subjective) question: its marks out of 4 from the AI evaluator, never below 0, with
  * the evaluator's short feedback once marked. The solver's text shows exactly as typed (plain, not
  * Markdown), and so does the feedback; the model answer and explanation follow reveal_answers.
+ *
+ * One that couldn't be marked offers "Retry marking" with the tries left today, or says in its
+ * place why there is none (the tries are used up and when they return; the answer is too long).
+ * The server decides all of it, and decides again when the button is pressed.
  */
-function WrittenCard({ q, index, reveal }: { q: SubjectiveResult; index: number; reveal: boolean }) {
+function WrittenCard({ q, index, reveal, retrying }: { q: SubjectiveResult; index: number; reveal: boolean; retrying: Retrying }) {
   const mark = writtenMark(q);
   const status = statusOf(q);
   const note = status ? STATUS_NOTE[status] : q.evaluation === 'flagged' ? FLAGGED_NOTE : undefined;
+  const offer = retryOffer(q);
   return (
     <div className="card rq">
       <div className="rq-head">
@@ -91,6 +118,17 @@ function WrittenCard({ q, index, reveal }: { q: SubjectiveResult; index: number;
         </div>
       )}
       {note && <p className="written-note">{note}</p>}
+      {offer?.button && (
+        <div className="retry">
+          <button className="btn ghost" disabled={retrying.busy} onClick={retrying.onRetry}>{RETRY_LABEL}</button>
+          <span className="mc">{offer.left}</span>
+        </div>
+      )}
+      {offer && !offer.button && <p className="written-note">{offer.text}</p>}
+      {/* Always in the page for such an answer, so a screen reader hears what a retry came to. */}
+      {status === 'could_not_be_marked' && (
+        <p className="written-note" role="status">{retrying.said}</p>
+      )}
       {reveal && q.model_answer && <ModelAnswer text={q.model_answer} />}
       {reveal && q.explanation && (
         <div className="expl">
@@ -150,8 +188,12 @@ function ResultsView() {
   const [expired, setExpired] = useState(false);
   // Is the page still asking for new marks? While it is, it says that it updates by itself.
   const [watching, setWatching] = useState(false);
-  const loaded = useRef<Results | null>(null);
-  const isLoaded = results !== null;
+  // The reading the page asks on from: the one it loaded with, then the one each retry answers
+  // with. A new one starts the asking afresh, also after it had stopped for good.
+  const [askFrom, setAskFrom] = useState<Marking | null>(null);
+  // The question whose retry is on its way, and what the last retry of each answer came to.
+  const [retrying, setRetrying] = useState<number | null>(null);
+  const [said, setSaid] = useState<Record<number, string>>({});
 
   useEffect(() => {
     if (!attemptId) {
@@ -162,8 +204,10 @@ function ResultsView() {
       ([m, r]) => {
         clearReauthFlag();
         setMe(m);
-        loaded.current = r;
         setResults(r);
+        setAskFrom(markingOf(r));
+        // What History's "Retry marking" was refused for this attempt, said under each answer.
+        setSaid(refusalNotes(takeRefusals(window.sessionStorage, attemptId)));
       },
       (err) => {
         if (isSessionExpired(err)) {
@@ -181,9 +225,8 @@ function ResultsView() {
   // reading over the page: marks and score change in place, and nothing reloads. The request is
   // a read (the server never starts marking for it) and it ends by itself; see `MarkPoller`.
   useEffect(() => {
-    const first = loaded.current;
-    if (!attemptId || !isLoaded || !first) return;
-    const poller = new MarkPoller(markingOf(first), {
+    if (!attemptId || !askFrom) return;
+    const poller = new MarkPoller(askFrom, {
       read: () => getMarking(attemptId),
       onChange: (marking) => setResults((r) => r && withMarking(r, marking)),
       onStop: (why) => {
@@ -201,7 +244,29 @@ function ResultsView() {
       document.removeEventListener('visibilitychange', onVisibility);
       poller.stop();
     };
-  }, [attemptId, isLoaded]);
+  }, [attemptId, askFrom]);
+
+  // Ask for one answer that couldn't be marked to be marked again. The server answers at once
+  // with the marking as it stands: an accepted answer reads "Being marked", and the asking above
+  // starts again from that reading, so its mark arrives without a reload. A refusal changes
+  // nothing and is said under the answer.
+  async function retry(questionId: number) {
+    if (!attemptId || retrying !== null) return;
+    setRetrying(questionId);
+    setSaid((s) => ({ ...s, [questionId]: '' }));
+    try {
+      const got = await retryMarking(attemptId, questionId);
+      setResults((r) => r && withMarking(r, got.marking));
+      setAskFrom(got.marking);
+      setSaid((s) => ({ ...s, ...refusalNotes(got.refused) }));
+    } catch (err) {
+      if (isSessionExpired(err)) {
+        setExpired(true);
+        handleSessionExpired();
+      } else setSaid((s) => ({ ...s, [questionId]: RETRY_FAILED }));
+    }
+    setRetrying(null);
+  }
 
   // Every blank question: a choice one (it cost −2) and a written one (it scored 0, never less).
   const unanswered = results ? countUnanswered(results.questions) : 0;
@@ -259,7 +324,8 @@ function ResultsView() {
           </div>
           {results.questions.map((q, i) =>
             q.kind === 'subjective' ? (
-              <WrittenCard key={q.id} q={q} index={i} reveal={results.set.reveal_answers} />
+              <WrittenCard key={q.id} q={q} index={i} reveal={results.set.reveal_answers}
+                           retrying={{ busy: retrying !== null, said: said[q.id], onRetry: () => void retry(q.id) }} />
             ) : (
               <QuestionCard key={q.id} q={q} index={i} reveal={results.set.reveal_answers} />
             ),

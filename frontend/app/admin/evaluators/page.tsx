@@ -11,6 +11,7 @@ import {
   adminRemoveEntry,
   adminRemoveKey,
   adminRerunEvaluations,
+  adminRetryMarking,
   adminUpdateEntry,
   adminUpdateKey,
   getMe,
@@ -30,6 +31,7 @@ import {
   spentDollars,
   type KeyDraft,
 } from '../../../lib/evaluators';
+import { adminRetryNote, RETRY_LABEL } from '../../../lib/marking';
 import { clearReauthFlag, handleSessionExpired } from '../../../lib/session';
 import type {
   AdminEvaluators,
@@ -38,6 +40,7 @@ import type {
   EvaluatorKey,
   EvaluatorProvider,
   Me,
+  UnmarkedAnswer,
 } from '../../../lib/types';
 import Masthead, { type Crumb } from '../../components/Masthead';
 import SignInAgain from '../../components/SignInAgain';
@@ -108,6 +111,8 @@ export default function EvaluatorsPage() {
   const [error, setError] = useState<string | null>(null);
   /** What the last re-run did, shown beside its button. */
   const [rerunNote, setRerunNote] = useState<string | null>(null);
+  /** What the last retry of one answer did, shown above the list it was in. */
+  const [retryNote, setRetryNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [expired, setExpired] = useState(false);
   const [keyId, setKeyId] = useState<number | null>(null);
@@ -143,6 +148,7 @@ export default function EvaluatorsPage() {
     setBusy(true);
     setError(null);
     setRerunNote(null);
+    setRetryNote(null);
     let ok = false;
     try {
       show(await action());
@@ -159,6 +165,15 @@ export default function EvaluatorsPage() {
       const r = await adminRerunEvaluations();
       setRerunNote(`Re-ran ${r.attempts_tried} ${r.attempts_tried === 1 ? 'attempt' : 'attempts'}; ${r.still_awaiting} still awaiting, ${r.unmarked} couldn’t be marked.`);
       return adminEvaluators();
+    });
+  }
+
+  /** Set one answer that couldn't be marked to be marked again: no daily count, the taker's own untouched. */
+  function retryAnswer(a: UnmarkedAnswer) {
+    act(async () => {
+      const s = await adminRetryMarking(a.attempt_id, a.question_id);
+      if (s.retry) setRetryNote(`${a.quiz} · Question ${a.question_number}: ${adminRetryNote(s.retry)}`);
+      return s;
     });
   }
 
@@ -199,6 +214,7 @@ export default function EvaluatorsPage() {
   const preset = state && chosenKey ? presetFor(state.price_presets, chosenKey.provider, model) : undefined;
   const reasons = state ? Object.entries(state.queue.awaiting_reasons) : [];
   const unmarkedReasons = state ? Object.entries(state.queue.unmarked_reasons) : [];
+  const unmarkedAnswers = state?.queue.unmarked_answers ?? [];
 
   return (
     <div className="frame">
@@ -410,6 +426,44 @@ export default function EvaluatorsPage() {
                 ({state.quotas.per_user_daily} per person, {state.quotas.global_daily} for the site; {state.quotas.calls_today}{' '}
                 {state.quotas.calls_today === 1 ? 'attempt' : 'attempts'} evaluated today) but never a cap.
               </p>
+
+              <div className="shead">
+                <h2>Couldn’t be marked</h2>
+              </div>
+              <p className="ev-note">
+                {unmarkedAnswers.length === 0
+                  ? 'No written answer is in this state.'
+                  : unmarkedAnswers.length < state.queue.unmarked
+                    ? `The ${unmarkedAnswers.length} answers given up on last, of ${state.queue.unmarked}. `
+                    : `${state.queue.unmarked} written ${state.queue.unmarked === 1 ? 'answer' : 'answers'}, the one given up on last first. `}
+                {unmarkedAnswers.length > 0 && (
+                  <>
+                    “{RETRY_LABEL}” sets one to be marked again by the same marking as any waiting answer, with its
+                    full count of tries. It has no daily limit and uses none of the taker’s own retries.
+                  </>
+                )}
+              </p>
+              {/* Always in the page, so a screen reader hears what a retry did. */}
+              <p className="ev-note ev-retried" role="status">{retryNote}</p>
+              {unmarkedAnswers.length > 0 && (
+                <ul className="ev-list">
+                  {unmarkedAnswers.map((a) => (
+                    <li key={`${a.attempt_id}:${a.question_id}`} className="card ev-entry">
+                      <div className="ev-head">
+                        <span className="ev-label">{a.quiz} · Question {a.question_number}</span>
+                      </div>
+                      <p className="ev-sub">{a.prompt}</p>
+                      <p className="ev-sub">
+                        {a.taker_name ? `${a.taker_name} (${a.taker})` : a.taker} · since {new Date(a.since).toLocaleString()}
+                        {' '}· {a.reason ?? 'no reason stored'} · {a.calls} {a.calls === 1 ? 'call' : 'calls'}
+                      </p>
+                      <div className="ev-actions">
+                        <button className="btn" disabled={busy} onClick={() => retryAnswer(a)}>{RETRY_LABEL}</button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </>
           )}
         </>

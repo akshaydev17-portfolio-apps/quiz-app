@@ -357,6 +357,19 @@ pre code, pre code.hljs { display: block; overflow: visible; background: none; p
 .vis-private { display: block; color: var(--accent); }
 .iconbtn.danger:hover { border-color: var(--danger); background: color-mix(in oklab, var(--danger) 7%, transparent); }
 
+/* retry marking: under a written answer that couldn't be marked, the button with the tries left
+   beside it; in History, the button on its own line under the attempt's score */
+.retry { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin-top: var(--s3); }
+.retry .btn { padding: .45rem .9rem; }
+.written-note:empty, .ev-retried:empty { margin: 0; }
+.ev-retried { color: var(--body); }
+.table td .btn.retry-row { display: block; margin: var(--s2) 0 0 auto; white-space: nowrap; }
+.retry-unsent { display: block; max-width: 18rem; margin: var(--s1) 0 0 auto; font-family: var(--sans); font-size: .875rem;
+                line-height: 1.4; white-space: normal; color: var(--danger); }
+@media (max-width: 40rem) {
+  .retry .btn, .table td .btn.retry-row { min-height: 2.75rem; }
+}
+
 /* admin — AI evaluators: ordered entries as cards, so a phone never scrolls sideways */
 .ev-lede { color: var(--body); margin-bottom: var(--s3); }
 .ev-note { font-size: .9375rem; color: var(--muted); margin-bottom: var(--s4); }

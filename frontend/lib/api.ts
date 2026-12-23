@@ -14,6 +14,7 @@ import type {
   NewKey,
   RerunResult,
   Results,
+  RetryResult,
   SetChangesResult,
   SetIntro,
   SetStatusResult,
@@ -219,6 +220,19 @@ export const getResults = (attemptId: string) => request<Results>(`/attempts/${i
  * reads for it; it never starts marking.
  */
 export const getMarking = (attemptId: string) => request<Marking>(`/attempts/${id(attemptId)}/marking`);
+/**
+ * Ask for answers that couldn't be marked to be marked again: the one named, or with no
+ * `questionId` every such answer of the attempt that can be asked for now. The server answers at
+ * once (the marks arrive afterwards, as after a submit), checks everything itself, and counts a
+ * try only for an answer it accepted.
+ */
+export const retryMarking = (attemptId: string, questionId?: number) =>
+  send<RetryResult>(
+    'POST',
+    questionId === undefined
+      ? `/attempts/${id(attemptId)}/retry-marking`
+      : `/attempts/${id(attemptId)}/answers/${id(questionId)}/retry-marking`,
+  );
 export const getHistory = () => request<History>('/attempts');
 
 export const adminListSets = () => request<AdminSets>('/admin/sets');
@@ -261,6 +275,9 @@ export const adminCheckKey = (keyId: number) =>
   send<AdminEvaluators>('POST', `/admin/evaluators/keys/${id(keyId)}/check`);
 /** Mark written answers not marked yet, those that couldn't be marked included: up to 12 per request, quotas aside. */
 export const adminRerunEvaluations = () => send<RerunResult>('POST', '/admin/evaluations/rerun');
+/** An admin's retry of anyone's answer that couldn't be marked: no daily count, and the taker's is left alone. */
+export const adminRetryMarking = (attemptId: string, questionId: number) =>
+  send<AdminEvaluators>('POST', `/admin/attempts/${id(attemptId)}/answers/${id(questionId)}/retry-marking`);
 
 /**
  * End the session.

@@ -1,8 +1,10 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { getHistory, getMe, isSessionExpired, signOut } from '../../lib/api';
+import { getHistory, getMe, isSessionExpired, retryMarking, signOut } from '../../lib/api';
+import { canRetry, keepRefusals, RETRY_FAILED, RETRY_LABEL } from '../../lib/marking';
 import { historyScore } from '../../lib/score';
 import { clearReauthFlag, handleSessionExpired } from '../../lib/session';
 import type { History, Me } from '../../lib/types';
@@ -24,10 +26,36 @@ function attemptHref(a: Attempt): string {
 }
 
 export default function HistoryPage() {
+  const router = useRouter();
   const [me, setMe] = useState<Me | null>(null);
   const [attempts, setAttempts] = useState<Attempt[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expired, setExpired] = useState(false);
+  // The attempt whose retry is on its way (every retry button waits for it), and the attempt
+  // whose retry did not get through.
+  const [retrying, setRetrying] = useState<string | null>(null);
+  const [unsent, setUnsent] = useState<string | null>(null);
+
+  // One press retries every answer of the attempt that couldn't be marked and can be retried now,
+  // then opens the attempt's results, where each answer shows how it stands: being marked, its
+  // tries left, or why it was not retried. The server decides which answers; a second press, or
+  // another tab, retries none of them twice.
+  async function retry(a: Attempt) {
+    if (retrying !== null) return;
+    setRetrying(a.id);
+    setUnsent(null);
+    try {
+      const got = await retryMarking(a.id);
+      keepRefusals(window.sessionStorage, a.id, got.refused);
+      router.push(attemptHref(a));
+    } catch (err) {
+      if (isSessionExpired(err)) {
+        setExpired(true);
+        handleSessionExpired();
+      } else setUnsent(a.id);
+      setRetrying(null);
+    }
+  }
 
   useEffect(() => {
     Promise.all([getMe(), getHistory()]).then(
@@ -81,6 +109,12 @@ export default function HistoryPage() {
                     {a.score !== null && a.max_score !== null
                       ? historyScore(a.score, a.max_score, a.awaiting_count, a.unmarked_count)
                       : '—'}
+                    {canRetry(a) && (
+                      <button className="btn ghost retry-row" disabled={retrying !== null} onClick={() => void retry(a)}>
+                        {RETRY_LABEL}
+                      </button>
+                    )}
+                    {unsent === a.id && <span className="retry-unsent" role="status">{RETRY_FAILED}</span>}
                   </td>
                 </tr>
               ))}

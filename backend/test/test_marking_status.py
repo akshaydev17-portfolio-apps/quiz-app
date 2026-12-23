@@ -79,7 +79,7 @@ class StatusCase(RecoveryCase):
         results = await self.results(aid, who)
         written = [q for q in results["questions"] if q["kind"] == "subjective"]
         again = await self.marking(aid, who)
-        fields = ("id", "points", "awarded_points", "evaluation", "marking_status", "feedback")
+        fields = ("id", "points", "awarded_points", "evaluation", "marking_status", "feedback", "ask_again")
         self.assertEqual(sorted(again["answers"], key=lambda a: a["id"]),
                          sorted(({f: q[f] for f in fields} for q in written), key=lambda a: a["id"]))
         self.assertEqual(again["attempt"], {k: results["attempt"][k] for k in again["attempt"]})

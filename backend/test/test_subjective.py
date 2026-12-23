@@ -521,6 +521,7 @@ class MarkingTest(SubjectiveCase):
             # No evaluator is set up in this test: the answer says so, in one plain word.
             "marking_status": "not_set_up",
             "feedback": None,
+            "ask_again": None,
         })
         self.assertTrue(all(q["kind"] == "choice" for q in results["questions"] if q is not written))
         self.assertEqual(len(results["questions"]), CHOICE_COUNT + 1)

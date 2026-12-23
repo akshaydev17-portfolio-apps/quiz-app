@@ -93,6 +93,13 @@ export type WrittenEvaluation = 'blank' | 'awaiting' | 'marked' | 'unmarked' | '
 export type MarkingStatus = 'being_marked' | 'not_set_up' | 'paused' | 'limit_reached' | 'could_not_be_marked';
 /** The three that say no marking call could be made right now. */
 export type MarkingUnavailable = 'not_set_up' | 'paused' | 'limit_reached';
+/**
+ * What the taker of an answer that couldn't be marked may still do about it today: ask `left` more
+ * times for it to be marked again, of the `per_day` there are for each answer. With none left,
+ * `back_at` is when they return (epoch ms). `too_long`: the answer is too long to send to the
+ * evaluator at all, so there is nothing to ask for.
+ */
+export type AskAgain = { left: number; per_day: number; back_at: number | null; too_long: boolean };
 /** How a written answer stands: the part of a result that changes as marking goes on. */
 export type WrittenMark = {
   points: number | null;                                            // out of; null when not marked
@@ -100,6 +107,7 @@ export type WrittenMark = {
   evaluation: WrittenEvaluation | null;
   marking_status?: MarkingStatus | null;                            // only while awaiting or unmarked
   feedback: string | null;                                          // the evaluator's, when marked
+  ask_again?: AskAgain | null;                                      // only while unmarked
 };
 /** The solver's own text always; the model answer only when revealed. */
 export type SubjectiveResult = ResultBase & WrittenMark & {
@@ -115,11 +123,27 @@ export type ScoreNow = Pick<Results['attempt'], 'score' | 'max_score' | 'awaitin
  * never starts marking.
  */
 export type Marking = { attempt: { id: string } & ScoreNow; answers: ({ id: number } & WrittenMark)[] };
+/**
+ * Why a retry of an answer that couldn't be marked was refused: marking could not take it right
+ * now (the three of `MarkingUnavailable`), the day's tries for it are used, it no longer needs one
+ * (it is marked, or already waiting), or it is too long to send. A refusal changes nothing and
+ * uses up no try.
+ */
+export type RetryRefusal = MarkingUnavailable | 'none_left' | 'not_needed' | 'too_long';
+/**
+ * What a retry came to (POST /attempts/{id}/retry-marking for every answer of the attempt that can
+ * be retried now, POST /attempts/{id}/answers/{qid}/retry-marking for one): the ids of the answers
+ * that now wait to be marked again, why each other answer asked about was left as it was (by
+ * question id), and the marking as it stands. It answers at once; the marks arrive afterwards.
+ */
+export type RetryResult = { waiting_again: number[]; refused: Record<string, RetryRefusal>; marking: Marking };
 
 export type History = { attempts: { id: string; set_id: number | null; name: string; topic: string;
   status: 'in_progress' | 'submitted' | 'expired'; started_at: number; finished_at: number | null;
   score: number | null; max_score: number | null;
-  awaiting_count: number; unmarked_count: number; provisional: boolean }[] };  // newest first
+  awaiting_count: number; unmarked_count: number; provisional: boolean;
+  /** Of the answers that couldn't be marked, how many a retry can be asked for right now. */
+  ask_again_count?: number }[] };  // newest first
 
 /** Who may see a published set: public = anyone may View it and solvers may take it; private = admins only. */
 export type Visibility = 'public' | 'private';
@@ -224,12 +248,28 @@ export type AdminEvaluators = {
   entries: EvaluatorEntry[];            // in routing order: marking takes the first that can take the call
   defaults: { monthly_cap_usd: number };
   price_presets: PricePreset[];
-  /** `unmarked`: answers that couldn't be marked, which background marking leaves alone. */
+  /**
+   * `unmarked`: answers that couldn't be marked, which background marking leaves alone.
+   * `unmarked_answers` lists them, the one given up on last first, 200 at most.
+   */
   queue: { awaiting: number; flagged: number; awaiting_reasons: Record<string, number>;
-           unmarked: number; unmarked_reasons: Record<string, number> };
+           unmarked: number; unmarked_reasons: Record<string, number>; unmarked_answers?: UnmarkedAnswer[] };
   quotas: { per_user_daily: number; global_daily: number; calls_today: number };
   /** Present on the reply to "check now". */
   check?: { key_id: number; result: string; provider_budget_error: string | null };
+  /**
+   * Present on the reply to an admin's retry of one answer: `refused` is null when the answer now
+   * waits to be marked, and `waits_for` says what marking cannot do at this moment, if anything.
+   */
+  retry?: { attempt_id: string; question_id: number; refused: RetryRefusal | null; waits_for: MarkingUnavailable | null };
+};
+/** One written answer that couldn't be marked, anyone's, as the admin page lists it. */
+export type UnmarkedAnswer = {
+  attempt_id: string; question_id: number;
+  taker: string; taker_name: string | null;
+  quiz: string; question_number: number; prompt: string;           // the start of the prompt, one line
+  since: number;                                                   // when marking gave up on it
+  reason: string | null; calls: number;                            // why, and after how many model calls
 };
 export type EntryFields = { monthly_cap_usd: number | null; input_price_per_mtok: number; output_price_per_mtok: number };
 export type NewKey = { provider: string; label: string; fields: Record<string, string>;

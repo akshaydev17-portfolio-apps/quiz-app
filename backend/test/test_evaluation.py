@@ -1482,6 +1482,7 @@ ADMIN_ROUTES = [
     ("DELETE", "/admin/evaluators/keys/1", None),
     ("POST", "/admin/evaluators/keys/1/check", None),
     ("POST", "/admin/evaluations/rerun", None),
+    ("POST", "/admin/attempts/abc/answers/1/retry-marking", None),
 ]
 
 

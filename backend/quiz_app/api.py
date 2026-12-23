@@ -172,6 +172,8 @@ class Api:
                 ("POST", f"/attempts/{aid}/resume", self._resume),
                 ("GET", f"/attempts/{aid}/results", self._results),
                 ("GET", f"/attempts/{aid}/marking", self._marking),
+                ("POST", f"/attempts/{aid}/retry-marking", self._retry_marking),
+                ("POST", f"/attempts/{aid}/answers/{qid}/retry-marking", self._retry_marking),
                 ("GET", "/admin/sets", self._admin_list),
                 ("POST", "/admin/sets", self._admin_import),
                 ("GET", f"/admin/sets/{sid}", self._admin_get_set),
@@ -195,6 +197,7 @@ class Api:
                 ("DELETE", f"/admin/evaluators/keys/{sid}", self._admin_remove_key),
                 ("POST", f"/admin/evaluators/keys/{sid}/check", self._admin_check_key),
                 ("POST", "/admin/evaluations/rerun", self._admin_rerun),
+                ("POST", f"/admin/attempts/{aid}/answers/{qid}/retry-marking", self._admin_retry_marking),
             ]
         ]
 
@@ -296,6 +299,18 @@ class Api:
         # What the open results page asks again and again while marks are still to come
         # (ADR 0031). Reads only: it never starts marking, calls a model or writes.
         return 200, serializers.marking(await self._attempts.marking(user.email, attempt_id))
+
+    async def _retry_marking(self, user: User, body: object, attempt_id: str, question_id: str | None = None) -> Response:
+        # The taker asks for an answer that "couldn't be marked" to be marked again
+        # (ADR 0032): the one named, or without one every such answer of the attempt that
+        # can be asked for now. It answers at once and marks nothing itself: an accepted
+        # answer waits again and the attempt's head start goes to after the response, as
+        # a submit's does. 200 says what each answer came to, refused ones included (a
+        # refusal changes nothing and uses up nothing); 404 for somebody else's attempt.
+        view = await self._attempts.retry_marking(
+            user.email, attempt_id, None if question_id is None else int(question_id),
+            quota_exempt=user.can_edit_sets)
+        return 200, serializers.retried(view)
 
     async def _pause(self, user: User, body: object, attempt_id: str) -> Response:
         # The body carries whatever the solver had not yet saved, so the freeze and
@@ -415,6 +430,15 @@ class Api:
     async def _admin_rerun(self, user: User, body: object) -> Response:
         tried, queue = await self._evaluation.rerun(user)
         return 200, {"attempts_tried": tried, "still_awaiting": queue.awaiting, "unmarked": queue.failed}
+
+    async def _admin_retry_marking(self, user: User, body: object, attempt_id: str, question_id: str) -> Response:
+        # An admin's retry of anyone's answer that "couldn't be marked" (ADR 0032): no
+        # daily count, and accepted whatever marking could do now. ``retry`` says whether
+        # the answer now waits (``refused`` is null) and, when marking cannot take it at
+        # this moment, which of not_set_up, paused or limit_reached it waits for.
+        refused, waits_for = await self._attempts.admin_retry_marking(user, attempt_id, int(question_id))
+        return await self._page(user, retry={
+            "attempt_id": attempt_id, "question_id": int(question_id), "refused": refused, "waits_for": waits_for})
 
     # -- no route: the every-minute trigger --------------------------------------
 

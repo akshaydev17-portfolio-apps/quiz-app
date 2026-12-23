@@ -514,7 +514,7 @@ class FlowTest(ApiCase):
             {
                 "id": aid, "set_id": sid, "name": card["name"], "topic": "RAG", "status": "submitted",
                 "started_at": START, "finished_at": START, "score": 8, "max_score": 12,
-                "awaiting_count": 0, "unmarked_count": 0, "provisional": False,
+                "awaiting_count": 0, "unmarked_count": 0, "provisional": False, "ask_again_count": 0,
             },
         )
         status, body = await self.answer(aid, q3.question_id, q3.correct)
@@ -738,6 +738,8 @@ SIGNED_IN_PROBES = [
     ("POST", "/attempts/abc/resume"),
     ("GET", "/attempts/abc/results"),
     ("GET", "/attempts/abc/marking"),
+    ("POST", "/attempts/abc/retry-marking"),
+    ("POST", "/attempts/abc/answers/1/retry-marking"),
     ("GET", "/admin/sets"),
     ("POST", "/admin/sets"),
     ("GET", "/admin/sets/1"),
@@ -760,6 +762,7 @@ SIGNED_IN_PROBES = [
     ("DELETE", "/admin/evaluators/keys/1"),
     ("POST", "/admin/evaluators/keys/1/check"),
     ("POST", "/admin/evaluations/rerun"),
+    ("POST", "/admin/attempts/abc/answers/1/retry-marking"),
 ]
 
 #: Keys that belong to a person or an attempt; none may appear in a public payload.
