@@ -8,11 +8,13 @@ Evaluator keys live in D1, sealed under ``cipher`` (``keycipher``; ``None`` when
 answers wait). ``providers`` are the provider specs keys can be entered for (the real ones
 by default; tests and the local server add the fake), and ``send`` is the outbound HTTP
 they use. ``settings`` are the numbers kept as configuration; ``settings_from`` reads them.
+``sleep`` is how marking waits for a free slot at a model endpoint; only tests replace it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+import asyncio
+from collections.abc import Awaitable, Callable, Iterable
 
 from .api import Api
 from .clock import Clock, SystemClock
@@ -70,13 +72,14 @@ def build_api(
     send: HttpSend | None = None,
     settings: EvaluationSettings | None = None,
     log: Callable[[str], None] = print,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> Api:
     clock = clock or SystemClock()
     settings = settings or EvaluationSettings()
     attempts_repo = D1AttemptRepository(db)
     evaluation_repo = D1EvaluationRepository(db)
     ring = KeyRing(PROVIDERS if providers is None else providers, cipher, send or _no_network)
-    evaluation = EvaluationService(evaluation_repo, attempts_repo, ring, clock, settings, log=log)
+    evaluation = EvaluationService(evaluation_repo, ring, clock, settings, log=log, sleep=sleep)
     return Api(
         users=UserService(D1UserRepository(db, clock), frozenset(admin_emails)),
         authoring=AuthoringService(D1QuizAuthoring(db, clock), clock),

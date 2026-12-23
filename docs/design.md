@@ -362,8 +362,10 @@ It adds 4 to `max_score` at close; `score` is the choice score plus the written 
 provisional while any answer is awaiting. Results show it with `points` (4),
 `awarded_points` (`null` while awaiting), `evaluation`, `feedback`, the solver's
 `text_answer`, and the `model_answer` when `reveal_answers` is on; never which provider
-or model marked it. The model is called only from submit (all of an attempt's answers in
-one call) or an admin re-run, never from a read.
+or model marked it. The model is called only from submit or an admin re-run, never from a
+read: one call per written answer, at most five at a time per model endpoint, each mark
+saved on its own with `score` re-totalled from the stored rows
+([ADR 0029](adr/0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md)).
 An attempt started before written answers were marked (`subjective_marks` `NULL`) keeps
 them unmarked: they add nothing to its score or `max_score`, and results show `points`,
 `awarded_points` and `evaluation` as `null`. Such an attempt on a set of only subjective

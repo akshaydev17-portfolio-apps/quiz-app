@@ -1,8 +1,8 @@
 """Who marks a written answer? An evaluator, behind a port (as identity is, ADR 0002).
 
-``Evaluator.evaluate(request, model)`` sends one ``rubric.EvaluationRequest`` to one model
-and returns an ``EvaluatorReply``: the reply text, or why there is none, plus the token
-counts and the provider's request id. It never raises, never retries, and never sees a
+``Evaluator.evaluate(request, model)`` sends one ``rubric.EvaluationRequest`` (one answer,
+ADR 0029) to one model and returns an ``EvaluatorReply``: the reply text, or why there is
+none, plus the token counts and the provider's request id. It never raises, never retries, and never sees a
 database. What the reply means is ``rubric.parse_reply``'s business, not the adapter's.
 ``Evaluator.probe(model)`` sends the smallest possible request, for the admin's "check now".
 
@@ -40,14 +40,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from .billing import BalanceReading, read_aws_budget, read_azure_budget
-from .rubric import LEVELS, EvaluationRequest, content_words
+from .rubric import ITEM_KEY, LEVELS, EvaluationRequest, content_words
 from .transport import REQUEST_ID_HEADERS, HttpResponse, HttpSend, urllib_send
 
 __all__ = [
     "ANTHROPIC_VERSION", "EFFORT", "REQUEST_ID_HEADERS", "HttpResponse", "HttpSend", "urllib_send",
     "OK", "REFUSAL", "TRUNCATED", "OUT_OF_CREDIT", "KEY_REFUSED", "EvaluatorReply", "Evaluator",
     "MessagesApiEvaluator", "Field", "ProviderSpec", "PROVIDERS", "FAKE", "FAKE_LABEL",
-    "fake_provider", "FakeEvaluator", "foundry_messages_url", "key_hint",
+    "fake_provider", "FakeEvaluator", "foundry_messages_url", "key_hint", "model_endpoint",
 ]
 
 ANTHROPIC_VERSION = "2026-10-21"
@@ -342,6 +342,16 @@ def key_hint(values: dict[str, str]) -> str:
     return "…" + key[-4:] if len(key) >= 12 else ""
 
 
+def model_endpoint(provider: str, settings: dict[str, str], model: str) -> str:
+    """The model endpoint a call goes to, as text: the provider, the model, and the key's
+    non-secret settings, which are what tell one provider URL from another (a Bedrock
+    region, a Foundry endpoint; the Claude API has none). The cap of calls in flight is
+    kept per endpoint (ADR 0029), so two keys that reach the same URL and model share one
+    cap, and the same model in two regions has two. Holds no secret."""
+    where = ",".join(f"{name}={settings[name]}" for name in sorted(settings))
+    return f"{provider}:{model}" + (f"@{where}" if where else "")
+
+
 # -- the fake --------------------------------------------------------------------
 
 FAKE = "fake"
@@ -378,18 +388,16 @@ class FakeEvaluator(Evaluator):
         await asyncio.sleep(0)
         if self._respond is not None:
             return self._respond(request, model)
-        marks = []
-        for item in request.items:
-            wanted = content_words(item.model_answer + " " + " ".join(item.key_points))
-            found = wanted & content_words(item.answer)
-            level = round(LEVELS * len(found) / len(wanted)) if wanted else 0
-            marks.append({
-                "id": item.key,
-                "analysis": f"{len(found)} of {len(wanted)} key terms present.",
-                "level": level,
-                "feedback": f"Fake evaluator: your answer used {len(found)} of {len(wanted)} key terms.",
-            })
-        text = json.dumps({"marks": marks})
+        item = request.item
+        wanted = content_words(item.model_answer + " " + " ".join(item.key_points))
+        found = wanted & content_words(item.answer)
+        level = round(LEVELS * len(found) / len(wanted)) if wanted else 0
+        text = json.dumps({"marks": [{
+            "id": ITEM_KEY,
+            "analysis": f"{len(found)} of {len(wanted)} key terms present.",
+            "level": level,
+            "feedback": f"Fake evaluator: your answer used {len(found)} of {len(wanted)} key terms.",
+        }]})
         return EvaluatorReply(
             OK, text=text, http_status=200, request_id="fake",
             input_tokens=(len(request.system) + len(request.user)) // 4,

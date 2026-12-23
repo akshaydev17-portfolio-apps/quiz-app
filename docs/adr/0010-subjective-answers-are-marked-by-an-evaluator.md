@@ -1,7 +1,15 @@
 # 10. Subjective answers are marked by an AI evaluator, out of 4 and never below 0
 
-Status: Accepted
+Status: Accepted (amended 2026-12-23 by [ADR 0029](0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md))
 Date: 2026-11-13
+
+Amended: the one bundled call is replaced. Each written answer is now marked by its own
+model call, at most five at a time per model endpoint, and each mark is saved on its own
+with the score re-totalled from the stored rows. Where the text below says all of an
+attempt's answers go in one call (up to 20), that a submit waits for one call, or that a
+re-run takes 5 attempts, it is the record as it was decided; ADR 0029 says what exists
+now. The marks out of 4, the rubric, the levels, what is flagged and when marking runs
+are unchanged.
 
 ## Context
 

@@ -30,6 +30,9 @@ count — until the solver submits or the clock runs out.
   typed into a text box and marked out of 4 by an AI evaluator against its model
   answer, with partial credit and short feedback; blank or wrong scores 0, never
   less ([ADR 0010](docs/adr/0010-subjective-answers-are-marked-by-an-evaluator.md)).
+  Each answer is sent in its own model call, at most five at a time per model
+  endpoint
+  ([ADR 0029](docs/adr/0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md)).
   The admin adds the keys (Anthropic API, Amazon Bedrock, Azure AI Foundry) on the
   admin page, where they are stored sealed and never shown again, and orders the
   key · model entries marking tries, each with an optional monthly cap

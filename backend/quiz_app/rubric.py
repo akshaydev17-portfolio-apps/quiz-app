@@ -4,15 +4,16 @@ A written answer is placed on a five-level rubric, 0 to 4, against the question'
 authored model answer and key points. The level times ``max_marks / 4`` is the award,
 so with today's 4 marks a level is a mark. Nothing here can produce less than 0.
 
-This module owns everything provider-neutral about a call:
+One call marks one answer (ADR 0029). This module owns everything provider-neutral about
+that call:
 
-* ``build_request`` turns the items of one attempt into one ``EvaluationRequest``: the
-  rubric as the system prompt, the items as the user message (each student answer fenced
-  in a tag carrying a per-call random nonce, so it cannot close its own fence), the JSON
-  schema of the reply, and the output-token cap.
-* ``parse_reply`` validates the model's reply text strictly and per item. An item gets a
-  ``Verdict`` only if exactly one entry carries its id, with an integer level 0–4 and a
-  text feedback. An out-of-range level is rejected, never clamped into range, so a
+* ``build_request`` turns one answer into one ``EvaluationRequest``: the rubric as the
+  system prompt, the item as the user message (the student answer fenced in a tag carrying
+  a per-call random nonce, so it cannot close its own fence), the JSON schema of the
+  reply, and the output-token cap.
+* ``parse_reply`` validates the model's reply text strictly. There is a ``Verdict`` only
+  if exactly one entry carries the item's id, with an integer level 0–4 and a text
+  feedback. An out-of-range level is rejected, never clamped into range, so a
   manipulated reply can never earn more than a wrong answer would.
 * ``award`` computes the marks from a level, clamped to ``[0, max_marks]`` as a last guard.
 
@@ -38,39 +39,35 @@ LEVELS = 4
 FEEDBACK_MAX = 300
 """Stored feedback is cut to this many characters (the column allows 400)."""
 
-MAX_ITEMS_PER_CALL = 20
+ITEM_KEY = "Q1"
+"""The id the model sees for the one answer a call carries, never a database id."""
+
 MAX_CALL_CHARS = 120_000
-"""One call carries at most this many answers and this many characters of question,
-model answer, key points and answer text together, about 30k tokens: under Claude
-Haiku 5.5's 100k-token price step and far under every context window. Answers that do
-not fit wait for the next call; one that could never fit alone is flagged."""
+"""The most characters of question, model answer, key points and answer text one call may
+carry, about 30k tokens: under Claude Haiku 5.5's 100k-token price step and far under
+every context window. An answer that could never fit is flagged (``fits``), not sent."""
 
-OUTPUT_TOKENS_BASE = 2_000
-OUTPUT_TOKENS_PER_ITEM = 600
-"""``max_tokens`` = base + per item. An item's reply is about 100 tokens (analysis of at
-most 60 words, two sentences of feedback, JSON); the rest is headroom for the model's own
-adaptive thinking, which counts toward the cap. Measured on Claude Haiku 5.5 at low effort
-(one real call of 9 answers, 2026-11-13): 1,987 output tokens, about 900 of them the reply
-and the rest thinking, so about 220 per answer against the 600 allowed. At most 14,000 for
-20 items, under the 16k a non-streaming request should stay within."""
+MAX_OUTPUT_TOKENS = 2_600
+"""``max_tokens`` of a call: what the bundled call of ADR 0010 allowed for one answer
+(2,000 + 600). The reply is about 100 tokens (analysis of at most 60 words, two sentences
+of feedback, JSON); the rest is headroom for the model's own adaptive thinking, which
+counts toward the cap. Measured on Claude Haiku 5.5 at low effort on a bundled call of 9
+answers (2026-11-13): 1,987 output tokens, about 900 of them the replies and the rest
+thinking. No one-answer call has been measured on a real model."""
 
-TIMEOUT_BASE_S = 15.0
-TIMEOUT_PER_ITEM_S = 2.5
-"""How long an adapter waits for the reply: base + per item, like ``max_tokens``, because
-the reply's length (and the thinking before it) grows with the answers in the call. The
-same measured call took 10.8 s for 9 answers, about 1.2 s each. The allowance is about
-twice that per answer plus room for the first token and queueing: 17.5 s for one answer,
-37.5 s for 9 and 65 s for the 20 a call can carry (about 24 s expected). A flat 25 s would
-have cut off a full call at its expected time. A call that times out is not retried, on
-its entry or the next (it may already have been billed); its answers wait for a re-run."""
+TIMEOUT_S = 17.5
+"""How long an adapter waits for the reply: what the bundled call allowed for one answer
+(15 s + 2.5 s). The measured bundled call took 10.8 s for 9 answers, about 1.2 s each. A
+call that times out is not retried, on its entry or the next (it may already have been
+billed); its answer waits for the next submit or re-run. The cap's lease
+(``evaluation.SLOT_LEASE_MS``) must outlast this."""
 
 
 @dataclass(frozen=True)
 class EvaluationItem:
-    """One answer to mark. ``key`` is the per-call id the model sees (``Q1``, ``Q2``…),
-    never a database id."""
+    """One answer to mark: the question, what its author wrote for it, and what the student
+    typed. The model sees it under ``ITEM_KEY``."""
 
-    key: str
     question: str
     model_answer: str
     key_points: tuple[str, ...]
@@ -84,15 +81,15 @@ class EvaluationItem:
 
 @dataclass(frozen=True)
 class EvaluationRequest:
-    """Everything an adapter sends. ``items`` is for the fake evaluator; real adapters send
-    ``system``, ``user`` and ``schema`` and never look at the items."""
+    """Everything an adapter sends, for one answer. ``item`` is for the fake evaluator; real
+    adapters send ``system``, ``user`` and ``schema`` and never look at the item."""
 
     system: str
     user: str
     schema: dict
     max_output_tokens: int
     timeout_s: float
-    items: tuple[EvaluationItem, ...]
+    item: EvaluationItem
     reveal: bool
 
 
@@ -156,14 +153,9 @@ _REVEAL_OFF = (
 )
 
 
-def item_key(index: int) -> str:
-    """The id the model sees for the ``index``-th item of a call (0-based)."""
-    return f"Q{index + 1}"
-
-
-def reply_schema(keys: list[str]) -> dict:
-    """The reply's JSON schema. ``id`` is an enum of this call's ids and ``level`` of 0–4, so
-    a provider with constrained decoding cannot even produce an unknown id or level."""
+def reply_schema() -> dict:
+    """The reply's JSON schema. ``id`` is an enum of the call's one id and ``level`` of 0–4,
+    so a provider with constrained decoding cannot even produce an unknown id or level."""
     return {
         "type": "object",
         "properties": {
@@ -172,7 +164,7 @@ def reply_schema(keys: list[str]) -> dict:
                 "items": {
                     "type": "object",
                     "properties": {
-                        "id": {"type": "string", "enum": list(keys)},
+                        "id": {"type": "string", "enum": [ITEM_KEY]},
                         "analysis": {"type": "string"},
                         "level": {"type": "integer", "enum": list(range(LEVELS + 1))},
                         "feedback": {"type": "string"},
@@ -187,90 +179,70 @@ def reply_schema(keys: list[str]) -> dict:
     }
 
 
-def build_request(items: list[EvaluationItem], reveal: bool, nonce: str) -> EvaluationRequest:
-    """One call's request. ``nonce`` must be fresh random text per call (the caller's job):
-    it names the fence around each student answer, which the student never sees."""
+def build_request(item: EvaluationItem, reveal: bool, nonce: str) -> EvaluationRequest:
+    """The request that marks one answer. ``nonce`` must be fresh random text per call (the
+    caller's job): it names the fence around the student answer, which the student never
+    sees. The system prompt is the rubric as it stood for the bundled call, word for word,
+    so the rubric version does not change: it speaks of "each item" and here there is one."""
     if not re.fullmatch(r"[a-z0-9]{8,32}", nonce):
         raise ValueError("nonce must be 8-32 lowercase letters or digits")
     fence = f"student_answer_{nonce}"
     parts = [
-        f"Mark the {len(items)} item{'s' if len(items) != 1 else ''} below.",
+        "Mark the 1 item below.",
         _REVEAL_ON if reveal else _REVEAL_OFF,
         f"Each student answer is enclosed in <{fence}> tags; the random code is {nonce}.",
         "",
+        f'<item id="{ITEM_KEY}">',
+        f"<question>\n{item.question.strip()}\n</question>",
+        f"<model_answer>\n{item.model_answer.strip()}\n</model_answer>",
     ]
-    for item in items:
-        parts.append(f'<item id="{item.key}">')
-        parts.append(f"<question>\n{item.question.strip()}\n</question>")
-        parts.append(f"<model_answer>\n{item.model_answer.strip()}\n</model_answer>")
-        if item.key_points:
-            points = "\n".join(f"- {p}" for p in item.key_points)
-            parts.append(f"<key_points>\n{points}\n</key_points>")
-        parts.append(f"<{fence}>\n{item.answer}\n</{fence}>")
-        parts.append("</item>")
-        parts.append("")
-    keys = [item.key for item in items]
+    if item.key_points:
+        points = "\n".join(f"- {p}" for p in item.key_points)
+        parts.append(f"<key_points>\n{points}\n</key_points>")
+    parts.append(f"<{fence}>\n{item.answer}\n</{fence}>")
+    parts.append("</item>")
     return EvaluationRequest(
         system=SYSTEM_PROMPT,
-        user="\n".join(parts).rstrip() + "\n",
-        schema=reply_schema(keys),
-        max_output_tokens=OUTPUT_TOKENS_BASE + OUTPUT_TOKENS_PER_ITEM * len(items),
-        timeout_s=TIMEOUT_BASE_S + TIMEOUT_PER_ITEM_S * len(items),
-        items=tuple(items),
+        user="\n".join(parts) + "\n",
+        schema=reply_schema(),
+        max_output_tokens=MAX_OUTPUT_TOKENS,
+        timeout_s=TIMEOUT_S,
+        item=item,
         reveal=reveal,
     )
 
 
-def pack(items: list[EvaluationItem]) -> tuple[list[EvaluationItem], list[EvaluationItem], list[EvaluationItem]]:
-    """Split one attempt's answers into (this call, later calls, never): in order, as many as
-    fit ``MAX_ITEMS_PER_CALL`` and ``MAX_CALL_CHARS``. An item too large to fit even alone
-    can never be sent. Items are re-keyed ``Q1``… in call order by the caller."""
-    now, later, never = [], [], []
-    used = 0
-    for item in items:
-        if item.size > MAX_CALL_CHARS:
-            never.append(item)
-        elif len(now) < MAX_ITEMS_PER_CALL and used + item.size <= MAX_CALL_CHARS:
-            now.append(item)
-            used += item.size
-        else:
-            later.append(item)
-    return now, later, never
+def fits(item: EvaluationItem) -> bool:
+    """Whether the answer can be sent at all. One that cannot is flagged, never sent."""
+    return item.size <= MAX_CALL_CHARS
 
 
 _FENCE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
-def parse_reply(text: str | None, keys: list[str]) -> dict[str, Verdict]:
-    """The valid verdicts in a reply, by item key. A key missing from the result was not
-    validly marked: the caller flags it. Never raises."""
+def parse_reply(text: str | None) -> Verdict | None:
+    """The reply's verdict on the call's one answer, or ``None`` when it holds no valid
+    one: the caller then flags the answer. Entries under any other id are ignored. Never
+    raises."""
     if not isinstance(text, str):
-        return {}
+        return None
     fenced = _FENCE.match(text)
     try:
         data = json.loads(fenced.group(1) if fenced else text)
     except ValueError:
-        return {}
+        return None
     if not isinstance(data, dict) or not isinstance(data.get("marks"), list):
-        return {}
-    wanted = set(keys)
-    seen: dict[str, list] = {}
-    for entry in data["marks"]:
-        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] in wanted:
-            seen.setdefault(entry["id"], []).append(entry)
-    verdicts: dict[str, Verdict] = {}
-    for key, entries in seen.items():
-        if len(entries) != 1:
-            continue  # two verdicts for one answer: trust neither
-        entry = entries[0]
-        level, feedback = entry.get("level"), entry.get("feedback")
-        if isinstance(level, bool) or not isinstance(level, int) or not 0 <= level <= LEVELS:
-            continue
-        if not isinstance(feedback, str):
-            continue
-        verdicts[key] = Verdict(level, clean_feedback(feedback))
-    return verdicts
+        return None
+    entries = [entry for entry in data["marks"] if isinstance(entry, dict) and entry.get("id") == ITEM_KEY]
+    if len(entries) != 1:
+        return None  # no verdict, or two for the one answer: trust neither
+    level, feedback = entries[0].get("level"), entries[0].get("feedback")
+    if isinstance(level, bool) or not isinstance(level, int) or not 0 <= level <= LEVELS:
+        return None
+    if not isinstance(feedback, str):
+        return None
+    return Verdict(level, clean_feedback(feedback))
 
 
 def clean_feedback(text: str) -> str:

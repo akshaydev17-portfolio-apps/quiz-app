@@ -35,12 +35,14 @@ from ..d1.evaluations import (
     StoredBalance,
 )
 from ..errors import Conflict, Invalid
-from ..evaluators import FAKE, KEY_REFUSED, OUT_OF_CREDIT, ProviderSpec, key_hint
+from ..evaluators import FAKE, KEY_REFUSED, OUT_OF_CREDIT, ProviderSpec, key_hint, model_endpoint
 from ..models import User
 from ..rubric import RUBRIC_VERSION
 from .evaluation import (
     CHECK,
     RETRY_UNUSABLE_MS,
+    SLOT_LEASE_MS,
+    SLOT_LIMIT,
     UNUSABLE_REASONS,
     EvaluationSettings,
     cost_micros,
@@ -60,6 +62,7 @@ _PROBE_INPUT_TOKENS, _PROBE_OUTPUT_TOKENS = 64, 16
 #: What "check now" found, as stored and shown.
 CHECK_WORKING = "working"
 CHECK_NEEDS_ENTRY = "add an entry for this key first: the check needs its deployment or model name"
+CHECK_BUSY = "busy: 5 calls are in flight at this model endpoint; check again in a moment"
 
 
 @dataclass(frozen=True)
@@ -329,11 +332,17 @@ class EvaluatorAdmin:
             return CHECK_NEEDS_ENTRY
         reserved = (cost_micros(entry, _PROBE_INPUT_TOKENS, _PROBE_OUTPUT_TOKENS) if entry else 0)
         token = uuid4().hex
-        await self._repo.reserve(Reservation(
+        # A probe is a call to the model endpoint like any other, so it takes one of the
+        # endpoint's slots and is refused when marking holds them all (ADR 0029). No cap
+        # and no quota apply to it, so a refusal can only be a full endpoint.
+        refused = await self._repo.reserve(Reservation(
             token=token, entry_id=entry.id if entry else None, key_id=key.id, provider=key.provider, model=model,
-            attempt_id=None, user_email=user.email, trigger=CHECK, day=utc_day(now), month=utc_month(now),
+            endpoint=model_endpoint(key.provider, key.settings, model), attempt_id=None, question_id=None,
+            user_email=user.email, trigger=CHECK, day=utc_day(now), month=utc_month(now),
             reserved_micros=reserved, rubric=RUBRIC_VERSION, created_at=now,
-        ), None, None, None)
+        ), None, None, None, SLOT_LIMIT, now - SLOT_LEASE_MS)
+        if refused is not None:
+            return CHECK_BUSY
         try:
             reply = await evaluator.probe(model)
         except Exception:

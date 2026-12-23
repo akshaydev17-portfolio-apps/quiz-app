@@ -1,6 +1,12 @@
 # 0011. Evaluator keys are entered on the admin page and sealed; money shown is real or the app's own tracking
 
-**Status:** Accepted · 2026-11-14
+**Status:** Accepted · 2026-11-14 · amended 2026-12-23 by [ADR 0029](0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md)
+
+Amended: a call now carries one written answer, so "the answers" of a call below are one
+answer, a call's time limit is `rubric.TIMEOUT_S` (not `TIMEOUT_BASE_S` plus
+`TIMEOUT_PER_ITEM_S` per answer), and a reservation also needs one of the five slots of
+its model endpoint, which "Check now" takes too. The keys, the sealing, the ordered list,
+the caps, the quotas and the money shown are unchanged.
 
 ## Context
 
