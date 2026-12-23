@@ -33,11 +33,10 @@ from uuid import uuid4
 import helpers  # noqa: F401  (sys.path)
 
 from helpers import MIGRATIONS  # noqa: E402
-from test_evaluation import ADMIN, ADMIN_ONLY_KEYS, P, START, _keys  # noqa: E402
+from test_evaluation import ADMIN, ADMIN_ONLY_KEYS, _keys  # noqa: E402
 from test_mail import Refused, shown  # noqa: E402
 from test_marking_parallel import CountingD1, FileCase, taker  # noqa: E402
 from test_marking_recovery import (  # noqa: E402
-    HOUR,
     MIN,
     NOT_A_VERDICT,
     OUTAGE,

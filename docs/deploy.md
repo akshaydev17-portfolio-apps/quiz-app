@@ -242,14 +242,13 @@ The same file declares `"triggers": {"crons": ["* * * * *"]}`: every minute Clou
 calls the Worker's `scheduled` handler, which marks the written answers that are due
 ([ADR 0030](adr/0030-marking-runs-in-the-background-and-recovers-by-itself.md)). With
 nothing due and nobody to tell a run is two database reads: marking's, then the alerts'.
-A new or changed trigger can take up to 15
-minutes to start after a deploy.
+A new or changed trigger can take up to 15 minutes to start after a deploy.
 
 **To stop the scheduled marking, deploy `"triggers": {"crons": []}`.** Do not delete the
 `triggers` block: a deploy whose configuration has none leaves the Worker's existing cron
 triggers in place. This applies to a rollback too. With the trigger off, a submit still
 marks up to 10 answers after its response and the admin re-run still works; nothing else
-picks up a waiting answer.
+picks up a waiting answer, and no new alert is raised: no email, no new banner.
 
 ## D. Deploy
 
@@ -407,7 +406,8 @@ a tiny spend limit, never the production key. Tests always use the fake.
 
 The local server marks as the Worker does, with one difference: a submit's head start
 runs before the response, not after it, so a submit there waits for its marking. A sweep
-on a thread, every 60 seconds, stands in for the cron trigger.
+on a thread, every 60 seconds, stands in for the cron trigger. It has no email binding: an
+alert to a quiz's taker shows as a banner and sends nothing.
 
 Frontend, pointed at that server:
 

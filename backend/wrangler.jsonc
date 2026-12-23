@@ -46,8 +46,9 @@
 		}
 	],
 	// One scheduled job: every minute the Worker's `scheduled` handler marks the written
-	// answers that are due (ADR 0030). With nothing due a run is one D1 read and no model
-	// call. A new or changed trigger can take up to 15 minutes to start firing.
+	// answers that are due (ADR 0030), then tells the takers who are owed an alert (ADR
+	// 0033). With neither to do a run is two D1 reads and no model call. A new or
+	// changed trigger can take up to 15 minutes to start firing.
 	// To stop it, deploy `"crons": []`, never a config without this block: a deploy whose
 	// configuration has no "triggers" leaves the Worker's existing cron triggers running
 	// (ADR 0028). Rolling this Worker back needs that same empty list deployed.

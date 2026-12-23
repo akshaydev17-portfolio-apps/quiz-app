@@ -213,8 +213,8 @@ logged as `alert_error`. A send is given 5 seconds; two sends run at once.
 ### The Worker
 
 `entry.py` loads `mail_templates` at start again, as ADR 0027 had it, and passes the
-binding's sender (`worker_mail`) to the alerts. `wrangler.jsonc` is unchanged: the same
-`send_email` binding, which limits the sender and not the recipients.
+binding's sender (`worker_mail`) to the alerts. `wrangler.jsonc` configures
+nothing new: the same `send_email` binding, which limits the sender and not the recipients.
 
 ### Also in this change
 
@@ -315,9 +315,10 @@ the tests are stand-ins, named as such where they are defined; every address is 
   "See your results"; a results page without its own quiz's banner and with the other's;
   a dismissal sent once and kept; a banner gone without a reload when the server no
   longer lists it, and back without one when it is listed again, with five more reads
-  after the last banner and no repeated read on a page that showed none; a 3,600-character unbroken model answer inside its card; the admin's
-  list without a retry for the answer too long to send; and the admin page saving a
-  monthly cap of 0 as 0, showing it, and saving an emptied field as no cap.
+  after the last banner and no repeated read on a page that showed none; a
+  3,600-character unbroken model answer inside its card; the admin's list without
+  a retry for the answer too long to send; and the admin page saving a monthly
+  cap of 0 as 0, showing it, and saving an emptied field as no cap.
 - Measured under Pyodide 3.14 in Node on a development machine, with the app's own code:
   the first render of an alert takes 12 ms and later ones 0.14 ms; loading Jinja and
   compiling the templates takes 161 ms; a send whose promise never resolves is given up
