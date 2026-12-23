@@ -2,7 +2,7 @@
 
 ``workers`` exists only on Cloudflare, so a recording stub stands in for it.
 
-Run:  python3 test/test_entry.py
+Run:  uv run python test/test_entry.py  (the entrypoint imports Jinja)
 """
 
 from __future__ import annotations

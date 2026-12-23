@@ -6,7 +6,7 @@ The only stand-in is the mail binding, a recorder that **sends nothing**. So the
 show the one-shot logic, what the message says and the route's access rules; they are
 not proof that email works. That proof is a send by the deployed Worker.
 
-Run:  python3 test/test_alert_check.py
+Run:  uv run python test/test_alert_check.py  (it needs Jinja)
 """
 
 from __future__ import annotations
