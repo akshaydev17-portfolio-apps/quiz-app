@@ -19,16 +19,17 @@ Run:  python3 test/test_marking_status.py
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
-import re
 import unittest
-from pathlib import Path
+from types import SimpleNamespace
 
 import helpers  # noqa: F401  (sys.path)
 
-from test_evaluation import ADMIN, ADMIN_ONLY_KEYS, StandInCipher, _keys  # noqa: E402
-from test_marking_parallel import CHOICE_MAX, OTHER, taker  # noqa: E402
+from test_evaluation import ADMIN, ADMIN_ONLY_KEYS, START, StandInCipher, _keys, written_set  # noqa: E402
+from test_marking_parallel import CHOICE_MAX, OTHER, FailingD1, taker  # noqa: E402
 from test_marking_recovery import (  # noqa: E402
+    CUT_SHORT,
     DAY,
     DECLINED,
     HOUR,
@@ -46,7 +47,7 @@ from test_marking_recovery import (  # noqa: E402
     works,
 )
 
-from quiz_app.evaluators import FAKE
+from quiz_app.evaluators import FAKE, fake_provider
 from quiz_app.models import (
     BEING_MARKED,
     COULD_NOT_BE_MARKED,
@@ -55,24 +56,13 @@ from quiz_app.models import (
     MARKING_UNAVAILABLE,
     NOT_SET_UP,
 )
+from quiz_app.rubric import EvaluationItem, build_request
 from quiz_app.services import evaluation, keyring
-from quiz_app.services.evaluation import TAKER_STATUS, EvaluationSettings
+from quiz_app.services.evaluation import TAKER_STATUS, EvaluationSettings, estimate_micros
+from quiz_app.validation import QuestionImport
 
 FIVE = {BEING_MARKED, NOT_SET_UP, MARKING_PAUSED, LIMIT_REACHED, COULD_NOT_BE_MARKED}
 ME = taker(0)
-
-
-def stored_reasons() -> dict[str, str]:
-    """Every reason the marking service can store on an answer, by the name of its constant,
-    read from the service's own source: the block of constants under "Why answers still
-    await evaluation", and the key ring's reasons a key cannot be opened."""
-    source = Path(evaluation.__file__).read_text()
-    block = source.split("#: Why answers still await evaluation", 1)[1].split("UNUSABLE_REASONS", 1)[0]
-    names = re.findall(r"^([A-Z_]+) = \"", block, re.MULTILINE)
-    reasons = {name: getattr(evaluation, name) for name in names}
-    for name in ("NO_KEY_STORAGE", "KEY_UNREADABLE", "UNKNOWN_PROVIDER", "BAD_KEY_VALUES"):
-        reasons[name] = getattr(keyring, name)
-    return reasons
 
 
 class StatusCase(RecoveryCase):
@@ -113,6 +103,17 @@ class StatusCase(RecoveryCase):
         self.assertEqual({(m["reason"], m["next_try_at"]) for m in await self.marks(aid)}, {(None, None)})
         return aid
 
+    async def set_cap(self, micros: int) -> None:
+        [entry] = (await self.page())["entries"]
+        await self.ok(self.api, "PUT", f"/admin/evaluators/{entry['id']}", {
+            "monthly_cap_usd": micros / 1_000_000, "input_price_per_mtok": 0.10, "output_price_per_mtok": 0.50})
+
+    async def warning(self, sid: int, who=ME) -> str | None:
+        """What the start page of the set is given to warn this person about."""
+        intro = await self.ok(self.api, "GET", f"/sets/{sid}", ident=who)
+        self.assertIn(intro["marking_unavailable"], (None, *MARKING_UNAVAILABLE))
+        return intro["marking_unavailable"]
+
     def reopen(self) -> None:
         """A fresh invocation for the test's own reads, after something it is built from
         (the cipher) changed."""
@@ -120,28 +121,6 @@ class StatusCase(RecoveryCase):
 
 
 # -- each stored cause and the status it yields -------------------------------------------
-
-class EveryReasonHasAStatusTest(unittest.TestCase):
-    def test_every_reason_marking_can_store_maps_to_one_of_the_five(self):
-        reasons = stored_reasons()
-        self.assertGreaterEqual(len(reasons), 21)                # the block was found and read
-        self.assertEqual(set(TAKER_STATUS), set(reasons.values()))
-        self.assertLessEqual(set(TAKER_STATUS.values()), FIVE)
-
-    def test_the_mapping_is_the_one_decided(self):
-        e, k = evaluation, keyring
-        self.assertEqual(TAKER_STATUS, {
-            e.BUSY: BEING_MARKED, e.NOT_REACHED: BEING_MARKED,
-            e.INVALID_REPLY: BEING_MARKED, e.REFUSED: BEING_MARKED, e.CUT_OFF: BEING_MARKED,
-            e.NO_EVALUATOR: NOT_SET_UP, k.NO_KEY_STORAGE: NOT_SET_UP, k.KEY_UNREADABLE: NOT_SET_UP,
-            k.UNKNOWN_PROVIDER: NOT_SET_UP, k.BAD_KEY_VALUES: NOT_SET_UP,
-            e.CAP_REACHED: LIMIT_REACHED, e.QUOTA_USER: LIMIT_REACHED, e.QUOTA_GLOBAL: LIMIT_REACHED,
-            e.RATE_LIMITED: MARKING_PAUSED, e.PROVIDER_DOWN: MARKING_PAUSED, e.ENTRY_REFUSED: MARKING_PAUSED,
-            e.PAUSED: MARKING_PAUSED, e.PROVIDER_ERROR: MARKING_PAUSED,
-            e.OUT_OF_CREDIT_REASON: MARKING_PAUSED, e.KEY_REFUSED_REASON: MARKING_PAUSED,
-            e.TOO_LONG: COULD_NOT_BE_MARKED,
-        })
-
 
 class BeingMarkedTest(StatusCase):
     async def test_an_answer_not_tried_yet_is_being_marked_when_a_call_could_be_made(self):
@@ -168,7 +147,8 @@ class BeingMarkedTest(StatusCase):
 
     async def test_an_unusable_reply_that_will_be_tried_again_is_still_being_marked(self):
         await self.add_entry()
-        for unusable, reason in ((NOT_A_VERDICT, "invalid reply"), (DECLINED, "model declined")):
+        for unusable, reason in ((NOT_A_VERDICT, "invalid reply"), (DECLINED, "model declined"),
+                                 (CUT_SHORT, "reply cut off")):
             with self.subTest(reason=reason):
                 self.first.answer = in_turn(unusable)
                 aid = await self.take(1)
@@ -178,6 +158,59 @@ class BeingMarkedTest(StatusCase):
                 self.assertEqual(await self.shown(aid), [BEING_MARKED])
                 await self.minutes(1)
                 self.assertEqual(await self.shown(aid), [None])
+
+    async def test_an_answer_that_found_every_slot_busy_or_that_its_run_never_reached_is_being_marked(self):
+        await self.add_entry()
+        holding = await self.answer(await self.publish(5), taker(1))
+        self.first.hold = True
+        in_flight = asyncio.create_task(self.submit(holding, taker(1), self.invocation(sleep=self.slot_wait)))
+        await self.idle()
+        busy = await self.take(1)
+        self.assertEqual(await self.reasons(busy), {evaluation.BUSY})
+        self.assertEqual(await self.shown(busy), [BEING_MARKED])
+        self.first.hold = False
+        while not in_flight.done():
+            self.first.end(0)
+            await self.idle()
+        unreached = await self.take(1, taker(2), db=FailingD1(self.db, 2))   # its run fails reading the routing
+        self.assertEqual(await self.reasons(unreached), {evaluation.NOT_REACHED})
+        self.assertEqual(await self.shown(unreached, taker(2)), [BEING_MARKED])
+
+    async def test_an_answer_that_keeps_losing_its_call_is_paused_only_while_its_model_is(self):
+        await self.add_entry()
+        self.first.answer = lambda request: TIMED_OUT if request.item.answer.startswith("0") else works(request)
+        sid = await self.publish(1)
+        aid = await self.take(1, ME, sid, [0])
+        for lost in range(1, 6):
+            with self.subTest(lost=lost):
+                [mark] = await self.marks(aid)
+                self.assertEqual((mark["reason"], mark["lost_calls"], mark["failed_at"]), ("provider error", lost, None))
+                self.assertEqual(await self.shown(aid), [MARKING_PAUSED])        # its lost call paused the model
+                self.assertEqual(await self.warning(sid, taker(20)), MARKING_PAUSED)
+                self.clock.advance(MIN + 1)                     # that pause is over
+                sibling = await self.take(1, taker(lost), sid)
+                self.assertEqual(await self.shown(sibling, taker(lost)), [None])
+                if lost > 1:                                    # its own wait is longer than the pause
+                    self.assertGreater(mark["next_try_at"], self.clock.now_ms())
+                self.assertEqual(await self.shown(aid), [BEING_MARKED])
+                self.assertIsNone(await self.warning(sid, taker(20)))
+                self.clock.advance(max(0, mark["next_try_at"] - self.clock.now_ms()))
+                await self.sweep()
+        self.assertEqual(await self.shown(aid), [COULD_NOT_BE_MARKED])
+
+    async def test_an_unusable_reply_waits_as_marking_stands_now(self):
+        await self.add_entry()
+        self.first.answer = in_turn(NOT_A_VERDICT, rate_limited(600))
+        aid = await self.take(1)
+        self.assertEqual(await self.shown(aid), [BEING_MARKED])
+        await self.take(1, taker(1))                            # somebody else's call pauses the model
+        [mark] = await self.marks(aid)
+        self.assertEqual((mark["reason"], mark["next_try_at"]), ("invalid reply", self.clock.now_ms() + MIN))
+        self.assertEqual(await self.shown(aid), [MARKING_PAUSED])
+        [entry] = (await self.page())["entries"]
+        await self.ok(self.api, "DELETE", f"/admin/evaluators/{entry['id']}")
+        self.assertEqual(await self.reasons(aid), {"invalid reply"})
+        self.assertEqual(await self.shown(aid), [NOT_SET_UP])
 
     async def test_an_endpoint_whose_pause_is_over_is_being_marked_again_before_the_trigger_fires(self):
         await self.add_entry()
@@ -229,6 +262,14 @@ class NotSetUpTest(StatusCase):
         self.assertEqual(await self.reasons(aid), {keyring.UNKNOWN_PROVIDER})
         self.assertEqual(await self.shown(aid), [NOT_SET_UP])
 
+    async def test_a_key_whose_values_are_no_longer_valid_is_not_set_up(self):
+        await self.add_entry()
+        self.providers = lambda: {FAKE: dataclasses.replace(fake_provider(self.first), build=lambda values, send: None)}
+        self.reopen()
+        aid = await self.take(1)
+        self.assertEqual(await self.reasons(aid), {keyring.BAD_KEY_VALUES})
+        self.assertEqual(await self.shown(aid), [NOT_SET_UP])
+
 
 class LimitReachedTest(StatusCase):
     async def test_a_reached_monthly_cap_is_limit_reached_before_and_after_the_first_run(self):
@@ -262,6 +303,45 @@ class LimitReachedTest(StatusCase):
         await self.sweep()
         self.assertEqual(await self.reasons(untried), {"monthly cap reached"})
         self.assertEqual(len(self.first.calls), 1)
+
+    async def test_the_cap_is_judged_by_what_this_answer_and_this_set_would_reserve(self):
+        await self.add_entry()
+        sid = await self.publish(1, reveal_answers=False)
+        await self.take(1, taker(9), sid)                       # one marked call, to read what a call reserves
+        [first] = await self.ledger()
+        spent, real = first["cost_micros"], first["reserved_micros"]
+        empty = estimate_micros(SimpleNamespace(input_price_per_mtok=0.10, output_price_per_mtok=0.50),
+                                build_request(EvaluationItem("", "", (), ""), False, "0" * 8))
+        self.assertLess(empty, real - 1)                        # a call for nothing at all would still fit
+        await self.set_cap(spent + real - 1)
+        self.assertEqual(await self.warning(sid, taker(8)), LIMIT_REACHED)
+        aid = await self.answer(sid, ME)
+        await self.close_only(aid, ME)
+        self.assertEqual(await self.shown(aid), [LIMIT_REACHED])
+        await self.sweep()                                      # and a run agrees
+        self.assertEqual(await self.reasons(aid), {"monthly cap reached"})
+        self.assertEqual(len(self.first.calls), 1)
+        await self.set_cap(1_000_000)
+        self.assertIsNone(await self.warning(sid, taker(8)))
+        self.assertEqual(await self.shown(aid), [BEING_MARKED])
+        await self.sweep()
+        self.assertEqual(await self.shown(aid), [None])
+
+    async def test_answers_of_one_attempt_are_each_judged_by_their_own_size(self):
+        await self.add_entry()
+        aid = await self.answer(await self.publish(2), ME, [3, 4])
+        for q in (await self.ok(self.api, "GET", f"/attempts/{aid}", ident=ME))["questions"]:
+            if q["kind"] == "subjective" and "question 1" in q["prompt"]:
+                await self.ok(self.api, "PUT", f"/attempts/{aid}/answers/{q['id']}", {"text": "4" * 300}, ME, 204)
+        await self.close_only(aid, ME)
+        short, long = [
+            estimate_micros(SimpleNamespace(input_price_per_mtok=0.10, output_price_per_mtok=0.50),
+                            build_request(EvaluationItem(f"Written question {n}: why?", f"Because of reason number {n}.",
+                                                         (), text), True, "0" * 16))
+            for n, text in enumerate(("3 is what answer 0 is worth.", "4" * 300))]
+        self.assertLess(short, long)
+        await self.set_cap(long - 1)
+        self.assertEqual(sorted(await self.shown(aid)), [BEING_MARKED, LIMIT_REACHED])
 
 
 class PersonalDailyLimitTest(StatusCase):
@@ -407,7 +487,9 @@ class MixedTest(StatusCase):
         by_level = {q["text_answer"][0]: q for q in (await self.results(aid))["questions"]
                     if q["kind"] == "subjective"}
         self.assertEqual({level: q["marking_status"] for level, q in by_level.items()},
-                         {"4": None, "1": BEING_MARKED, "2": MARKING_PAUSED})
+                         {"4": None, "1": MARKING_PAUSED, "2": MARKING_PAUSED})
+        self.clock.advance(601_000)                             # the pause has ended; no run yet
+        self.assertEqual(sorted(await self.shown(aid), key=str), [None, BEING_MARKED, BEING_MARKED])
         self.assertEqual(await self.standing(aid), (CHOICE_MAX + 4, CHOICE_MAX + 12, 2, 0, True))
         await self.shown(aid)                                   # the two reads agree
 
@@ -428,6 +510,7 @@ class NoLeakTest(StatusCase):
         marks = await self.marks(aid)
         [key] = (await self.page())["keys"] or [None]
         secrets = {m["reason"] for m in marks if m["reason"]} | set(TAKER_STATUS)
+        secrets |= {evaluation.PROVIDER_ERROR, evaluation.INVALID_REPLY, evaluation.REFUSED, evaluation.CUT_OFF}
         secrets |= {"stand-in-model", "fake key", FAKE, "anthropic", "4321", "0.10", "0.5", "retry", "429", "401",
                     "next_try", "failed_at", "paused_until", "lost_calls", "bad_replies", "tries", "claim"}
         seen = set()
@@ -607,6 +690,104 @@ class _Recorded:
         return await self._run("run")
 
 
+class MarksArriveAfter:
+    """The database binding of one request, with every waiting answer marked (``mark``) right
+    after the request's ``nth`` round trip to the database, from 0."""
+
+    def __init__(self, db, nth: int, mark):
+        self._db, self._left, self._mark = db, nth, mark
+        self.marked = False
+
+    def prepare(self, sql: str):
+        return _Interrupted(self, self._db.prepare(sql))
+
+    async def batch(self, statements):
+        return await self.then_marks(self._db.batch([s.inner for s in statements]))
+
+    async def then_marks(self, trip):
+        result = await trip
+        self._left -= 1
+        if self._left == -1:
+            self.marked = True
+            await self._mark()
+        return result
+
+
+class _Interrupted:
+    def __init__(self, owner: MarksArriveAfter, inner):
+        self._owner, self.inner = owner, inner
+
+    def bind(self, *params):
+        return _Interrupted(self._owner, self.inner.bind(*params))
+
+    async def first(self):
+        return await self._owner.then_marks(self.inner.first())
+
+    async def all(self):
+        return await self._owner.then_marks(self.inner.all())
+
+    async def run(self):
+        return await self._owner.then_marks(self.inner.run())
+
+
+class SnapshotTest(StatusCase):
+    """A score is never shown as final unless it is: the last mark may be saved between any
+    two reads of a request."""
+
+    async def assert_whole_whenever_the_mark_lands(self, path, standing) -> None:
+        await self.add_entry()
+        sid = await self.publish(1)
+        seen = set()
+        for nth in range(50):
+            aid = await self.lose_head_start_on(sid)
+            db = MarksArriveAfter(self.db, nth, self.sweep)
+            payload = await self.ok(self.invocation(db), "GET", path(aid), ident=ME)
+            if not db.marked:
+                break
+            with self.subTest(after_round_trip=nth):
+                got = standing(payload, aid, sid)
+                self.assertIn(got, {(CHOICE_MAX, True), (CHOICE_MAX + 2, False)})
+                seen.add(got)
+        self.assertFalse(db.marked)
+        self.assertEqual(len(seen), 2)                          # the mark landed before the snapshot and after it
+
+    async def lose_head_start_on(self, sid: int) -> str:
+        await self.sweep()
+        self.clock.advance(1_000)
+        aid = await self.answer(sid, ME)
+        await self.close_only(aid, ME)
+        return aid
+
+    @staticmethod
+    def of_attempt(payload, aid, sid):
+        attempt = payload["attempt"]
+        answers = payload.get("answers") or [q for q in payload["questions"] if q["kind"] == "subjective"]
+        awarded = sum(a["awarded_points"] or 0 for a in answers)
+        assert attempt["score"] == CHOICE_MAX + awarded, (attempt, answers)
+        return attempt["score"], attempt["provisional"]
+
+    async def test_the_marking_read(self):
+        await self.assert_whole_whenever_the_mark_lands(lambda aid: f"/attempts/{aid}/marking", self.of_attempt)
+
+    async def test_the_results(self):
+        await self.assert_whole_whenever_the_mark_lands(lambda aid: f"/attempts/{aid}/results", self.of_attempt)
+
+    async def test_the_history(self):
+        def standing(payload, aid, sid):
+            [attempt] = [a for a in payload["attempts"] if a["id"] == aid]
+            return attempt["score"], attempt["provisional"]
+
+        await self.assert_whole_whenever_the_mark_lands(lambda aid: "/attempts", standing)
+
+    async def test_the_home_cards(self):
+        def standing(payload, aid, sid):
+            [card] = [c for t in payload["topics"] for g in t["groups"] for c in g["sets"] if c["id"] == sid]
+            self.assertEqual(card["last"]["attempt_id"], aid)
+            return card["last"]["score"], card["last"]["provisional"]
+
+        await self.assert_whole_whenever_the_mark_lands(lambda aid: "/topics", standing)
+
+
 class PollReadTest(StatusCase):
     """Watching the page must never cause an AI call. The read it repeats is asked many times
     here, in every state, with answers due and an entry that would take their calls."""
@@ -679,12 +860,13 @@ class PollReadTest(StatusCase):
         aid = await self.lose_head_start(3)
         recorded = RecordingD1(self.db)
         await self.marking(aid, api=self.invocation(recorded))
-        # The person, the attempt, its marks, and one batch of what marking has stored.
-        self.assertEqual(len(recorded.sent), 2 + 1 + 1 + 5)
+        # The person, whose attempt it is, its score with its marks, the waiting answers, and
+        # one batch of what marking has stored.
+        self.assertEqual(len(recorded.sent), 2 + 1 + 2 + 1 + 5)
         await self.minutes(1)
         recorded = RecordingD1(self.db)
         await self.marking(aid, api=self.invocation(recorded))
-        self.assertEqual(len(recorded.sent), 2 + 1 + 1)        # all marked: nothing more to read
+        self.assertEqual(len(recorded.sent), 2 + 1 + 2)        # all marked: nothing more to read
 
     async def test_it_does_not_close_an_attempt_whose_time_ran_out(self):
         sid = await self.publish(1, time_limit_minutes=5)
@@ -714,11 +896,6 @@ class PollReadTest(StatusCase):
 # -- the warning before a quiz is started ---------------------------------------------------
 
 class StartWarningCase(StatusCase):
-    async def warning(self, sid: int, who=ME) -> str | None:
-        intro = await self.ok(self.api, "GET", f"/sets/{sid}", ident=who)
-        self.assertIn(intro["marking_unavailable"], (None, *MARKING_UNAVAILABLE))
-        return intro["marking_unavailable"]
-
     async def assert_start_is_not_blocked(self, sid: int, who=ME) -> None:
         session = await self.ok(self.api, "POST", f"/sets/{sid}/attempts", None, who, 201)
         self.assertEqual(session["attempt"]["status"], "in_progress")
@@ -806,6 +983,42 @@ class StartWarningTest(StartWarningCase):
         await self.db.prepare("DELETE FROM attempt_text_marks WHERE attempt_id = ?").bind(aid).run()  # by hand: nothing waits
         self.clock.advance(2 * HOUR)                            # its pause is long over; nothing tried it since
         self.assertIsNone(await self.warning(sid))
+
+    async def test_a_set_is_judged_by_its_largest_possible_call(self):
+        def question(prompt, model_answer):
+            return QuestionImport(kind="subjective", prompt=prompt, model_answer=model_answer)
+
+        await self.add_entry()
+        sid = await self.authoring.create_set(
+            written_set(question("Short?", "Yes."), question("Long?", "m" * 500), reveal_answers=False), ADMIN.email, START)
+        await self.ok(self.api, "POST", f"/admin/sets/{sid}/publish")
+        largest = estimate_micros(
+            SimpleNamespace(input_price_per_mtok=0.10, output_price_per_mtok=0.50),
+            build_request(EvaluationItem("Long?", "m" * 500, (), "4" * 5_000), False, "0" * 16))
+        await self.set_cap(largest - 1)
+        self.assertEqual(await self.warning(sid), LIMIT_REACHED)
+        await self.set_cap(largest)
+        self.assertIsNone(await self.warning(sid))
+        # No warning, and the longest answer that may be typed is indeed taken.
+        session = await self.ok(self.api, "POST", f"/sets/{sid}/attempts", None, ME, 201)
+        [long] = [q for q in session["questions"] if q["prompt"] == "Long?"]
+        self.assertEqual(long["max_text_length"], 5_000)
+        aid = session["attempt"]["id"]
+        await self.ok(self.api, "PUT", f"/attempts/{aid}/answers/{long['id']}", {"text": "4" * 5_000}, ME, 204)
+        await self.submit(aid, ME, self.invocation(sleep=self.slot_wait))
+        self.assertEqual([c["reserved_micros"] for c in await self.ledger()], [largest])
+
+    async def test_resuming_is_judged_by_the_paper_already_started(self):
+        await self.add_entry()
+        sid = await self.publish(1)
+        await self.db.prepare("UPDATE questions SET model_answer = ? WHERE set_id = ? AND kind = 'subjective'").bind(
+            "m" * 500, sid).run()                               # by hand, in place of an admin's edit
+        await self.assert_start_is_not_blocked(sid)
+        await self.db.prepare("UPDATE questions SET model_answer = 'Short.' WHERE set_id = ? AND kind = 'subjective'").bind(
+            sid).run()
+        await self.set_cap(1_900)
+        self.assertEqual(await self.warning(sid), LIMIT_REACHED)
+        self.assertIsNone(await self.warning(sid, taker(1)))
 
 
 class StartWarningDailyLimitTest(StartWarningCase):

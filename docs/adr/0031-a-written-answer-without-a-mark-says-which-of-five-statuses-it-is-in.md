@@ -57,31 +57,40 @@ mark (`evaluation` is `awaiting` or `unmarked`), and `null` otherwise. It is one
 (`attempt_text_marks`), in this order:
 
 1. **`failed_at` is set: `could_not_be_marked`.** Item 2 gave up on it.
-2. **It waits for a later time (`next_try_at` is in the future): its stored `reason`,
-   through `TAKER_STATUS`.** The reason is what the last run wrote when it handed the
-   answer back.
-3. **It is due, or a run holds it: what a run would meet now** (`marking_now`), and
-   `being_marked` when a call could be made.
+2. **It waits for a later time (`next_try_at` is in the future) for a reason about marking
+   as a whole: that stored `reason`, through `TAKER_STATUS`.** The reason is what the last
+   run wrote when it handed the answer back.
+3. **Otherwise (it waits after a call of its own that was lost or brought no usable reply,
+   it is due, or a run holds it): what a run would meet now with this answer**
+   (`marking_now`), and `being_marked` when a call could be made.
 
-| Stored reason (admin's words) | Taker's status |
+| Stored reason of an answer that waits (admin's words) | Taker's status |
 |---|---|
-| all calls in use; could not reach the provider; invalid reply; model declined; reply cut off (each while tries are left) | being marked |
+| provider error (a call lost); invalid reply; model declined; reply cut off (each while tries are left) | what marking as a whole says now: not set up, limit reached or paused when that is the stored state of the entries, keys, caps or endpoint; otherwise being marked |
 | no evaluator configured; key storage not set up; key cannot be decrypted; provider not known; key has bad values | not set up |
 | monthly cap reached; daily limit per person reached; daily limit for the site reached | limit reached |
-| provider rate limit; provider failing; entry refused by provider; marking paused at this model; provider error; out of credit at provider; key refused by provider | paused |
-| too long to evaluate | could not be marked |
+| provider rate limit; provider failing; entry refused by provider; marking paused at this model; out of credit at provider; key refused by provider | paused |
 
-A test reads every reason constant out of the service's source and fails when one has no
-status, so a reason added later cannot reach a taker unmapped.
+"All 5 marking slots busy" and "not reached in this run" are stored on answers that are due
+at the next run, so rule 3 covers them. "Too long to evaluate" is stored only with
+`failed_at`, so rule 1 does. A reason that is not in the table, one added later included,
+falls to rule 3.
 
-Rule 3 exists because a due answer's stored reason is stale by definition: it is due
+The first row of the table is about one answer, not about marking: its wait (up to 16
+minutes after a lost call) can outlast the pause that call caused, while its siblings are
+marked as usual. So a lost call reads *Marking paused* only while its model really is
+paused, and an answer waiting after an unusable reply reads *Marking paused* or *AI marking
+not set up* if marking became unavailable meanwhile.
+
+A due answer's stored reason is stale by definition: it is due
 because something may have changed (an admin saved a key or an entry, a pause ended, a
 day began), and an answer not yet tried has no reason at all. `marking_now` is one
 batched read of what a run reads (`D1EvaluationRepository.routing`) and applies a run's
 own checks in a run's order: no entry with a key is *not set up*; a daily limit reached is
 *limit reached*; then each entry in turn is passed over when its key is marked refused or
 out of credit (*paused*), when its key cannot be opened (*not set up*) or when its cap
-has no room for the smallest call (*limit reached*); the first entry left is *paused*
+has no room for what a run would reserve for this answer, estimated from its own question
+and text (*limit reached*); the first entry left is *paused*
 while its model endpoint's pause runs, and otherwise a call could be made. With every
 entry passed over, the status is the last one's reason, as a run stores it.
 
@@ -114,7 +123,7 @@ marked. What changes is the words:
   final.
 - History: `27 / 46 so far · 2 awaiting · 1 couldn't be marked`.
 - Home page chip: `Last: 27 / 46 so far`. `GET /topics` gives each card's `last` a
-  `provisional` flag for this, from one more read (`written_standing`).
+  `provisional` flag for this, from one more statement in the read of the last attempts.
 
 An answer that could not be marked keeps the score "so far": its marks are still in the
 maximum and no 0 was written for it.
@@ -149,8 +158,9 @@ a sixth status for the queue would tell the taker nothing they can act on.
 `awarded_points`, `evaluation`, `marking_status` and `feedback`, by question id. It is
 `409` for an attempt still open and `404` for somebody else's, like the results.
 
-**It only reads.** Beyond what every signed-in request does, it runs two SELECTs (the
-attempt and its marks) and, only while an answer is due or held, the one batch of five
+**It only reads.** Beyond what every signed-in request does, it reads the
+attempt, to see whose it is, then the attempt and its marks in one batch and, only while an
+answer is under rule 3, the waiting answers with their questions and the one batch of five
 reads that `marking_now` needs. It does not start a run, does not
 schedule one for after the response, and does not close an attempt whose time ran out
 (it uses the read that never expires one). Watching a page therefore cannot spend the
@@ -162,6 +172,12 @@ Every signed-in request, this one included, sends
 `INSERT INTO users … ON CONFLICT(email) DO NOTHING`, which changes no row for a person who
 exists. The tests allow that one statement by its text and assert that the database's
 count of changed rows does not move.
+
+**The score and the marks are one snapshot.** A mark can be saved between any two reads. Read
+apart, the last mark could show as given beside the score from before it, labelled final,
+and the page would stop asking on that reading. One batch is one transaction, so a mark is
+in both or in neither. The results, the history and the home cards read their scores and
+unmarked answers the same way.
 
 The results page lays each new reading over what it shows (`lib/marking.ts`,
 `withMarking`): badges, feedback, the note and the score change in place. The questions,
@@ -191,7 +207,12 @@ each a Worker request of a few D1 reads. At the slow pace it is one a minute.
 
 `GET /sets/{id}` carries `marking_unavailable`: `null` for a set with no written
 question and when a call could be made for this person now, else `not_set_up`, `paused`
-or `limit_reached`, from the same `marking_now`. The start page shows, under the rules
+or `limit_reached`, from the same `marking_now`. Nothing is typed yet, so it is judged with
+the set's own written questions (on Resume, those of the paper already started), each at
+the most a run could reserve for it: the longest answer a taker may type. It is
+`limit_reached` when the cap has no room for at least one of them. **The trade-off:** at the
+edge of a cap it may warn slightly early, when shorter answers would still be marked; it is
+never silent when a call would be refused. The start page shows, under the rules
 and above the button:
 
 - "AI marking isn't set up yet. You can still take this quiz: your written answers will
@@ -200,7 +221,7 @@ and above the button:
 - "The limit on AI marking has been reached for now. You can still take this quiz: …"
 
 It shows before Start and before Resume. The button is never disabled by it and the
-start route does not look at it. It is one read, with no model call. It is a reading of
+start route does not look at it. It is reads only, with no model call. It is a reading of
 this moment: marking can become available, or stop being so, while the quiz is taken.
 
 A person at their own daily limit is warned; another person and an admin (who is exempt
@@ -223,7 +244,8 @@ answer, and stops asking when the marking read answers 404.
   than the admin page.
 - "Being marked" can be shown for an answer that then waits: the status is a reading of
   the stored state when the page asked, and the next reading corrects it.
-- The start warning and the home card cost one more D1 read each on their routes.
+- The start warning costs two more D1 reads on its route (the set's questions and what
+  marking has stored), and the home card one.
 - An open results page costs requests for as long as answers wait and the tab is in view:
   at most one a minute once nothing is moving.
 
@@ -248,7 +270,9 @@ answer, and stops asking when the marking read answers 404.
 
 - `backend/test/test_marking_status.py`: the real backend in process over a real SQLite
   database, with a stand-in in place of the model, named as one in the file. Each stored
-  cause and its status, before and after the first run; the mix of statuses in one
+  cause and its status, before and after the first run; an answer that keeps losing its
+  call, while its model is paused and while its siblings are marked; a cap with room for an
+  empty call but not for the real one; a mark saved between any two reads of a request; the mix of statuses in one
   attempt; the JSON of every taker read in each state; the score through each mix on all
   four reads; 40 polls with answers due and an entry ready, asserting no row changed, no
   ledger row, no stand-in call and nothing left for after the response; the start warning

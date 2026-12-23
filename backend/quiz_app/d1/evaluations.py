@@ -92,7 +92,8 @@ class EvaluatorEntry:
 
 @dataclass(frozen=True)
 class ClaimedAnswer:
-    """One awaiting answer a request holds, with what marking it needs from its attempt."""
+    """One awaiting answer, with what marking it needs from its attempt: one a run holds, or
+    one read without a claim (``awaiting_answers``)."""
 
     attempt_id: str
     question_id: int
@@ -375,6 +376,27 @@ _OPEN = f"status = '{AWAITING}' AND failed_at IS NULL"
 _FREE = ("(claim IS NULL OR claimed_at < ? - CASE cut_offs "
          + " ".join(f"WHEN {n} THEN {wait}" for n, wait in enumerate(CUT_OFF_WAITS_MS[:-1]))
          + f" ELSE {CUT_OFF_WAITS_MS[-1]} END)")
+
+
+_ANSWERS = (
+    "SELECT m.attempt_id, m.attempt_question_id, m.max_marks, m.bad_replies, m.lost_calls, "
+    "a.user_email, a.reveal_answers, aq.prompt, aq.model_answer, aq.key_points, t.body "
+    "FROM attempt_text_marks m "
+    "JOIN attempts a ON a.id = m.attempt_id "
+    "JOIN attempt_questions aq ON aq.id = m.attempt_question_id "
+    "JOIN attempt_text_answers t ON t.attempt_id = m.attempt_id "
+    " AND t.attempt_question_id = m.attempt_question_id"
+)
+
+
+def _answer(row: dict) -> ClaimedAnswer:
+    return ClaimedAnswer(
+        attempt_id=row["attempt_id"], question_id=row["attempt_question_id"],
+        user_email=row["user_email"], reveal_answers=bool(row["reveal_answers"]),
+        max_marks=row["max_marks"], prompt=row["prompt"], model_answer=row["model_answer"] or "",
+        key_points=key_points_from_json(row["key_points"]), text=row["body"],
+        bad_replies=row["bad_replies"], lost_calls=row["lost_calls"],
+    )
 
 
 class D1EvaluationRepository:
@@ -850,26 +872,18 @@ class D1EvaluationRepository:
                 " ORDER BY a.finished_at, a.id, aq.position LIMIT ?)"
             ).bind(token, now, now, *binds, now, attempt_id, attempt_id, limit),
             self._db.prepare(
-                "SELECT m.attempt_id, m.attempt_question_id, m.max_marks, m.bad_replies, m.lost_calls, "
-                "a.user_email, a.reveal_answers, aq.prompt, aq.model_answer, aq.key_points, t.body "
-                "FROM attempt_text_marks m "
-                "JOIN attempts a ON a.id = m.attempt_id "
-                "JOIN attempt_questions aq ON aq.id = m.attempt_question_id "
-                "JOIN attempt_text_answers t ON t.attempt_id = m.attempt_id "
-                " AND t.attempt_question_id = m.attempt_question_id "
-                "WHERE m.claim = ? AND m.status = ? ORDER BY a.finished_at, a.id, aq.position"
+                f"{_ANSWERS} WHERE m.claim = ? AND m.status = ? ORDER BY a.finished_at, a.id, aq.position"
             ).bind(token, AWAITING),
         ])
-        return [
-            ClaimedAnswer(
-                attempt_id=row["attempt_id"], question_id=row["attempt_question_id"],
-                user_email=row["user_email"], reveal_answers=bool(row["reveal_answers"]),
-                max_marks=row["max_marks"], prompt=row["prompt"], model_answer=row["model_answer"] or "",
-                key_points=key_points_from_json(row["key_points"]), text=row["body"],
-                bad_replies=row["bad_replies"], lost_calls=row["lost_calls"],
-            )
-            for row in results[1].results
-        ]
+        return [_answer(row) for row in results[1].results]
+
+    async def awaiting_answers(self, attempt_id: str) -> list[ClaimedAnswer]:
+        """One attempt's answers without a mark, with everything a call for each would send.
+        A read: it claims none of them."""
+        rows = (await self._db.prepare(
+            f"{_ANSWERS} WHERE m.attempt_id = ? AND m.status = ?"
+        ).bind(attempt_id, AWAITING).all()).results
+        return [_answer(row) for row in rows]
 
     async def release(self, token: str, answers: list[HandBack]) -> None:
         """Hand claimed answers back, still awaiting, each noting why for admins and when it

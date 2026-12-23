@@ -333,39 +333,42 @@ class D1AttemptRepository(AttemptRepository):
             for row in rows
         }
 
-    async def text_marks(self, attempt_id: str) -> dict[int, TextMark]:
-        rows = (await self._db.prepare(
-            "SELECT attempt_question_id, status, awarded, max_marks, level, feedback, reason, "
-            "provider, model, failed_at, next_try_at FROM attempt_text_marks WHERE attempt_id = ?"
-        ).bind(attempt_id).all()).results
-        return {
+    async def with_marks(self, attempt_id: str) -> tuple[Attempt, dict[int, TextMark]]:
+        results = await self._db.batch([
+            self._db.prepare(f"{_SELECT} WHERE id = ?").bind(attempt_id),
+            self._db.prepare(
+                "SELECT attempt_question_id, status, awarded, max_marks, level, feedback, reason, "
+                "provider, model, failed_at, next_try_at FROM attempt_text_marks WHERE attempt_id = ?"
+            ).bind(attempt_id),
+        ])
+        return _attempt(results[0].results[0]), {
             row["attempt_question_id"]: TextMark(
                 question_id=row["attempt_question_id"], status=row["status"],
                 awarded=row["awarded"], max_marks=row["max_marks"], level=row["level"],
                 feedback=row["feedback"], reason=row["reason"], provider=row["provider"],
                 model=row["model"], failed=row["failed_at"] is not None, next_try_at=row["next_try_at"],
             )
-            for row in rows
+            for row in results[1].results
         }
 
-    async def written_standing(self, email: str) -> dict[str, WrittenStanding]:
-        """The written answers of each of the person's attempts that have no mark: still
-        awaiting evaluation, and "couldn't be marked" (``failed_at`` set)."""
-        rows = (await self._db.prepare(
+    async def _with_standing(self, attempts, email: str) -> tuple[list[Attempt], dict[str, WrittenStanding]]:
+        """The attempts the statement ``attempts`` reads and, in the same transaction, the
+        written answers of each of the person's attempts that have no mark: still awaiting
+        evaluation, and "couldn't be marked" (``failed_at`` set)."""
+        results = await self._db.batch([attempts, self._db.prepare(
             "SELECT m.attempt_id, SUM(m.failed_at IS NULL) AS awaiting, SUM(m.failed_at IS NOT NULL) AS unmarked "
             "FROM attempt_text_marks m JOIN attempts a ON a.id = m.attempt_id "
             "WHERE a.user_email = ? AND m.status = ? GROUP BY m.attempt_id"
-        ).bind(email, AWAITING).all()).results
-        return {
+        ).bind(email, AWAITING)])
+        return [_attempt(row) for row in results[0].results], {
             row["attempt_id"]: WrittenStanding(row["awaiting"], row["unmarked"])
-            for row in rows
+            for row in results[1].results
         }
 
-    async def for_user(self, email: str) -> list[Attempt]:
-        rows = (await self._db.prepare(
+    async def for_user(self, email: str) -> tuple[list[Attempt], dict[str, WrittenStanding]]:
+        return await self._with_standing(self._db.prepare(
             f"{_SELECT} WHERE user_email = ? ORDER BY started_at DESC, id"
-        ).bind(email).all()).results
-        return [_attempt(row) for row in rows]
+        ).bind(email), email)
 
     async def open_for_user(self, email: str) -> list[Attempt]:
         rows = (await self._db.prepare(
@@ -373,11 +376,11 @@ class D1AttemptRepository(AttemptRepository):
         ).bind(email).all()).results
         return [_attempt(row) for row in rows]
 
-    async def last_finished_by_set(self, email: str) -> dict[int, Attempt]:
-        rows = (await self._db.prepare(
+    async def last_finished_by_set(self, email: str) -> tuple[dict[int, Attempt], dict[str, WrittenStanding]]:
+        finished, written = await self._with_standing(self._db.prepare(
             f"{_SELECT} WHERE user_email = ? AND status <> 'in_progress' "
             "ORDER BY finished_at, started_at, rowid"
-        ).bind(email).all()).results
+        ).bind(email), email)
         # Ascending, so the latest finished attempt per set is the one left standing.
         # A deleted set's attempts key on None and simply match no published card.
-        return {row["set_id"]: _attempt(row) for row in rows}
+        return {attempt.set_id: attempt for attempt in finished}, written

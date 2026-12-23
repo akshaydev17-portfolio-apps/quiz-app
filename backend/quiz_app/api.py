@@ -252,8 +252,7 @@ class Api:
 
     async def _topics(self, user: User, body: object) -> Response:
         return 200, serializers.topics(
-            *await self._attempts.overview(user.email, include_private=user.can_edit_sets),
-            written=await self._attempts.written_standing(user.email),
+            *await self._attempts.overview(user.email, include_private=user.can_edit_sets)
         )
 
     async def _set_intro(self, user: User, body: object, set_id: str) -> Response:
@@ -261,7 +260,8 @@ class Api:
             user.email, int(set_id), include_private=user.can_edit_sets)
         # What the start page warns about (ADR 0031): only for a set with written questions,
         # and only a read of what marking has stored. It makes no model call.
-        unavailable = await self._evaluation.marking_now(user.email) if info.subjective_count else None
+        unavailable = await self._evaluation.start_notice(
+            user.email, await self._attempts.written_questions(info.id, open_id)) if info.subjective_count else None
         return 200, serializers.set_intro(info, used, open_id, unavailable)
 
     async def _start(self, user: User, body: object, set_id: str) -> Response:
