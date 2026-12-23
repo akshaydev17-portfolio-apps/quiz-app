@@ -224,14 +224,15 @@ account make it work, both already done and neither in this repo:
 - each address the app writes to is a **verified destination address** on the account.
   On the Workers Free plan Cloudflare sends to no other address.
 
-No receiving address is in the repo. A test alert from the admin page goes to the
-signed-in admin's own address. The one scheduled test alert goes to the address in
+No receiving address is in the repo. The app sends one email, a test alert, from its
+scheduled job, with nobody clicking; no request can send it. It goes to the address in
 `ADMIN_EMAILS`, and only when that secret holds exactly one address: with none, or more
 than one, nothing is sent and the admin page shows "Waiting" with the reason.
 
 The same file declares the cron trigger, `*/5 * * * *`. It is temporary: once the owner
-confirms that the scheduled email arrived, a follow-up change removes it by deploying
-`"triggers": {"crons": []}`. Deleting the block does not remove the trigger, so a revert
+confirms that the scheduled email arrived, a follow-up change removes the trigger, by
+deploying `"triggers": {"crons": []}`, and the test email with it. The sending code and
+the shared email layout stay. Deleting the block does not remove the trigger, so a revert
 to a Worker with no `scheduled` handler must deploy `"crons": []` too, or every tick errors.
 
 ## D. Deploy
@@ -541,24 +542,23 @@ answer that stays *awaiting evaluation* has its reason on the admin page:
 the Worker's logs hold one `evaluation_call` line per call
 (status, request id, model, tokens, latency, never the prompt or the key).
 
-**(i) The app sends its own email, from a request and from its schedule.** The
-`send_email` binding and the cron trigger exist only on Cloudflare
+**(i) The app sends its own email, from its schedule.** The `send_email` binding and the
+cron trigger exist only on Cloudflare
 ([ADR 0027](adr/0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md)); the
-tests pass a stand-in that sends nothing. Signed in as an admin, open
+tests pass a stand-in that sends nothing. Nobody presses anything: the scheduled job sends
+one test email by itself, once. Signed in as an admin, open
 `https://akshayprabhakant.com/quiz/admin` and look at **Email alerts**.
 
-- Press **Send test alert**. Under the button, *This press* must read **Accepted by
-  Cloudflare** with a send id, *You clicked Send test alert*, a time in IST and your
-  own address.
-- *Scheduled test* must read **Accepted by Cloudflare** with its own send id,
-  *Sent automatically by the scheduled job* and a time in IST, within about twenty minutes of the deploy that added the
-  trigger. Nobody presses anything for this one, and it is sent once.
-- Then look in the inbox. Each email's subject is
-  `Test alert from your live quiz app · <send id>`, and its card says how it was sent, the
-  time in IST and the send id; all three must match what the page shows. **Accepted is not delivered**: only the email
-  arriving, with the matching send id, confirms the send. Check spam too.
-- Once the scheduled email is confirmed, remove the cron trigger with a follow-up change
-  that deploys `"triggers": {"crons": []}` (§C).
+- *Scheduled test* must read **Accepted by Cloudflare** with a send id and a time in IST,
+  within about twenty minutes of the deploy that added the trigger.
+- Then look in the inbox. The email's subject is
+  `Test alert from your live quiz app · <send id>`, and its card says *Sent automatically
+  by the scheduled job*, the time in IST and the send id; the id and the time must match
+  what the page shows. **Accepted is not delivered**: only the email arriving, with the
+  matching send id, confirms the send. Check spam too.
+- Once the email is confirmed, a follow-up change removes the cron trigger, by deploying
+  `"triggers": {"crons": []}` (§C), and the test email. The sending code and the shared
+  email layout stay.
 
 *If not:* the page shows the exact failure in place of "Accepted".
 `E_RECIPIENT_PLAN_RESTRICTED` or `E_RECIPIENT_NOT_ALLOWED` means the address is not a

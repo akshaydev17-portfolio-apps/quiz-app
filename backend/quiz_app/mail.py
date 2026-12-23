@@ -28,11 +28,6 @@ MailSend = Callable[[dict], Awaitable[str]]
 #: The failure text is kept whole up to this many characters, to bound what is stored.
 FAILURE_MAX = 2000
 
-#: The path a test alert took: the admin page's button, or the Worker's scheduled job.
-FROM_BUTTON = "button"
-FROM_SCHEDULE = "schedule"
-
-
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 
 

@@ -1,10 +1,9 @@
-{%- from "test_alert_words.txt" import how_sent -%}
 THE QUIZ ROOM
 ==========================================
 
 Your quiz app can email you
 
-  How:      {{ how_sent(path) }}
+  How:      Sent automatically by the scheduled job
   Time:     {{ sent_at }}
   Send id:  {{ send_id }}
 

@@ -1,12 +1,11 @@
 {#- The test alert (ADR 0027): proof that the live quiz app sent an email itself. The
     card is the part to find at a glance: how it was sent, when, and the send id the
-    admin page shows for the same send. -#}
+    admin page shows for the same send. test_alert.txt says the same in plain text. -#}
 {%- extends "layout.html" -%}
 {%- import "theme.html" as t -%}
-{%- from "test_alert_words.txt" import how_sent -%}
 
 {%- block preheader -%}
-{{ how_sent(path) }}, {{ sent_at }}
+Sent automatically by the scheduled job, {{ sent_at }}
 {%- endblock -%}
 
 {%- macro row(key, first=false) -%}
@@ -20,7 +19,7 @@
 <h1 class="qr-title qr-ink" style="margin:0;font-family:{{ t.serif }};font-size:27px;line-height:33px;font-weight:600;letter-spacing:-0.3px;color:{{ t.ink }};">Your quiz app can email you</h1>
 
 <table role="presentation" class="qr-card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{{ t.card }}" style="margin:22px 0 0 0;background-color:{{ t.card }};border:1px solid {{ t.card_line }};border-radius:10px;border-collapse:separate;">
-{% call row("How", first=true) %}{{ how_sent(path) }}{% endcall %}
+{% call row("How", first=true) %}Sent automatically by the scheduled job{% endcall %}
 {% call row("Time") %}{{ sent_at }}{% endcall %}
 {% call row("Send id") %}<span style="font-family:{{ t.mono }};font-size:19px;line-height:24px;font-weight:600;letter-spacing:1.5px;">{{ send_id }}</span>{% endcall %}
 </table>

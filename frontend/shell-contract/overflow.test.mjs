@@ -189,7 +189,7 @@ const publicSet = {
 // The admin page's scheduled test alert, failed: the longest thing that card shows is an exact
 // failure text with an address in it and no space to break at.
 const testAlert = { scheduled: {
-  state: 'failed', send_id: 'B81D03A6', path: 'schedule', at: 1798011000000, message_id: null,
+  state: 'failed', send_id: 'B81D03A6', at: 1798011000000, message_id: null,
   error: 'E_RECIPIENT_NOT_ALLOWED: email to someone.with.a-very-long-mailbox-name@a-long-subdomain.example.com not allowed_by_the_destination_allowlist_of_this_binding',
 } };
 

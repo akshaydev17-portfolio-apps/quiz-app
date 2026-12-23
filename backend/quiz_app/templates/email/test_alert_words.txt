@@ -1,5 +1,0 @@
-{#- How a test alert was sent, in words, shared by its HTML and its plain text so the two
-    never disagree. `path` is "button" or "schedule". -#}
-{%- macro how_sent(path) -%}
-{%- if path == "button" -%}You clicked Send test alert{%- else -%}Sent automatically by the scheduled job{%- endif -%}
-{%- endmacro -%}

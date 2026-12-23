@@ -1,9 +1,9 @@
-"""The test alert (ADR 0027): who may send it, to whom, what it says, and that the
-scheduled one goes out once and never again.
+"""The test alert (ADR 0027): that the scheduled job sends it once and never again, to
+whom, what it says, and who may read how it went.
 
 The real backend in one process: the real ``Api``, services and repository over SQLite.
 The only stand-in is the mail binding, a recorder that **sends nothing**. So these tests
-show the route's access rules, the one-shot logic and what the message says; they are
+show the one-shot logic, what the message says and the route's access rules; they are
 not proof that email works. That proof is a send by the deployed Worker.
 
 Run:  python3 test/test_alert_check.py
@@ -34,6 +34,7 @@ ADMIN = Identity("admin@example.com")
 ALICE = Identity("alice@example.com")
 START = 1_798_011_000_000  # 2026-12-23 07:30:00 UTC
 AT = "2026-12-23 13:00:00 IST"
+HOW = "Sent automatically by the scheduled job"
 P = "/quiz/api/admin/test-alert"
 
 
@@ -73,8 +74,7 @@ class Case(unittest.IsolatedAsyncioTestCase):
         self.clock = FakeClock(START)
         self.outbox = Outbox()
         self.logged: list[str] = []
-        self.api = build_api(self.db, self.ADMINS, self.clock, mail=self.outbox,
-                             new_id=ids("AAAA1111", "BBBB2222", "CCCC3333"))
+        self.api = build_api(self.db, self.ADMINS, self.clock, mail=self.outbox)
 
     def job(self, admins=None, mail="outbox", db=None, new_id=None):
         """The scheduled job as the Worker builds it on each tick: a fresh service over the same database."""
@@ -93,78 +93,10 @@ class Case(unittest.IsolatedAsyncioTestCase):
         return await self.db.prepare("SELECT * FROM scheduled_test_alert").all()
 
 
-class ButtonTest(Case):
-    async def test_an_admin_gets_it_at_their_own_address_and_is_told_what_cloudflare_said(self):
-        status, body = await self.api.handle("POST", P, None, ADMIN)
-        self.assertEqual(status, 200)
-        self.assertEqual(body, {"sent": {
-            "send_id": "AAAA1111", "path": "button", "at": START, "to": ADMIN.email, "accepted": True,
-            "message_id": "<message-1@akshayprabhakant.com>", "error": None,
-        }})
-        [message] = self.outbox.messages
-        self.assertEqual(message["to"], ADMIN.email)
-        self.assertEqual(message["from"], {"email": "quiz-alerts@akshayprabhakant.com", "name": "The Quiz Room"})
-
-    async def test_the_email_states_the_id_path_and_time_the_page_is_told(self):
-        _, body = await self.api.handle("POST", P, None, ADMIN)
-        [message] = self.outbox.messages
-        self.assertEqual(message["subject"], "Test alert from your live quiz app · AAAA1111")
-        for part in (message["html"], message["text"]):
-            self.assertIn("You clicked Send test alert", part)
-            self.assertIn(AT, part)
-            self.assertIn(body["sent"]["send_id"], part)
-
-    async def test_the_recipient_is_never_taken_from_the_request(self):
-        for body in ({"to": "someone-else@example.com"}, {"email": "someone-else@example.com"},
-                     ["someone-else@example.com"], "someone-else@example.com"):
-            status, answer = await self.api.handle("POST", P, body, ADMIN)
-            self.assertEqual((status, answer["sent"]["to"]), (200, ADMIN.email), body)
-        self.assertEqual({m["to"] for m in self.outbox.messages}, {ADMIN.email})
-        for message in self.outbox.messages:
-            self.assertNotIn("someone-else", json.dumps(message))
-
-    async def test_every_press_is_its_own_send_with_its_own_id(self):
-        first = (await self.api.handle("POST", P, None, ADMIN))[1]["sent"]["send_id"]
-        second = (await self.api.handle("POST", P, None, ADMIN))[1]["sent"]["send_id"]
-        self.assertEqual((first, second), ("AAAA1111", "BBBB2222"))
-        self.assertEqual(len(self.outbox.messages), 2)
-
-    async def test_a_solver_is_refused_as_on_every_admin_route_and_nothing_is_sent(self):
-        for method in ("GET", "POST"):
-            self.assertEqual(await self.api.handle(method, P, None, ALICE), (403, {"error": "admin only"}))
-        self.assertEqual(self.outbox.messages, [])
-
-    async def test_a_signed_out_caller_is_refused_and_nothing_is_sent(self):
-        for method in ("GET", "POST"):
-            self.assertEqual(await self.api.handle(method, P, None, None), (401, {"error": "sign-in required"}))
-        self.assertEqual(self.outbox.messages, [])
-
-    async def test_a_refused_send_is_answered_with_its_exact_failure(self):
-        self.outbox.refuse_with = Refused("E_SENDER_NOT_VERIFIED", "email from quiz-alerts@akshayprabhakant.com not allowed")
-        status, body = await self.api.handle("POST", P, None, ADMIN)
-        self.assertEqual(status, 200)
-        self.assertEqual(body["sent"], {
-            "send_id": "AAAA1111", "path": "button", "at": START, "to": ADMIN.email, "accepted": False,
-            "message_id": None,
-            "error": "E_SENDER_NOT_VERIFIED: email from quiz-alerts@akshayprabhakant.com not allowed",
-        })
-
-    async def test_without_an_email_binding_the_answer_says_so(self):
-        api = build_api(self.db, self.ADMINS, self.clock, mail=None)
-        _, body = await api.handle("POST", P, None, ADMIN)
-        self.assertEqual((body["sent"]["accepted"], body["sent"]["error"]),
-                         (False, "this server has no email binding, so it cannot send"))
-
-    async def test_the_button_does_not_touch_the_scheduled_test(self):
-        await self.api.handle("POST", P, None, ADMIN)
-        self.assertEqual((await self.state())["state"], "not_run")
-        self.assertEqual((await self.row()).results, [])
-
-
 class ScheduledTest(Case):
     async def test_before_any_tick_it_has_not_run(self):
-        self.assertEqual(await self.state(), {"state": "not_run", "send_id": None, "path": "schedule",
-                                              "at": None, "message_id": None, "error": None})
+        self.assertEqual(await self.state(), {"state": "not_run", "send_id": None, "at": None,
+                                              "message_id": None, "error": None})
 
     async def test_the_first_tick_sends_one_email_to_the_admin_secrets_address(self):
         self.assertEqual(await self.job().run_scheduled(), "accepted")
@@ -180,7 +112,7 @@ class ScheduledTest(Case):
     async def test_the_page_is_told_the_same_id_and_time_the_email_states(self):
         await self.job().run_scheduled()
         self.assertEqual(await self.state(), {
-            "state": "accepted", "send_id": "5C4ED001", "path": "schedule", "at": START,
+            "state": "accepted", "send_id": "5C4ED001", "at": START,
             "message_id": "<message-1@akshayprabhakant.com>", "error": None,
         })
 
@@ -202,7 +134,7 @@ class ScheduledTest(Case):
         self.outbox.refuse_with = Refused("E_EMAIL_SENDING_NOT_READY", "onboarding in progress")
         self.assertEqual(await self.job().run_scheduled(), "failed")
         self.assertEqual(await self.state(), {
-            "state": "failed", "send_id": "5C4ED001", "path": "schedule", "at": START, "message_id": None,
+            "state": "failed", "send_id": "5C4ED001", "at": START, "message_id": None,
             "error": "E_EMAIL_SENDING_NOT_READY: onboarding in progress",
         })
         self.outbox.refuse_with = None  # even once sending would work again
@@ -248,8 +180,8 @@ class ScheduledTest(Case):
         conn.disarm()
         self.assertEqual(len(self.outbox.messages), 1)  # the send itself went out
         _, body = await api.handle("GET", P, None, ADMIN)
-        self.assertEqual(body["scheduled"], {"state": "started", "send_id": "5C4ED001", "path": "schedule",
-                                             "at": START, "message_id": None, "error": None})
+        self.assertEqual(body["scheduled"], {"state": "started", "send_id": "5C4ED001", "at": START,
+                                             "message_id": None, "error": None})
         self.assertEqual(json.loads(self.logged[-1])["outcome"], "accepted")  # the log still has it
         self.assertEqual(await self.job(db=db).run_scheduled(), "done-before")
         self.assertEqual(len(self.outbox.messages), 1)
@@ -282,6 +214,16 @@ class ScheduledTest(Case):
     async def test_only_an_admin_reads_the_state(self):
         await self.job().run_scheduled()
         self.assertEqual(await self.api.handle("GET", P, None, ALICE), (403, {"error": "admin only"}))
+        self.assertEqual(await self.api.handle("GET", P, None, None), (401, {"error": "sign-in required"}))
+
+    async def test_no_request_can_send_it(self):
+        """Only the scheduled job sends. The API has a route that reads the state and none that sends."""
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            for body in (None, {"to": "someone-else@example.com"}):
+                self.assertEqual(await self.api.handle(method, P, body, ADMIN), (404, {"error": "not found"}))
+        await self.state()
+        self.assertEqual(self.outbox.messages, [])
+        self.assertEqual((await self.row()).results, [])
 
 
 class NoSingleRecipientTest(Case):
@@ -322,8 +264,8 @@ class NoSingleRecipientTest(Case):
 class MessageTest(unittest.TestCase):
     """What the Jinja templates render: the HTML email, its plain-text alternative, its subject."""
 
-    def message(self, path="button", send_id="4F9A2C7E"):
-        return test_alert("admin@example.com", path, START, send_id)
+    def message(self, send_id="4F9A2C7E"):
+        return test_alert("admin@example.com", START, send_id)
 
     def test_it_has_an_html_body_and_a_plain_text_alternative(self):
         message = self.message()
@@ -332,19 +274,17 @@ class MessageTest(unittest.TestCase):
         self.assertNotIn("<", message["text"].replace("<recipient>", ""))
 
     def test_the_subject_is_one_line(self):
-        for path in ("button", "schedule"):
-            subject = self.message(path)["subject"]
-            self.assertNotIn("\n", subject)
-            self.assertEqual(subject, subject.strip())
+        subject = self.message()["subject"]
+        self.assertEqual(subject, "Test alert from your live quiz app · 4F9A2C7E")
+        self.assertNotIn("\n", subject)
+        self.assertEqual(subject, subject.strip())
 
     def test_the_plain_text_is_the_heading_three_facts_and_the_admin_link(self):
-        for path, how in (("button", "You clicked Send test alert"),
-                          ("schedule", "Sent automatically by the scheduled job")):
-            lines = [line.strip() for line in self.message(path)["text"].splitlines() if line.strip(" -=")]
-            self.assertEqual(lines, [
-                "THE QUIZ ROOM", "Your quiz app can email you", f"How:      {how}", f"Time:     {AT}",
-                "Send id:  4F9A2C7E", "Open the admin page:", ADMIN_URL, "Sent by The Quiz Room",
-            ])
+        lines = [line.strip() for line in self.message()["text"].splitlines() if line.strip(" -=")]
+        self.assertEqual(lines, [
+            "THE QUIZ ROOM", "Your quiz app can email you", f"How:      {HOW}", f"Time:     {AT}",
+            "Send id:  4F9A2C7E", "Open the admin page:", ADMIN_URL, "Sent by The Quiz Room",
+        ])
 
     def test_the_html_shows_the_same_content_as_the_plain_text(self):
         from html.parser import HTMLParser
@@ -361,21 +301,18 @@ class MessageTest(unittest.TestCase):
                 if self.in_body and data.strip():
                     self.texts.append(data.strip())
 
-        for path, how in (("button", "You clicked Send test alert"),
-                          ("schedule", "Sent automatically by the scheduled job")):
-            shown = Shown()
-            shown.feed(self.message(path)["html"])
-            self.assertEqual(shown.texts, [
-                f"{how}, {AT}",  # the preheader: the inbox preview line
-                "The Quiz Room", "Your quiz app can email you", "How", how, "Time", AT,
-                "Send id", "4F9A2C7E", "Open the admin page", "Sent by The Quiz Room",
-            ])
+        shown = Shown()
+        shown.feed(self.message()["html"])
+        self.assertEqual(shown.texts, [
+            f"{HOW}, {AT}",  # the preheader: the inbox preview line
+            "The Quiz Room", "Your quiz app can email you", "How", HOW, "Time", AT,
+            "Send id", "4F9A2C7E", "Open the admin page", "Sent by The Quiz Room",
+        ])
 
     def test_no_internal_word_reaches_the_reader(self):
-        for path in ("button", "schedule"):
-            message = self.message(path)
-            for part in ("subject", "html", "text"):
-                self.assertNotRegex(message[part].lower(), r"worker|probe|path")
+        message = self.message()
+        for part in ("subject", "html", "text"):
+            self.assertNotRegex(message[part].lower(), r"worker|probe|path")
 
     def test_html_values_are_escaped_and_plain_text_ones_are_not(self):
         message = self.message(send_id='<b>&"X')
@@ -418,7 +355,7 @@ class MessageTest(unittest.TestCase):
         from quiz_app import mail_templates
 
         with self.assertRaises(UndefinedError):
-            mail_templates._TEST_ALERT["html"].render(path="button", sent_at=AT, admin_url=ADMIN_URL, subject="s")
+            mail_templates._TEST_ALERT["html"].render(sent_at=AT, admin_url=ADMIN_URL, subject="s")
 
 
 class FailureTextTest(unittest.TestCase):

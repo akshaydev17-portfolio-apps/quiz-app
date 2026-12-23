@@ -199,18 +199,12 @@ export type NewKey = { provider: string; label: string; fields: Record<string, s
 export type KeyUpdate = { label?: string; fields?: Record<string, string>; billing?: Record<string, string> | null };
 export type RerunResult = { attempts_tried: number; still_awaiting: number };
 
-/** The test alert (docs/adr/0027). A send goes by the admin page's button or by the Worker's scheduled job. */
-export type TestAlertPath = 'button' | 'schedule';
 /**
- * One press of "Send test alert". `send_id`, `path` and `at` are what the email itself states.
- * `accepted` means Cloudflare took the message, not that it was delivered; `error` is the exact failure.
- */
-export type TestAlertSent = { send_id: string; path: TestAlertPath; at: number; to: string; accepted: boolean;
-  message_id: string | null; error: string | null };
-/**
- * The one scheduled test alert: `not_run`, `waiting` (it cannot run as things are; `error` says why),
- * `started` (claimed, no outcome recorded), `accepted` or `failed` (`error` is the exact failure).
+ * The test alert (docs/adr/0027): one email the scheduled job sends by itself, once. Its state is
+ * `not_run`, `waiting` (it cannot run as things are; `error` says why), `started` (claimed, no
+ * outcome recorded), `accepted` or `failed` (`error` is the exact failure). `accepted` means
+ * Cloudflare took the message, not that it was delivered.
  * From `started` on, `send_id` and `at` are the id and the time its email states.
  */
 export type ScheduledTestAlert = { state: 'not_run' | 'waiting' | 'started' | 'accepted' | 'failed';
-  send_id: string | null; path: 'schedule'; at: number | null; message_id: string | null; error: string | null };
+  send_id: string | null; at: number | null; message_id: string | null; error: string | null };

@@ -1,4 +1,4 @@
-# 27. The app sends its own email through the Worker's binding, and a test alert proves it by a button and once from the schedule
+# 27. The app sends its own email through the Worker's binding, and one test alert from its scheduled job proves it
 
 Status: Accepted
 Date: 2026-12-23
@@ -12,9 +12,10 @@ received by then and neither showed it. One was sent from a laptop with the owne
 Cloudflare login; one was sent by a throwaway Worker built to try the binding. A send from a
 laptop has a login the deployed app does not have, so it says nothing about the app.
 
-The owner named two paths, because real alerts will use both: an admin presses a button, and
-the Worker's scheduled job sends with nobody clicking. The owner also asked that the email
-look like The Quiz Room and be written as a template.
+The owner asked for the send to come from the Worker's scheduled job, with nobody clicking,
+because real alerts will go out that way: "keep only the automatic test". The owner also
+asked that the email look like The Quiz Room, be written as a template, and not talk about
+itself.
 
 What was already in place on the Cloudflare account: the domain is onboarded for Email
 Sending, and the owner's address is a verified destination. On the Workers Free plan
@@ -33,18 +34,16 @@ The backend had no dependency, no scheduled handler and no cron trigger.
   answers with. Nothing is hand-built MIME and there is no JavaScript shim.
 - **The sender is fixed: `"The Quiz Room" <quiz-alerts@akshayprabhakant.com>`.** The binding
   lists it as its only `allowed_sender_addresses`, so no code path can send as anyone else.
-- **No recipient is written anywhere in the repository.** The button's send goes to the
-  signed-in admin's own address, read from the Access identity, never from the request. The
-  scheduled send goes to the one address in the `ADMIN_EMAILS` secret.
-- **One admin route sends the test alert**: `POST /quiz/api/admin/test-alert`. It answers
-  200 with the send's id, path, time and address, and either that Cloudflare accepted the
-  message (with its message id) or the exact failure text, `CODE: message` as the binding
-  gave it. A solver gets the 403 and a signed-out caller the 401 that every admin route
-  gives. `GET` on the same path reads where the scheduled test stands.
-- **The admin page has a "Send test alert" button**, in an "Email alerts" card. The result
-  appears under it without a reload. It says "Accepted by Cloudflare", never "delivered",
-  and says in words that accepted is not proof of delivery.
-- **The scheduled job sends the same test once, and never again.** `Default.scheduled` runs
+- **No recipient is written anywhere in the repository.** The send goes to the one address
+  in the `ADMIN_EMAILS` secret, read when the job runs.
+- **Only the scheduled job sends. No request can.** No route sends. One admin route,
+  `GET /quiz/api/admin/test-alert`, reads where the scheduled test stands; a solver gets
+  the 403 and a signed-out caller the 401 that every admin route gives.
+- **The admin page shows that send, read-only**, in an "Email alerts" card: its send id,
+  its time in IST, and either "Accepted by Cloudflare" (never "delivered", and it says in
+  words that accepted is not proof of delivery) or the exact failure text, `CODE: message`
+  as the binding gave it.
+- **The scheduled job sends one test alert, and never again.** `Default.scheduled` runs
   on a cron trigger. A tick first reads the single row of `scheduled_test_alert`; if there
   is one it stops. Otherwise it inserts that row, and only the tick whose insert made the
   row sends. The row is written **before** the send, so the worst case is a send whose
@@ -55,19 +54,23 @@ The backend had no dependency, no scheduled handler and no cron trigger.
 - **A misconfiguration does not use up the one test.** If `ADMIN_EMAILS` holds no address
   or more than one, or the Worker has no binding, the tick sends nothing, claims nothing,
   and the admin page shows "Waiting" with the reason. The job does not guess a recipient.
-- **The trigger runs every five minutes and is temporary.** `*/5 * * * *` gets the test out
-  within minutes of the deploy that adds it (Cloudflare says a new trigger can take up to 15
-  minutes to start). Once the test is claimed, each tick is one read of one row: no send and
-  no error. Once the owner confirms that the scheduled email arrived, a follow-up change
-  removes the trigger by deploying `"triggers": {"crons": []}`; deleting the block does not
-  remove it.
-- **Every send carries a send id**, eight hex characters the Worker makes for that send.
+- **The trigger and the test email are temporary; the sending code and the shared layout
+  stay.** `*/5 * * * *` gets the test out within minutes of the deploy that adds it
+  (Cloudflare says a new trigger can take up to 15 minutes to start). Once the test is
+  claimed, each tick is one read of one row: no send and no error. The trigger and the test
+  email are removed only after the owner confirms that the email arrived, by a separate
+  later change; that change removes the trigger by deploying `"triggers": {"crons": []}`,
+  since deleting the block does not remove it. What stays for later use is the sending
+  code (the binding, `mail.py`, `worker_mail.py`, `mail_templates.py`) and the shared
+  email layout.
+- **The send carries a send id**, eight hex characters the Worker makes for it.
   The email's subject is `Test alert from your live quiz app · <send id>`. Its body is a
-  heading, "Your quiz app can email you", a card with three rows (how it was sent, the time
-  in IST, the send id) and one button to the admin page. It says nothing about how the app
-  is built. The admin page shows the same three, written the same way, so an email in the
-  inbox can be matched to the send that made it. Only the deployed Worker has the binding, so only it produces
-  these emails: the local server has no binding, the tests pass a stand-in that sends
+  heading, "Your quiz app can email you", a card with three rows ("Sent automatically by
+  the scheduled job", the time in IST, the send id) and one button to the admin page. It
+  says nothing about itself or about how the app is built. The admin page shows the same
+  id and time, written the same way, so the email in the inbox can be matched to the send
+  that made it. Only the deployed Worker has the binding, so only it produces
+  this email: the local server has no binding, the tests pass a stand-in that sends
   nothing, and the binding is not marked `remote`, so `wrangler dev` sends nothing real.
 - **The email is an HTML message with a plain-text alternative, rendered from Jinja
   templates** in `backend/quiz_app/templates/email`: `layout.html`, the one layout every
@@ -81,7 +84,7 @@ The backend had no dependency, no scheduled handler and no cron trigger.
 - **Jinja is the backend's first runtime dependency**, declared in `backend/pyproject.toml`.
   `quiz_app/mail_templates.py` is the only module that imports it. The Worker loads that
   module at start, because a Python Worker runs its top-level imports once at deploy and
-  restores them from a snapshot. The services reach it only when they send, so
+  restores them from a snapshot. The service reaches it only when it sends, so
   `local_server.py`, which cannot send, still runs with no package installed.
 - **No address is logged, and none is stored except inside a failure text.** The row holds
   the send id, times, outcome, message id and failure text. The failure text is kept exactly
@@ -115,34 +118,34 @@ own names and no public address, deleted afterwards and confirmed gone (404).
 
 ## Consequences
 
-- **Accepted is not delivered.** Neither path can see whether a message reached the inbox.
+- **Accepted is not delivered.** The app cannot see whether a message reached the inbox.
   Only the owner, looking at the inbox for the send id, confirms that.
-- **Only verified addresses, on the free plan.** An admin whose address is not a verified
-  destination on the Cloudflare account gets the failure text, not an email. Emailing
+- **Only verified addresses, on the free plan.** If the address in `ADMIN_EMAILS` is not a
+  verified destination on the Cloudflare account, the admin page gets the failure text and
+  no email arrives. Emailing
   anyone else needs the paid plan and is not decided here.
 - **The scheduled test is one attempt.** If it fails, or is cut off after its claim, it
   shows as "Failed" or "Started, with no outcome recorded" and is not sent again. Sending
   it again means deleting the row with a new migration, which is a decision, not a retry.
 - **Each email costs about 25 ms of CPU to render.** Workers Free allows 10 ms per request
   and per scheduled run, with room for a Worker that "infrequently runs over" and
-  termination only when it does so "consistently". A test alert is rare, so this is inside
-  that allowance; every measured run ended `ok`. It would not be if the app sent email
+  termination only when it does so "consistently". The test alert is rendered once, in one
+  scheduled run, and no request renders anything, so this is inside that allowance; every measured run ended `ok`. It would not be if the app sent email
   often, and that has to be measured again before it does.
 - **The startup figure Wrangler prints cannot price Jinja.** The same code printed 779 ms
   and 2,566 ms a minute apart. Jinja's share is perhaps 200 to 400 ms. Deploys that printed
   more than the documented one second were accepted, with and without Jinja.
 - **288 scheduled runs a day that do nothing**, each one read of one row, from the test
-  until the follow-up change removes the trigger. Cloudflare allows five cron triggers per account
-  on the free plan; this is one of them.
+  until the later change removes the trigger. Cloudflare allows five cron triggers per
+  account on the free plan; this is one of them.
 - **The first deploy sends one email by itself**, within about twenty minutes, to the
   address in `ADMIN_EMAILS`.
 - **Rolling back needs one extra line.** Cloudflare's documentation says a deploy whose
   configuration has no `triggers` leaves the existing triggers in place. So reverting this
   change and deploying would leave the cron trigger attached to a Worker with no
   `scheduled` handler, and each tick would error (nothing is sent and no request is
-  affected). A revert must therefore deploy
-  `"triggers": {"crons": []}`, so that no tick errors. The table stays, unused: the migration is one new table and
-  touches nothing else.
+  affected). A revert must therefore deploy `"triggers": {"crons": []}`, so that no tick
+  errors. The table stays, unused: the migration is one new table and touches nothing else.
 - **The deploy uploads more than the app.** It sends every `.py` under `backend/`, which
   includes the development environment `uv run` creates there, the tests and the
   migrations: 8.8 of the 10.5 MiB before this change. That is why Jinja adds 2.5 MiB (it is
@@ -169,12 +172,19 @@ own names and no public address, deleted afterwards and confirmed gone (404).
 - **A cron expression for one exact minute.** That is how the throwaway Worker made sure it
   could not fire twice, and it works when the minute is known. A deploy's time is not, and
   a missed minute would mean a second change just to try again.
+- **A "Send test alert" button on the admin page**, with a route that sends to the
+  signed-in admin. Part of the first ask, withdrawn by the owner before anything went live:
+  the scheduled send is the way real alerts will go out, and it is the one to prove. A
+  failed test is fixed and sent again as separate work, not from the page.
 - **Keeping the trigger for later alerts.** It would save the follow-up change that removes
   it. Rejected: the accepted ask is one scheduled test email and no scaffolding for the later
   alerts, so a trigger kept for them is outside it.
 - **Text built in Python with f-strings**, as the first draft was. Rejected by the owner:
   the email should look like the app, and the layout should be a template later alerts can
   reuse.
+- **An email that explains itself**: that it is a test, that nothing is wrong, what the id
+  is for, where it did not come from. Rejected by the owner: a real email would not say
+  those things. The subject, the heading and three facts are enough.
 - **Jinja templates held as strings in a Python module.** Not needed: the Worker reads the
   template files from its bundle.
 - **Storing the recipient with the scheduled test's row.** It would make the admin page's

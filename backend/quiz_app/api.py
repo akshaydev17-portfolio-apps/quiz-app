@@ -199,7 +199,6 @@ class Api:
                 ("POST", "/admin/evaluations/rerun", self._admin_rerun),
                 # The test alert (ADR 0027): admins only, checked in the service.
                 ("GET", "/admin/test-alert", self._admin_test_alert_state),
-                ("POST", "/admin/test-alert", self._admin_send_test_alert),
             ]
         ]
 
@@ -416,9 +415,3 @@ class Api:
 
     async def _admin_test_alert_state(self, user: User, body: object) -> Response:
         return 200, serializers.test_alert_state(await self._alert_check.scheduled_state(user))
-
-    async def _admin_send_test_alert(self, user: User, body: object) -> Response:
-        # The body is not read: the recipient is the signed-in admin, whatever is sent.
-        # 200 either way: the answer says whether Cloudflare accepted the message or the
-        # exact failure, and a failed send is an answer, not an error of this route.
-        return 200, serializers.test_alert_sent(await self._alert_check.send_now(user))

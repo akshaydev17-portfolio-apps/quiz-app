@@ -1,10 +1,9 @@
-// The test alert (docs/adr/0027): what the admin page says about a send, in words.
+// The test alert (docs/adr/0027): what the admin page says about the one scheduled send, in words.
 //
-// Each send has a send id, a way it was sent and a time, and the email states all three.
-// The page shows the same three, written the same way, so an email in the inbox can be
-// matched to the send that made it.
+// The send has a send id and a time, and its email states both. The page shows the same
+// two, written the same way, so the email in the inbox can be matched to the send that made it.
 
-import type { ScheduledTestAlert, TestAlertPath, TestAlertSent } from './types';
+import type { ScheduledTestAlert } from './types';
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
@@ -13,13 +12,7 @@ export function istText(ms: number): string {
   return `${new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 19).replace('T', ' ')} IST`;
 }
 
-/** How a send was made, as the email says it. */
-const HOW_SENT: Record<TestAlertPath, string> = {
-  button: 'You clicked Send test alert',
-  schedule: 'Sent automatically by the scheduled job',
-};
-
-/** One send, or the lack of one, as the page shows it. */
+/** The send, or the lack of one, as the page shows it. */
 export type AlertReport = {
   /** `ok`: Cloudflare accepted the message. `bad`: it failed or was cut off. `quiet`: nothing was sent yet. */
   tone: 'ok' | 'bad' | 'quiet';
@@ -34,26 +27,16 @@ export type AlertReport = {
 /** Accepted is what Cloudflare said about the message, never that it arrived. */
 const NOT_DELIVERY = 'Accepted means Cloudflare took the message. It is not proof of delivery: look for this send id in the inbox.';
 
-function facts(sendId: string | null, path: TestAlertPath, at: number | null, to?: string | null): [string, string][] {
+function facts(sendId: string | null, at: number | null): [string, string][] {
   const rows: [string, string][] = [];
   if (sendId) rows.push(['Send id', sendId]);
-  rows.push(['How', HOW_SENT[path]]);
   if (at !== null) rows.push(['Time', istText(at)]);
-  if (to) rows.push(['To', to]);
   return rows;
-}
-
-/** What one press of "Send test alert" came to. */
-export function sentReport(sent: TestAlertSent): AlertReport {
-  const rows = facts(sent.send_id, sent.path, sent.at, sent.to);
-  return sent.accepted
-    ? { tone: 'ok', headline: 'Accepted by Cloudflare', facts: rows, note: NOT_DELIVERY }
-    : { tone: 'bad', headline: 'Not sent', detail: sent.error ?? 'no reason was given', facts: rows };
 }
 
 /** Where the one scheduled test alert stands. */
 export function scheduledReport(s: ScheduledTestAlert): AlertReport {
-  const rows = facts(s.send_id, 'schedule', s.at);
+  const rows = facts(s.send_id, s.at);
   switch (s.state) {
     case 'accepted':
       return { tone: 'ok', headline: 'Accepted by Cloudflare', facts: rows, note: NOT_DELIVERY };

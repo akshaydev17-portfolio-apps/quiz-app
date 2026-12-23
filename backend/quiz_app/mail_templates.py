@@ -38,16 +38,15 @@ _TEST_ALERT = {
 }
 
 
-def test_alert(to: str, path: str, at_ms: int, send_id: str) -> dict:
+def test_alert(to: str, at_ms: int, send_id: str) -> dict:
     """The test alert to ``to``, as the ``send_email`` binding takes a message. Its subject
     says that the live quiz app sent it and under which ``send_id``; its HTML and its plain
-    text both say how it was sent (``path``: ``mail.FROM_BUTTON`` or ``mail.FROM_SCHEDULE``),
-    when (IST), and the ``send_id``.
+    text both say that the scheduled job sent it, when (IST), and the ``send_id``.
 
     Only the deployed Worker sends this: it is the only place with the binding. The local
     server has none, the tests pass a stand-in that sends nothing, and the binding is not
     marked ``remote``, so ``wrangler dev`` sends nothing either."""
-    values = {"path": path, "sent_at": ist_text(at_ms), "send_id": send_id, "admin_url": ADMIN_URL}
+    values = {"sent_at": ist_text(at_ms), "send_id": send_id, "admin_url": ADMIN_URL}
     subject = " ".join(_TEST_ALERT["subject"].render(values).split())
     return {
         "from": dict(SENDER),

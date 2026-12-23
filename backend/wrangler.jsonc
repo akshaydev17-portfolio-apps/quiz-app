@@ -33,8 +33,8 @@
 	// The app's own email (ADR 0027). Sending needs no API token and no secret: the binding
 	// is the credential. The one sender it may use is fixed here, so no code path can send
 	// as anyone else. Recipients are not listed: the repo is public, and the only address
-	// written to is an admin's own, read at run time from the signed-in identity or from
-	// the ADMIN_EMAILS secret. On the Workers Free plan Cloudflare delivers only to
+	// written to is the admin's, read at run time from the ADMIN_EMAILS secret. On the
+	// Workers Free plan Cloudflare delivers only to
 	// addresses verified on the account. No "remote": `wrangler dev` sends nothing real.
 	// https://developers.cloudflare.com/email-service/configuration/send-bindings/
 	"send_email": [

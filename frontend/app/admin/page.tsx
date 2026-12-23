@@ -7,7 +7,6 @@ import {
   adminDelete,
   adminImport,
   adminListSets,
-  adminSendTestAlert,
   adminSetStatus,
   adminSetVisibility,
   adminTestAlertState,
@@ -16,8 +15,8 @@ import {
   signOut,
 } from '../../lib/api';
 import { clearReauthFlag, handleSessionExpired } from '../../lib/session';
-import { scheduledReadFailedReport, scheduledReport, sentReport, type AlertReport } from '../../lib/testAlert';
-import type { AdminSets, Me, ScheduledTestAlert, TestAlertSent } from '../../lib/types';
+import { scheduledReadFailedReport, scheduledReport, type AlertReport } from '../../lib/testAlert';
+import type { AdminSets, Me, ScheduledTestAlert } from '../../lib/types';
 import Masthead from '../components/Masthead';
 import SignInAgain from '../components/SignInAgain';
 
@@ -77,7 +76,7 @@ const Icons = {
   ),
 };
 
-/** One send as the page shows it: what happened, the exact failure if any, and what the email states too. */
+/** The scheduled send as the page shows it: what happened, the exact failure if any, and what the email states too. */
 function AlertReportView({ title, report }: { title: string; report: AlertReport }) {
   return (
     <div className={`alert-report ${report.tone}`}>
@@ -109,10 +108,7 @@ export default function AdminPage() {
   const [busy, setBusy] = useState(false);
   const [expired, setExpired] = useState(false);
   const [importName, setImportName] = useState<string | null>(null);
-  // The test alert (docs/adr/0027): the last press of the button, and the one scheduled test.
-  const [alertSent, setAlertSent] = useState<TestAlertSent | null>(null);
-  const [alertError, setAlertError] = useState<string | null>(null);
-  const [alertBusy, setAlertBusy] = useState(false);
+  // The test alert (docs/adr/0027): where the one scheduled send stands. Shown, never sent, from here.
   const [scheduled, setScheduled] = useState<ScheduledTestAlert | null>(null);
   const [scheduledError, setScheduledError] = useState<string | null>(null);
 
@@ -145,21 +141,6 @@ export default function AdminPage() {
       })
       .catch(fail);
   }, [reload, reloadScheduled, fail]);
-
-  /** One press: the app sends, and the answer is shown where the button is. The page is not reloaded. */
-  async function sendTestAlert() {
-    setAlertBusy(true);
-    setAlertError(null);
-    try {
-      setAlertSent((await adminSendTestAlert()).sent);
-    } catch (err) {
-      setAlertSent(null);
-      if (isSessionExpired(err)) fail(err);
-      else setAlertError(err instanceof Error ? err.message : 'Something went wrong');
-    }
-    await reloadScheduled();
-    setAlertBusy(false);
-  }
 
   /** Runs one admin action, then reloads the list whether it worked or not. */
   async function act(action: () => Promise<unknown>) {
@@ -260,17 +241,10 @@ export default function AdminPage() {
             <div className="import-left">
               <h3 className="import-title">Email alerts</h3>
               <span className="import-sub">
-                Sends one test email from the live app to your own address, {me.email}.
+                One test email, sent once by the live app's scheduled job with nobody clicking.
               </span>
             </div>
-            <button className="import-btn" type="button" disabled={alertBusy} onClick={sendTestAlert}>
-              {alertBusy ? 'Sending…' : 'Send test alert'}
-            </button>
-            <div className="alert-reports" aria-live="polite">
-              {alertError && (
-                <AlertReportView title="This press" report={{ tone: 'bad', headline: 'Not sent', detail: alertError, facts: [] }} />
-              )}
-              {alertSent && <AlertReportView title="This press" report={sentReport(alertSent)} />}
+            <div className="alert-reports">
               {scheduledError !== null && (
                 <AlertReportView title="Scheduled test" report={scheduledReadFailedReport(scheduledError, scheduled)} />
               )}

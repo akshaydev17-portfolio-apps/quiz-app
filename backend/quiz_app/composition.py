@@ -10,8 +10,10 @@ by default; tests and the local server add the fake), and ``send`` is the outbou
 they use. ``settings`` are the numbers kept as configuration; ``settings_from`` reads them.
 
 ``mail`` sends the app's own email (``mail.MailSend``): the Worker's is its ``send_email``
-binding; ``None``, as in the local server, means nothing can be sent. The Worker's scheduled
-job needs only the test alert, so ``build_alert_check`` builds that one service by itself.
+binding; ``None``, as in the local server, means nothing can be sent. Only the Worker's
+scheduled job sends, and it needs only the test alert, so ``build_alert_check`` builds that
+one service by itself. The API never sends: it is given ``mail`` so that the scheduled
+test's state can say when there is no binding to send with.
 """
 
 from __future__ import annotations
@@ -76,7 +78,8 @@ def build_alert_check(
     log: Callable[[str], None] = print,
     new_id: Callable[[], str] = new_send_id,
 ) -> AlertCheckService:
-    """The test alert alone (ADR 0027): what the scheduled job runs, and a part of the API."""
+    """The test alert alone (ADR 0027): what the scheduled job runs, and what the API reads
+    the scheduled test's state from."""
     return AlertCheckService(
         D1ScheduledTestAlert(db), mail, frozenset(admin_emails), clock or SystemClock(), log=log, new_id=new_id,
     )
@@ -92,7 +95,6 @@ def build_api(
     settings: EvaluationSettings | None = None,
     log: Callable[[str], None] = print,
     mail: MailSend | None = None,
-    new_id: Callable[[], str] = new_send_id,
 ) -> Api:
     clock = clock or SystemClock()
     admin_emails = frozenset(admin_emails)
@@ -110,5 +112,5 @@ def build_api(
         public=PublicCatalogService(D1Catalog(db), D1PaperSource(db)),
         evaluation=evaluation,
         evaluators=EvaluatorAdmin(evaluation_repo, ring, clock, settings),
-        alert_check=build_alert_check(db, admin_emails, clock, mail, log, new_id),
+        alert_check=build_alert_check(db, admin_emails, clock, mail, log),
     )

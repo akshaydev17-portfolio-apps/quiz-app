@@ -1,21 +1,18 @@
 """The test alert: proof that the deployed app can send email itself (ADR 0027).
 
-Two paths send the same message from The Quiz Room's fixed sender:
+``run_scheduled`` is the Worker's scheduled job, with nobody clicking. It sends one message
+from The Quiz Room's fixed sender to the one address in the ``ADMIN_EMAILS`` secret,
+**once**: the tick claims a single row before it sends, and no tick after it sends again,
+across cron ticks and redeploys, whether that send was accepted, failed, or was cut off
+before its outcome was recorded. A failure is recorded with its exact text for the admin
+page; it is not retried.
 
-* ``send_now``: an admin presses "Send test alert" on the admin page. It goes to that
-  admin's own address, the one they are signed in with, never one named in the request.
-* ``run_scheduled``: the Worker's scheduled job, with nobody clicking. It goes to the one
-  address in the ``ADMIN_EMAILS`` secret, **once**: the tick claims a single row before it
-  sends, and no tick after it sends again, across cron ticks and redeploys, whether that
-  send was accepted, failed, or was cut off before its outcome was recorded. A failure is
-  recorded with its exact text for the admin page; it is not retried.
+The send gets a send id made here, and a time. The email's subject carries the id, and its
+body the id and the time; the admin page shows the same two, so the email in the inbox can
+be matched to the send that made it. ``scheduled_state`` is what the admin page reads.
 
-Every send gets a send id made here, and a time. The email's subject carries the id, and its
-body the id, the time and how it was sent; the admin page shows the same three, so an email
-in the inbox can be matched to the send that made it.
-
-"Accepted" means Cloudflare took the message. Neither path can see whether it reached the
-inbox, and neither says it did.
+"Accepted" means Cloudflare took the message. The app cannot see whether it reached the
+inbox, and does not say it did.
 """
 
 from __future__ import annotations
@@ -27,7 +24,7 @@ from dataclasses import dataclass
 from ..clock import Clock
 from ..d1.alert_check import ACCEPTED, FAILED, D1ScheduledTestAlert
 from ..errors import Forbidden
-from ..mail import FROM_BUTTON, FROM_SCHEDULE, MailSend, failure_text, new_send_id
+from ..mail import MailSend, failure_text, new_send_id
 from ..models import User
 
 NO_BINDING = "this server has no email binding, so it cannot send"
@@ -37,20 +34,6 @@ NO_BINDING = "this server has no email binding, so it cannot send"
 NOT_RUN = "not_run"      # the job has not reached it yet
 WAITING = "waiting"      # it cannot run as things are; ``error`` says why
 STARTED = "started"      # claimed, with no outcome recorded; it is not sent again
-
-
-@dataclass(frozen=True)
-class Sent:
-    """One send as the admin page shows it: its id, its path and its time, which the email
-    states too, then what Cloudflare said. ``to`` is told only for the button's send."""
-
-    send_id: str
-    path: str
-    at: int
-    accepted: bool
-    message_id: str | None
-    error: str | None
-    to: str | None = None
 
 
 @dataclass(frozen=True)
@@ -83,14 +66,6 @@ class AlertCheckService:
         self._log = log
         self._new_id = new_id
 
-    async def send_now(self, user: User) -> Sent:
-        """Send the test alert to the signed-in admin's own address."""
-        _require_admin(user)
-        send_id, at = self._new_id(), self._clock.now_ms()
-        message_id, error = await self._send(user.email, FROM_BUTTON, at, send_id)
-        return Sent(send_id=send_id, path=FROM_BUTTON, at=at, accepted=error is None,
-                    message_id=message_id, error=error, to=user.email)
-
     async def scheduled_state(self, user: User) -> ScheduledState:
         _require_admin(user)
         run = await self._runs.get()
@@ -113,7 +88,7 @@ class AlertCheckService:
         if not await self._runs.claim(send_id, at):
             return "claimed-by-another-tick"
         [to] = self._admins
-        message_id, error = await self._send(to, FROM_SCHEDULE, at, send_id)
+        message_id, error = await self._send(to, at, send_id)
         outcome = ACCEPTED if error is None else FAILED
         # Logged before it is recorded: if the write below fails, the log still has it.
         self._logged(outcome, send_id=send_id, message_id=message_id,
@@ -133,17 +108,16 @@ class AlertCheckService:
             )
         return None
 
-    async def _send(self, to: str, path: str, at: int, send_id: str) -> tuple[str | None, str | None]:
-        """(message id, ``None``) when Cloudflare accepted it, else (``None``, exact failure)."""
-        if self._mail is None:
-            return None, NO_BINDING
+    async def _send(self, to: str, at: int, send_id: str) -> tuple[str | None, str | None]:
+        """(message id, ``None``) when Cloudflare accepted it, else (``None``, exact failure).
+        Reached only past ``_blocker``, so there is a binding."""
         try:
             # Imported here, not at the top: it is the one module that needs Jinja, and a
             # server that cannot send (the local one) must run without it. The Worker has
-            # loaded it at start (``entry.py``), so this costs a request nothing.
+            # loaded it at start (``entry.py``), so this costs a scheduled run nothing.
             from ..mail_templates import test_alert
 
-            return await self._mail(test_alert(to, path, at, send_id)), None
+            return await self._mail(test_alert(to, at, send_id)), None
         except Exception as e:  # noqa: BLE001 - whatever rendering or the binding raises is the failure to show
             return None, failure_text(e)
 

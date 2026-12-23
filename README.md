@@ -50,8 +50,8 @@ count — until the solver submits or the clock runs out.
   ([ADR 0009](docs/adr/0009-signed-out-view-via-access-bypass.md)).
 - **The app sends its own email.** From `"The Quiz Room" <quiz-alerts@akshayprabhakant.com>`,
   through the Worker's own binding, as an HTML message rendered from Jinja templates. Today
-  it sends one thing, a test alert: an admin presses **Send test alert** on the admin page,
-  and the Worker's scheduled job sends the same test once with nobody clicking
+  it sends one thing, a test alert: the Worker's scheduled job sends it once, with nobody
+  clicking, and the admin page shows how that send went
   ([ADR 0027](docs/adr/0027-the-app-sends-its-own-email-and-a-test-alert-proves-it.md)).
 - **Each quiz is public or private.** Its author chooses, in the admin editor or the
   set's JSON (`visibility`, default `public`). Every signed-in solver can take a public

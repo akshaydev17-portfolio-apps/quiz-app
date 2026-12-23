@@ -240,20 +240,20 @@ class FetchTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual((await self.worker.fetch(Request())).status, 200)
 
-    async def test_the_test_alert_goes_through_the_workers_mail_binding(self):
-        """``fetch`` hands the API the binding's sender: the button's send reaches it, addressed
-        to the signed-in admin. The stand-in records the message and sends nothing."""
-        sent = []
+    async def test_the_admin_page_is_told_whether_the_worker_has_its_mail_binding(self):
+        """``fetch`` hands the API the binding's sender and no request ever calls it: it only
+        lets the scheduled test's state say when the Worker has nothing to send with."""
+        status, body = await self.send("GET", "/admin/test-alert")
+        self.assertEqual((status, body["scheduled"]["state"]), (200, "waiting"))
+        self.assertIn("no email binding", body["scheduled"]["error"])
 
         async def send(message):
-            sent.append(message)
-            return "<id@akshayprabhakant.com>"
+            raise AssertionError("a request must never send")
 
         _stub_worker_mail(lambda env: send if env is self.worker.env else None)  # tearDown restores
-        status, body = await self.send("POST", "/admin/test-alert", {"to": "someone-else@example.com"})
-        self.assertEqual((status, body["sent"]["accepted"], body["sent"]["to"]), (200, True, self.ADMIN))
-        self.assertEqual([m["to"] for m in sent], [self.ADMIN])
-        self.assertIn(body["sent"]["send_id"], sent[0]["subject"])
+        status, body = await self.send("GET", "/admin/test-alert")
+        self.assertEqual((status, body["scheduled"]["state"]), (200, "not_run"))
+        self.assertEqual((await self.send("POST", "/admin/test-alert", {}))[0], 404)
 
 
 class ScheduledTest(unittest.IsolatedAsyncioTestCase):
