@@ -20,10 +20,11 @@ const TAIL: Crumb[] = [{ label: 'Results' }];
 
 type Option = ChoiceResult['options'][number];
 
-const POLICY_LABEL = {
-  negative_marking: 'Negative marking',
-  all_or_nothing: 'All-or-nothing',
-  partial: 'Partial credit',
+/** The attempt's scoring rule, as the one small line under the quiz title says it. */
+const SCORING_LINE = {
+  negative_marking: 'Scoring: negative marking',
+  all_or_nothing: 'Scoring: all-or-nothing',
+  partial: 'Scoring: partial credit',
 } as const;
 
 /** How one option is marked. Without the answer key only the reader's own picks show. */
@@ -216,6 +217,9 @@ function ResultsView() {
         <>
           <div className="kicker">{results.set.topic} · Results</div>
           <h2 className="hl">{results.set.name}</h2>
+          {isMarked(results.attempt.max_score) && (
+            <p className="written-note scoring">{SCORING_LINE[results.set.scoring_policy]}</p>
+          )}
           {results.attempt.status === 'expired' && (
             <div className="banner">Time’s up — your saved answers were submitted automatically</div>
           )}
@@ -239,7 +243,7 @@ function ResultsView() {
                 </div>
                 <div>
                   <span className="v">{formatScore(percent(results.attempt.score, results.attempt.max_score))}%</span>
-                  <span className="k">{POLICY_LABEL[results.set.scoring_policy]}</span>
+                  <span className="k">Percent</span>
                 </div>
                 <div>
                   <span className="v">{unanswered}</span>

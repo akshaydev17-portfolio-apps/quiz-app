@@ -384,6 +384,7 @@ test('a set with nothing marked reads Not marked wherever its score shows: resul
   await page.waitForSelector('.stats .v');
   const stats = await page.locator('.stats > div').evaluateAll((cells) => cells.map((c) => c.textContent));
   assert.deepEqual(stats, ['Not markedScore'], 'results: one Not marked cell, no 0 / 0, no percent, no marking label');
+  assert.equal(await page.locator('.written-note.scoring').count(), 0, 'results: no scoring line where nothing is marked');
 
   await page.goto(`${s.base}/quiz`, { waitUntil: 'load' });
   await page.waitForSelector('.shead');
@@ -417,7 +418,10 @@ test('each written answer without a mark says which status it is in, in words, a
   assert.equal(note, '1 written answer is being marked. 1 written answer is waiting: AI marking isn’t set up yet. '
     + '1 written answer is waiting: AI marking is paused. 1 written answer is waiting: the limit on AI marking has been reached. '
     + '1 written answer couldn’t be marked. This page updates by itself as marks arrive.');
-  assert.deepEqual(await page.locator('.stats > div').first().evaluate((c) => c.textContent), '2 / 32Score so far');
+  assert.deepEqual(await page.locator('.stats > div').evaluateAll((cells) => cells.map((c) => c.textContent)),
+    ['2 / 32Score so far', '6%Percent', '1Unanswered'], 'the percentage tile is labelled Percent, not by the scoring rule');
+  assert.equal(await page.locator('.written-note.scoring').textContent(), 'Scoring: negative marking',
+    'the scoring rule is one line under the quiz title');
   const text = await page.locator('.frame').textContent();
   assert.doesNotMatch(text, /reload|counts nothing|marked so far|Awaiting evaluation/i);
 

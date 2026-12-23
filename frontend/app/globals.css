@@ -281,6 +281,8 @@ pre code, pre code.hljs { display: block; overflow: visible; background: none; p
 .answer-block.feedback .lab { color: var(--accent); }
 .written-note { font-size: .9375rem; color: var(--muted); margin-top: var(--s2); }
 .written-note.provisional { margin: 0 0 var(--s4); padding-left: var(--s3); border-left: 2px solid var(--warn); }
+/* the scoring rule, one small line close under the quiz title */
+.written-note.scoring { margin: calc(-1 * var(--s2)) 0 var(--s4); }
 /* On a phone a result's badge ("AI-marked · 3/4", "Incorrect · −1/6") takes its own line under
    the prompt, aligned with it, instead of squeezing the prompt into a narrow column. After the
    .rq-head rule above, which it overrides. */
