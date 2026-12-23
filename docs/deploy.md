@@ -203,7 +203,9 @@ site) and `EVAL_DEFAULT_MONTHLY_CAP_USD` (5, the cap prefilled for a new entry).
 Change them there and deploy.
 
 Once a key and an entry exist, press **Re-run awaiting evaluations** on the same
-page to mark what waited.
+page to mark what waited. One press marks a limited number of answers
+([ADR 0029](adr/0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md));
+press it again while any still wait.
 
 **Rotating a key**: make the new key at the provider, **Replace** it on the admin
 page, press **Check now**, then disable the old key at the provider. **A suspected

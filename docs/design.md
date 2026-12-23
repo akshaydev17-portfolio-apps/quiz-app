@@ -349,8 +349,9 @@ by their own rule:
 - **`partial`**: `points × max(0, (|S∩C| − |S∖C|) / |C|)`.
 
 Under those two a blank scores 0. `attempt_results.is_correct` always records
-exact match, so the review page can mark ✓/✗ under any policy. Scores are written
-once, at submit or expiry, so a finished attempt never moves.
+exact match, so the review page can mark ✓/✗ under any policy. Choice awards are
+written once, at submit or expiry, and never move; after that only the marking of a
+written answer (below) changes a finished attempt's score.
 
 A **subjective** question is marked by the AI evaluator, out of 4 and never below 0
 ([ADR 0010](adr/0010-subjective-answers-are-marked-by-an-evaluator.md)): a rubric level
@@ -362,8 +363,10 @@ It adds 4 to `max_score` at close; `score` is the choice score plus the written 
 provisional while any answer is awaiting. Results show it with `points` (4),
 `awarded_points` (`null` while awaiting), `evaluation`, `feedback`, the solver's
 `text_answer`, and the `model_answer` when `reveal_answers` is on; never which provider
-or model marked it. The model is called only from submit (all of an attempt's answers in
-one call) or an admin re-run, never from a read.
+or model marked it. The model is called only from submit or an admin re-run, never from a
+read: one call per written answer, at most five at a time per model endpoint, each mark
+saved on its own with `score` re-totalled from the stored rows
+([ADR 0029](adr/0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md)).
 An attempt started before written answers were marked (`subjective_marks` `NULL`) keeps
 them unmarked: they add nothing to its score or `max_score`, and results show `points`,
 `awarded_points` and `evaluation` as `null`. Such an attempt on a set of only subjective

@@ -8,7 +8,10 @@ what ships. It models the slice of the D1 API the repositories use:
   (a ``dict`` or ``None``), ``all()`` (an object with ``.results``, a list of
   ``dict``) and ``run()``.
 * ``db.batch(statements)`` runs the statements in a single transaction and gives one
-  result per statement, each with ``.results`` (the rows it returned, if any).
+  result per statement, each with ``.results`` (the rows it returned, if any). D1 runs
+  one query at a time, so nothing else runs inside a batch; here the batch takes the
+  write lock as it begins (``BEGIN IMMEDIATE``), which gives the same when several
+  connections share one database file, as the tests of concurrent requests do.
 
 Differences worth knowing: ``sqlite3.IntegrityError`` propagates unchanged, and
 ``PRAGMA foreign_keys = ON`` is set on connect, matching D1's default.
@@ -69,9 +72,10 @@ class SqliteD1:
         return _Statement(self._conn, sql)
 
     async def batch(self, statements) -> list[SimpleNamespace]:
-        """Run every statement in one transaction; any error rolls all back."""
+        """Run every statement in one transaction, with no other connection's statement
+        in between; any error rolls all back."""
         results = []
-        self._conn.execute("BEGIN")
+        self._conn.execute("BEGIN IMMEDIATE")
         try:
             for statement in statements:
                 results.append(SimpleNamespace(success=True, results=statement._execute()))

@@ -252,7 +252,7 @@ export const adminRemoveKey = (keyId: number) => send<AdminEvaluators>('DELETE',
 /** The smallest billable request with the key, and a fresh budget reading where the provider has one. */
 export const adminCheckKey = (keyId: number) =>
   send<AdminEvaluators>('POST', `/admin/evaluators/keys/${id(keyId)}/check`);
-/** Mark written answers still awaiting evaluation, a few attempts per call, quotas aside. */
+/** Mark written answers still awaiting evaluation, up to 12 per request, quotas aside. */
 export const adminRerunEvaluations = () => send<RerunResult>('POST', '/admin/evaluations/rerun');
 
 /**

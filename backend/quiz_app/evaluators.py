@@ -1,9 +1,10 @@
 """Who marks a written answer? An evaluator, behind a port (as identity is, ADR 0002).
 
-``Evaluator.evaluate(request, model)`` sends one ``rubric.EvaluationRequest`` to one model
-and returns an ``EvaluatorReply``: the reply text, or why there is none, plus the token
-counts and the provider's request id. It never raises, never retries, and never sees a
-database. What the reply means is ``rubric.parse_reply``'s business, not the adapter's.
+``Evaluator.evaluate(request, model)`` sends one ``rubric.EvaluationRequest`` (one answer,
+ADR 0029) to one model and returns an ``EvaluatorReply``: the reply text, or why there is
+none, plus the token counts and the provider's request id. It never raises, never retries,
+and never sees a database. What the reply means is ``rubric.parse_reply``'s business, not
+the adapter's.
 ``Evaluator.probe(model)`` sends the smallest possible request, for the admin's "check now".
 
 Providers (``PROVIDERS``) are specs: the fields an admin pastes into the admin page for a
@@ -40,14 +41,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from .billing import BalanceReading, read_aws_budget, read_azure_budget
-from .rubric import LEVELS, EvaluationRequest, content_words
+from .rubric import ITEM_KEY, LEVELS, EvaluationRequest, content_words
 from .transport import REQUEST_ID_HEADERS, HttpResponse, HttpSend, urllib_send
 
 __all__ = [
     "ANTHROPIC_VERSION", "EFFORT", "REQUEST_ID_HEADERS", "HttpResponse", "HttpSend", "urllib_send",
     "OK", "REFUSAL", "TRUNCATED", "OUT_OF_CREDIT", "KEY_REFUSED", "EvaluatorReply", "Evaluator",
     "MessagesApiEvaluator", "Field", "ProviderSpec", "PROVIDERS", "FAKE", "FAKE_LABEL",
-    "fake_provider", "FakeEvaluator", "foundry_messages_url", "key_hint",
+    "fake_provider", "FakeEvaluator", "foundry_messages_url", "key_hint", "model_endpoint",
 ]
 
 ANTHROPIC_VERSION = "2026-10-21"
@@ -225,11 +226,15 @@ def _pattern(regex: str) -> Callable[[str], str | None]:
 
 def foundry_messages_url(endpoint: str) -> str | None:
     """The Messages URL for a Foundry endpoint given as the resource's ``…/anthropic`` base
-    or as the full ``…/anthropic/v1/messages`` target URI. Only https."""
+    or as the full ``…/anthropic/v1/messages`` target URI, with the host in lower case and
+    without the default port, so every way of writing one endpoint gives one URL. Only
+    https."""
     endpoint = endpoint.strip().rstrip("/")
     if not endpoint.startswith("https://") or " " in endpoint or len(endpoint) > 300:
         return None
-    return endpoint if endpoint.endswith("/v1/messages") else endpoint + "/v1/messages"
+    host, slash, path = endpoint.removeprefix("https://").partition("/")
+    url = f"https://{host.lower().removesuffix(':443')}{slash}{path}"
+    return url if url.endswith("/v1/messages") else url + "/v1/messages"
 
 
 def _endpoint(value: str) -> str | None:
@@ -256,6 +261,8 @@ class ProviderSpec:
     label: str
     key_fields: tuple[Field, ...]
     build: Callable[[dict[str, str], HttpSend], Evaluator | None] = field(repr=False)
+    #: The URL a key's calls go to, from its plain fields (None: a stand-in, which has none).
+    messages_url: Callable[[dict[str, str]], str | None] | None = field(default=None, repr=False)
     #: The model a "check now" probes when no entry uses the key yet (None: needs an entry).
     probe_model: str | None = None
     #: What the page can show about money, and how: see ``billing``.
@@ -269,19 +276,28 @@ class ProviderSpec:
 _API_KEY = Field("api_key", "API key", True, "paste the key", _token(512))
 
 
+def _anthropic_url(settings: dict[str, str]) -> str:
+    return "https://api.anthropic.com/v1/messages"
+
+
 def _anthropic(values: dict[str, str], send: HttpSend) -> Evaluator:
-    return MessagesApiEvaluator("https://api.anthropic.com/v1/messages", {"x-api-key": values["api_key"]}, send)
+    return MessagesApiEvaluator(_anthropic_url(values), {"x-api-key": values["api_key"]}, send)
+
+
+def _bedrock_url(settings: dict[str, str]) -> str:
+    return f"https://bedrock-mantle.{settings['region']}.api.aws/anthropic/v1/messages"
 
 
 def _bedrock(values: dict[str, str], send: HttpSend) -> Evaluator:
-    return MessagesApiEvaluator(
-        f"https://bedrock-mantle.{values['region']}.api.aws/anthropic/v1/messages",
-        {"x-api-key": values["api_key"]}, send,
-    )
+    return MessagesApiEvaluator(_bedrock_url(values), {"x-api-key": values["api_key"]}, send)
+
+
+def _azure_url(settings: dict[str, str]) -> str | None:
+    return foundry_messages_url(settings["endpoint"])
 
 
 def _azure(values: dict[str, str], send: HttpSend) -> Evaluator | None:
-    url = foundry_messages_url(values["endpoint"])
+    url = _azure_url(values)
     return MessagesApiEvaluator(url, {"api-key": values["api_key"]}, send) if url else None
 
 
@@ -291,7 +307,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
     spec.id: spec
     for spec in (
         ProviderSpec(
-            "anthropic", "Anthropic API", (_API_KEY,), _anthropic, probe_model="claude-haiku-5-5",
+            "anthropic", "Anthropic API", (_API_KEY,), _anthropic, _anthropic_url, probe_model="claude-haiku-5-5",
             balance_note=("Anthropic has no API for an account's prepaid balance. The page shows this "
                           "month's spend from each call's tokens, and marks the key out of credit when "
                           "Anthropic refuses a call for credit."),
@@ -300,7 +316,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
             "bedrock", "Amazon Bedrock",
             (Field("api_key", "Bedrock API key", True, "paste the key", _token(2048)),
              Field("region", "Region", False, "us-east-1", _pattern(r"[a-z]{2}(-[a-z]+)+-\d{1,2}"))),
-            _bedrock, probe_model="anthropic.claude-haiku-5-5",
+            _bedrock, _bedrock_url, probe_model="anthropic.claude-haiku-5-5",
             balance_note="With a read-only AWS Budgets credential, the page shows the budget's own figures.",
             billing_label="AWS Budgets, read-only",
             billing_fields=(
@@ -317,7 +333,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
             (_API_KEY,
              Field("endpoint", "Endpoint", False, "https://<resource>.services.ai.azure.com/anthropic",
                    _endpoint)),
-            _azure,
+            _azure, _azure_url,
             balance_note="With a read-only Azure budget credential, the page shows the budget's own figures.",
             billing_label="Azure Cost Management, read-only",
             billing_fields=(
@@ -340,6 +356,16 @@ def key_hint(values: dict[str, str]) -> str:
     """The last four characters of the key, the only part of it ever shown again."""
     key = values.get("api_key", "")
     return "…" + key[-4:] if len(key) >= 12 else ""
+
+
+def model_endpoint(provider: str, settings: dict[str, str], model: str) -> str:
+    """The model endpoint a call goes to, as text: the model and the URL its calls are sent
+    to (for a stand-in, which has no URL, the provider and the model). The cap of calls in
+    flight is kept per endpoint (ADR 0029), so two keys that reach the same URL and model
+    share one cap, and the same model in two regions has two. Holds no secret."""
+    spec = PROVIDERS.get(provider)
+    url = spec.messages_url(settings) if spec and spec.messages_url else None
+    return f"{model}@{url}" if url else f"{provider}:{model}"
 
 
 # -- the fake --------------------------------------------------------------------
@@ -378,18 +404,16 @@ class FakeEvaluator(Evaluator):
         await asyncio.sleep(0)
         if self._respond is not None:
             return self._respond(request, model)
-        marks = []
-        for item in request.items:
-            wanted = content_words(item.model_answer + " " + " ".join(item.key_points))
-            found = wanted & content_words(item.answer)
-            level = round(LEVELS * len(found) / len(wanted)) if wanted else 0
-            marks.append({
-                "id": item.key,
-                "analysis": f"{len(found)} of {len(wanted)} key terms present.",
-                "level": level,
-                "feedback": f"Fake evaluator: your answer used {len(found)} of {len(wanted)} key terms.",
-            })
-        text = json.dumps({"marks": marks})
+        item = request.item
+        wanted = content_words(item.model_answer + " " + " ".join(item.key_points))
+        found = wanted & content_words(item.answer)
+        level = round(LEVELS * len(found) / len(wanted)) if wanted else 0
+        text = json.dumps({"marks": [{
+            "id": ITEM_KEY,
+            "analysis": f"{len(found)} of {len(wanted)} key terms present.",
+            "level": level,
+            "feedback": f"Fake evaluator: your answer used {len(found)} of {len(wanted)} key terms.",
+        }]})
         return EvaluatorReply(
             OK, text=text, http_status=200, request_id="fake",
             input_tokens=(len(request.system) + len(request.user)) // 4,
