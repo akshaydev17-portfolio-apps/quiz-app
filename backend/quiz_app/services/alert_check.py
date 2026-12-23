@@ -10,9 +10,9 @@ Two paths send the same message from The Quiz Room's fixed sender:
   send was accepted, failed, or was cut off before its outcome was recorded. A failure is
   recorded with its exact text for the admin page; it is not retried.
 
-Every send gets a send id made here, and a time. The email states both, with its path, in
-its subject and its body; the admin page shows the same three, so an email in the inbox
-can be matched to the send that made it.
+Every send gets a send id made here, and a time. The email's subject carries the id, and its
+body the id, the time and how it was sent; the admin page shows the same three, so an email
+in the inbox can be matched to the send that made it.
 
 "Accepted" means Cloudflare took the message. Neither path can see whether it reached the
 inbox, and neither says it did.

@@ -1,25 +1,15 @@
-{%- from "test_alert_words.txt" import path_name, path_detail -%}
+{%- from "test_alert_words.txt" import how_sent -%}
 THE QUIZ ROOM
-akshayprabhakant.com/quiz
 ==========================================
 
-TEST ALERT
+Your quiz app can email you
 
-The live quiz app sent this.
-
-It came from the deployed quiz Worker behind akshayprabhakant.com/quiz, not
-from a laptop, a script or a probe.
-
-  Sent by:  The live quiz app
-  Path:     {{ path_name(path) }}
-            {{ path_detail(path) }}
-  Sent at:  {{ sent_at }}
+  How:      {{ how_sent(path) }}
+  Time:     {{ sent_at }}
   Send id:  {{ send_id }}
 
-The admin page shows the same send id, path and time for this send:
+Open the admin page:
 {{ admin_url }}
 
-Nothing is wrong and there is nothing to do.
-
 ------------------------------------------
-Sent by The Quiz Room - quiz-alerts@akshayprabhakant.com
+Sent by The Quiz Room

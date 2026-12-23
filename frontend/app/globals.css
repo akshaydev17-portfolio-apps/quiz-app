@@ -399,7 +399,7 @@ ul.ev-list + .ev-add { margin-top: var(--s3); }
 a.import-btn { text-decoration: none; }
 button.import-btn:disabled { opacity: .55; cursor: not-allowed; }
 /* admin — the test alert (docs/adr/0027): each send's outcome under the button, with the
-   send id, path and time its email states. Long failure text and addresses wrap. */
+   send id, the way it was sent and the time its email states. Long failure text and addresses wrap. */
 .alert-reports { flex-basis: 100%; display: flex; flex-direction: column; gap: var(--s3); min-width: 0; }
 .alert-reports:empty { display: none; }
 .alert-report { border-top: 1px solid var(--rule); padding-top: var(--s3); min-width: 0; }

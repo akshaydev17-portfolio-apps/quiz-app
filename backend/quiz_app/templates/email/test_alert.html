@@ -1,12 +1,12 @@
 {#- The test alert (ADR 0027): proof that the live quiz app sent an email itself. The
-    panel is the part to find at a glance: who sent it, by which path, when, and the
-    send id the admin page shows for the same send. -#}
+    card is the part to find at a glance: how it was sent, when, and the send id the
+    admin page shows for the same send. -#}
 {%- extends "layout.html" -%}
 {%- import "theme.html" as t -%}
-{%- from "test_alert_words.txt" import path_name, path_detail -%}
+{%- from "test_alert_words.txt" import how_sent -%}
 
 {%- block preheader -%}
-Sent by the live quiz app, {{ path_name(path) | lower }}, {{ sent_at }}, send id {{ send_id }}.
+{{ how_sent(path) }}, {{ sent_at }}
 {%- endblock -%}
 
 {%- macro row(key, first=false) -%}
@@ -17,26 +17,19 @@ Sent by the live quiz app, {{ path_name(path) | lower }}, {{ sent_at }}, send id
 {%- endmacro -%}
 
 {%- block content %}
-<div class="qr-accent" style="{{ t.label }}color:{{ t.accent }};">Test alert</div>
-<h1 class="qr-title qr-ink" style="margin:8px 0 0 0;font-family:{{ t.serif }};font-size:27px;line-height:33px;font-weight:600;letter-spacing:-0.3px;color:{{ t.ink }};">The live quiz app sent this.</h1>
-<p class="qr-text" style="margin:12px 0 0 0;font-family:{{ t.serif }};font-size:17px;line-height:27px;color:{{ t.body }};">It came from the deployed quiz Worker behind akshayprabhakant.com/quiz, not from a laptop, a script or a probe.</p>
+<h1 class="qr-title qr-ink" style="margin:0;font-family:{{ t.serif }};font-size:27px;line-height:33px;font-weight:600;letter-spacing:-0.3px;color:{{ t.ink }};">Your quiz app can email you</h1>
 
 <table role="presentation" class="qr-card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{{ t.card }}" style="margin:22px 0 0 0;background-color:{{ t.card }};border:1px solid {{ t.card_line }};border-radius:10px;border-collapse:separate;">
-{% call row("Sent by", first=true) %}The live quiz app{% endcall %}
-{% call row("Path") %}<strong style="font-weight:600;">{{ path_name(path) }}</strong><br><span class="qr-muted" style="font-size:15px;line-height:22px;color:{{ t.muted }};">{{ path_detail(path) }}</span>{% endcall %}
-{% call row("Sent at") %}{{ sent_at }}{% endcall %}
+{% call row("How", first=true) %}{{ how_sent(path) }}{% endcall %}
+{% call row("Time") %}{{ sent_at }}{% endcall %}
 {% call row("Send id") %}<span style="font-family:{{ t.mono }};font-size:19px;line-height:24px;font-weight:600;letter-spacing:1.5px;">{{ send_id }}</span>{% endcall %}
 </table>
 
-<p class="qr-text" style="margin:22px 0 0 0;font-family:{{ t.serif }};font-size:17px;line-height:27px;color:{{ t.body }};">The admin page shows the same send id, path and time for this send.</p>
-
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:18px 0 0 0;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:22px 0 0 0;">
 <tr>
 <td class="qr-button" align="center" bgcolor="{{ t.accent }}" style="background-color:{{ t.accent }};border-radius:5px;">
 <a href="{{ admin_url }}" style="display:inline-block;padding:13px 24px;font-family:{{ t.mono }};font-size:14px;line-height:18px;letter-spacing:0.3px;color:{{ t.on_accent }};text-decoration:none;border-radius:5px;">Open the admin page</a>
 </td>
 </tr>
 </table>
-
-<p class="qr-muted" style="margin:22px 0 0 0;font-family:{{ t.serif }};font-size:15px;line-height:23px;color:{{ t.muted }};">Nothing is wrong and there is nothing to do.</p>
 {%- endblock -%}

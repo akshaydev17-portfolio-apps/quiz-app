@@ -62,10 +62,11 @@ The backend had no dependency, no scheduled handler and no cron trigger.
   removes the trigger by deploying `"triggers": {"crons": []}`; deleting the block does not
   remove it.
 - **Every send carries a send id**, eight hex characters the Worker makes for that send.
-  The email's subject and body state that the live quiz app sent it, by which path (admin
-  button or scheduled job), when in UTC, and under which send id. The admin page shows the
-  same id, path and time, written the same way, so an email in the inbox can be matched to
-  the send that made it. Only the deployed Worker has the binding, so only it produces
+  The email's subject is `Test alert from your live quiz app · <send id>`. Its body is a
+  heading, "Your quiz app can email you", a card with three rows (how it was sent, the time
+  in IST, the send id) and one button to the admin page. It says nothing about how the app
+  is built. The admin page shows the same three, written the same way, so an email in the
+  inbox can be matched to the send that made it. Only the deployed Worker has the binding, so only it produces
   these emails: the local server has no binding, the tests pass a stand-in that sends
   nothing, and the binding is not marked `remote`, so `wrangler dev` sends nothing real.
 - **The email is an HTML message with a plain-text alternative, rendered from Jinja

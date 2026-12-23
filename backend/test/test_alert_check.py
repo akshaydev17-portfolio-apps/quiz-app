@@ -33,7 +33,7 @@ test_alert.__test__ = False  # the message builder, not a test
 ADMIN = Identity("admin@example.com")
 ALICE = Identity("alice@example.com")
 START = 1_798_011_000_000  # 2026-12-23 07:30:00 UTC
-AT = "2026-12-23 07:30:00 UTC"
+AT = "2026-12-23 13:00:00 IST"
 P = "/quiz/api/admin/test-alert"
 
 
@@ -108,13 +108,9 @@ class ButtonTest(Case):
     async def test_the_email_states_the_id_path_and_time_the_page_is_told(self):
         _, body = await self.api.handle("POST", P, None, ADMIN)
         [message] = self.outbox.messages
-        self.assertEqual(
-            message["subject"],
-            f"[The Quiz Room live app] Test alert, admin button, {AT}, send id AAAA1111",
-        )
+        self.assertEqual(message["subject"], "Test alert from your live quiz app · AAAA1111")
         for part in (message["html"], message["text"]):
-            self.assertIn("live quiz app", part)
-            self.assertIn("Admin button", part)
+            self.assertIn("You clicked Send test alert", part)
             self.assertIn(AT, part)
             self.assertIn(body["sent"]["send_id"], part)
 
@@ -175,12 +171,9 @@ class ScheduledTest(Case):
         [message] = self.outbox.messages
         self.assertEqual(message["to"], ADMIN.email)
         self.assertEqual(message["from"], SENDER)
-        self.assertEqual(
-            message["subject"],
-            f"[The Quiz Room live app] Test alert, scheduled job, {AT}, send id 5C4ED001",
-        )
+        self.assertEqual(message["subject"], "Test alert from your live quiz app · 5C4ED001")
         for part in (message["html"], message["text"]):
-            self.assertIn("Scheduled job", part)
+            self.assertIn("Sent automatically by the scheduled job", part)
             self.assertIn("5C4ED001", part)
             self.assertIn(AT, part)
 
@@ -343,6 +336,46 @@ class MessageTest(unittest.TestCase):
             subject = self.message(path)["subject"]
             self.assertNotIn("\n", subject)
             self.assertEqual(subject, subject.strip())
+
+    def test_the_plain_text_is_the_heading_three_facts_and_the_admin_link(self):
+        for path, how in (("button", "You clicked Send test alert"),
+                          ("schedule", "Sent automatically by the scheduled job")):
+            lines = [line.strip() for line in self.message(path)["text"].splitlines() if line.strip(" -=")]
+            self.assertEqual(lines, [
+                "THE QUIZ ROOM", "Your quiz app can email you", f"How:      {how}", f"Time:     {AT}",
+                "Send id:  4F9A2C7E", "Open the admin page:", ADMIN_URL, "Sent by The Quiz Room",
+            ])
+
+    def test_the_html_shows_the_same_content_as_the_plain_text(self):
+        from html.parser import HTMLParser
+
+        class Shown(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.in_body, self.texts = False, []
+
+            def handle_starttag(self, tag, attrs):
+                self.in_body = self.in_body or tag == "body"
+
+            def handle_data(self, data):
+                if self.in_body and data.strip():
+                    self.texts.append(data.strip())
+
+        for path, how in (("button", "You clicked Send test alert"),
+                          ("schedule", "Sent automatically by the scheduled job")):
+            shown = Shown()
+            shown.feed(self.message(path)["html"])
+            self.assertEqual(shown.texts, [
+                f"{how}, {AT}",  # the preheader: the inbox preview line
+                "The Quiz Room", "Your quiz app can email you", "How", how, "Time", AT,
+                "Send id", "4F9A2C7E", "Open the admin page", "Sent by The Quiz Room",
+            ])
+
+    def test_no_internal_word_reaches_the_reader(self):
+        for path in ("button", "schedule"):
+            message = self.message(path)
+            for part in ("subject", "html", "text"):
+                self.assertNotRegex(message[part].lower(), r"worker|probe|path")
 
     def test_html_values_are_escaped_and_plain_text_ones_are_not(self):
         message = self.message(send_id='<b>&"X')

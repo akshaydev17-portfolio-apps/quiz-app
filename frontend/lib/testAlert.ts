@@ -1,18 +1,23 @@
 // The test alert (docs/adr/0027): what the admin page says about a send, in words.
 //
-// Each send has a send id, a path and a time, and the email states all three in its
-// subject and its body. The page shows the same three, written the same way, so an
-// email in the inbox can be matched to the send that made it.
+// Each send has a send id, a way it was sent and a time, and the email states all three.
+// The page shows the same three, written the same way, so an email in the inbox can be
+// matched to the send that made it.
 
 import type { ScheduledTestAlert, TestAlertPath, TestAlertSent } from './types';
 
-/** `2026-12-23 07:30:00 UTC`: a send's time exactly as its email writes it (backend `mail.utc_text`). */
-export function utcText(ms: number): string {
-  return `${new Date(ms).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+/** `2026-12-23 13:00:00 IST`: a send's time exactly as its email writes it (backend `mail.ist_text`). */
+export function istText(ms: number): string {
+  return `${new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 19).replace('T', ' ')} IST`;
 }
 
-/** A path as the email names it. */
-export const PATH_NAME: Record<TestAlertPath, string> = { button: 'Admin button', schedule: 'Scheduled job' };
+/** How a send was made, as the email says it. */
+const HOW_SENT: Record<TestAlertPath, string> = {
+  button: 'You clicked Send test alert',
+  schedule: 'Sent automatically by the scheduled job',
+};
 
 /** One send, or the lack of one, as the page shows it. */
 export type AlertReport = {
@@ -32,8 +37,8 @@ const NOT_DELIVERY = 'Accepted means Cloudflare took the message. It is not proo
 function facts(sendId: string | null, path: TestAlertPath, at: number | null, to?: string | null): [string, string][] {
   const rows: [string, string][] = [];
   if (sendId) rows.push(['Send id', sendId]);
-  rows.push(['Path', PATH_NAME[path]]);
-  if (at !== null) rows.push(['Sent at', utcText(at)]);
+  rows.push(['How', HOW_SENT[path]]);
+  if (at !== null) rows.push(['Time', istText(at)]);
   if (to) rows.push(['To', to]);
   return rows;
 }

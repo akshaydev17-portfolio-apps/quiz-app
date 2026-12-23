@@ -548,13 +548,14 @@ tests pass a stand-in that sends nothing. Signed in as an admin, open
 `https://akshayprabhakant.com/quiz/admin` and look at **Email alerts**.
 
 - Press **Send test alert**. Under the button, *This press* must read **Accepted by
-  Cloudflare** with a send id, *Admin button*, a time in UTC and your own address.
+  Cloudflare** with a send id, *You clicked Send test alert*, a time in IST and your
+  own address.
 - *Scheduled test* must read **Accepted by Cloudflare** with its own send id,
-  *Scheduled job* and a time, within about twenty minutes of the deploy that added the
+  *Sent automatically by the scheduled job* and a time in IST, within about twenty minutes of the deploy that added the
   trigger. Nobody presses anything for this one, and it is sent once.
-- Then look in the inbox. Each email's subject starts
-  `[The Quiz Room live app] Test alert,` and names its path, its time and its send id;
-  both must match what the page shows. **Accepted is not delivered**: only the email
+- Then look in the inbox. Each email's subject is
+  `Test alert from your live quiz app · <send id>`, and its card says how it was sent, the
+  time in IST and the send id; all three must match what the page shows. **Accepted is not delivered**: only the email
   arriving, with the matching send id, confirms the send. Check spam too.
 - Once the scheduled email is confirmed, remove the cron trigger with a follow-up change
   that deploys `"triggers": {"crons": []}` (§C).

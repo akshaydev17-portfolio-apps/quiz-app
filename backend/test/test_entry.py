@@ -291,7 +291,7 @@ class ScheduledTest(unittest.IsolatedAsyncioTestCase):
         logged = await self.tick()
         [message] = self.sent
         self.assertEqual(message["to"], self.ADMIN)
-        self.assertIn("scheduled job", message["subject"])
+        self.assertIn("Sent automatically by the scheduled job", message["text"])
         self.assertNotIn(self.ADMIN, logged)
         self.assertEqual(json.loads(logged)["outcome"], "accepted")
 

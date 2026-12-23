@@ -1,13 +1,5 @@
-{#- The words for each path a test alert can take, shared by its subject, its HTML and
-    its plain text so the three never disagree. `path` is "button" or "schedule". -#}
-{%- macro path_name(path) -%}
-{%- if path == "button" -%}Admin button{%- else -%}Scheduled job{%- endif -%}
-{%- endmacro -%}
-
-{%- macro path_detail(path) -%}
-{%- if path == "button" -%}
-"Send test alert" on the admin page, pressed by a signed-in admin.
-{%- else -%}
-The Worker's own schedule, with nobody clicking. This test is sent once and never again.
-{%- endif -%}
+{#- How a test alert was sent, in words, shared by its HTML and its plain text so the two
+    never disagree. `path` is "button" or "schedule". -#}
+{%- macro how_sent(path) -%}
+{%- if path == "button" -%}You clicked Send test alert{%- else -%}Sent automatically by the scheduled job{%- endif -%}
 {%- endmacro -%}

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 SENDER_EMAIL = "quiz-alerts@akshayprabhakant.com"
 SENDER_NAME = "The Quiz Room"
@@ -33,15 +33,18 @@ FROM_BUTTON = "button"
 FROM_SCHEDULE = "schedule"
 
 
+IST = timezone(timedelta(hours=5, minutes=30), "IST")
+
+
 def new_send_id() -> str:
     """An id for one send, made by the Worker: eight characters, hex, upper case. The email
     carries it in its subject and body and the admin page shows it, so the two can be matched."""
     return secrets.token_hex(4).upper()
 
 
-def utc_text(at_ms: int) -> str:
-    """``2026-12-23 06:40:22 UTC``: how a send's time is written in an email."""
-    return datetime.fromtimestamp(at_ms / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+def ist_text(at_ms: int) -> str:
+    """``2026-12-23 12:10:22 IST``: how a send's time is written in an email."""
+    return datetime.fromtimestamp(at_ms / 1000, IST).strftime("%Y-%m-%d %H:%M:%S IST")
 
 
 def _js_text(value) -> str:

@@ -1,2 +1,1 @@
-{%- from "test_alert_words.txt" import path_name -%}
-[The Quiz Room live app] Test alert, {{ path_name(path) | lower }}, {{ sent_at }}, send id {{ send_id }}
+Test alert from your live quiz app · {{ send_id }}

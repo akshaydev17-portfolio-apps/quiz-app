@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { scheduledReadFailedReport, scheduledReport, sentReport, utcText } from './testAlert.ts';
+import { scheduledReadFailedReport, scheduledReport, sentReport, istText } from './testAlert.ts';
 import type { ScheduledTestAlert, TestAlertSent } from './types.ts';
 
 const AT = 1_798_011_000_000; // 2026-12-23 07:30:00 UTC
@@ -15,9 +15,9 @@ const scheduled = (over: Partial<ScheduledTestAlert> = {}): ScheduledTestAlert =
 });
 
 test('a time is written exactly as the email writes it', () => {
-  assert.equal(utcText(AT), '2026-12-23 07:30:00 UTC');
-  assert.equal(utcText(AT + 999), '2026-12-23 07:30:00 UTC'); // the email has no fraction of a second
-  assert.equal(utcText(Date.UTC(2027, 0, 5, 3, 4, 9)), '2027-01-05 03:04:09 UTC');
+  assert.equal(istText(AT), '2026-12-23 13:00:00 IST');
+  assert.equal(istText(AT + 999), '2026-12-23 13:00:00 IST'); // the email has no fraction of a second
+  assert.equal(istText(Date.UTC(2027, 0, 5, 20, 4, 9)), '2027-01-06 01:34:09 IST');
 });
 
 test('an accepted send says accepted by Cloudflare, never delivered', () => {
@@ -25,13 +25,13 @@ test('an accepted send says accepted by Cloudflare, never delivered', () => {
   assert.equal(report.tone, 'ok');
   assert.equal(report.headline, 'Accepted by Cloudflare');
   assert.deepEqual(report.facts, [
-    ['Send id', '4F9A2C7E'], ['Path', 'Admin button'], ['Sent at', '2026-12-23 07:30:00 UTC'], ['To', 'admin@example.com'],
+    ['Send id', '4F9A2C7E'], ['How', 'You clicked Send test alert'], ['Time', '2026-12-23 13:00:00 IST'], ['To', 'admin@example.com'],
   ]);
   assert.match(report.note ?? '', /not proof of delivery/);
   assert.doesNotMatch(`${report.headline} ${report.note}`, /\bdelivered\b|\barrived\b/i);
 });
 
-test('a failed send shows the exact failure, with the same id, path, time and address', () => {
+test('a failed send shows the exact failure, with the same id, way it was sent, time and address', () => {
   const report = sentReport(sent({ accepted: false, message_id: null, error: 'E_SENDER_NOT_VERIFIED: email from x not allowed' }));
   assert.equal(report.tone, 'bad');
   assert.equal(report.headline, 'Not sent');
@@ -52,7 +52,7 @@ test('the scheduled test, waiting on a misconfiguration, says why', () => {
 test('the scheduled test, accepted, shows the id and time its email states', () => {
   const report = scheduledReport(scheduled({ state: 'accepted', send_id: 'B81D03A6', at: AT, message_id: '<m>' }));
   assert.equal(report.headline, 'Accepted by Cloudflare');
-  assert.deepEqual(report.facts, [['Send id', 'B81D03A6'], ['Path', 'Scheduled job'], ['Sent at', '2026-12-23 07:30:00 UTC']]);
+  assert.deepEqual(report.facts, [['Send id', 'B81D03A6'], ['How', 'Sent automatically by the scheduled job'], ['Time', '2026-12-23 13:00:00 IST']]);
   assert.match(report.note ?? '', /not proof of delivery/);
 });
 
