@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formatScore, historyParts, historyScore, isMarked, MARKING_RULE, maxMarks, percent, scoreLabel, scoreLine, writeIntroRules,
+import { formatScore, historyParts, isMarked, MARKING_RULE, maxMarks, percent, scoreLabel, scoreLine, writeIntroRules,
   writtenAnswers, WRITTEN_RULE } from './score.ts';
 
 test('formatScore trims trailing zeros and caps at 2 decimals', () => {
@@ -59,18 +59,12 @@ test('the results page labels its score tile with the same "so far"', () => {
   assert.equal(scoreLabel(false), 'Score');
 });
 
-test('the history says "so far" and how many written answers await or couldn’t be marked', () => {
-  assert.equal(historyScore(12, 20, 1), '12 / 20 so far · 1 awaiting');
-  assert.equal(historyScore(12, 20, 0, 1), '12 / 20 so far · 1 couldn’t be marked');
-  assert.equal(historyScore(12, 20, 2, 1), '12 / 20 so far · 2 awaiting · 1 couldn’t be marked');
-  assert.equal(historyScore(12, 20, 0, 0), '12 / 20');
-  assert.equal(historyScore(0, 0, 0, 1), 'Not marked');
-});
-
 test('History lays the score on one line and the counts of unmarked answers on the next, each count whole', () => {
   assert.deepEqual(historyParts(-13.5, 24, 2, 1), { line: '−13.5 / 24 so far', counts: ['2 awaiting', '1 couldn’t be marked'] });
+  assert.deepEqual(historyParts(12, 20, 1), { line: '12 / 20 so far', counts: ['1 awaiting'] });
   assert.deepEqual(historyParts(12, 20, 0, 1), { line: '12 / 20 so far', counts: ['1 couldn’t be marked'] });
   assert.deepEqual(historyParts(12, 20), { line: '12 / 20', counts: [] });
+  assert.deepEqual(historyParts(0, 0, 0, 1), { line: 'Not marked', counts: [] });
   assert.deepEqual(historyParts(0, 0, 3, 1), { line: 'Not marked', counts: [] });
 });
 

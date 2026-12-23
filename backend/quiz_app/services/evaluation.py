@@ -556,6 +556,7 @@ class EvaluationService:
 
     async def marking_now(
         self, email: str, requests: list[EvaluationRequest], other_than: str | None = None,
+        *, count_due_key_test: bool = False,
     ) -> list[str | None]:
         """Could each of ``requests``, for answers of this person's, be sent right now?
         ``None`` when it could; else why not, as a taker is told: ``NOT_SET_UP``,
@@ -568,7 +569,8 @@ class EvaluationService:
         call, reserves and claims nothing and writes nothing; a key is opened only to see
         that it opens. One thing is read as stored and not as a run would act on it this
         minute: a key marked refused or out of credit is unusable even when its hourly test
-        call is due."""
+        call is due. With ``count_due_key_test`` that is judged as a run does too
+        (``unusable_now``): a retry asks so, since its answer can make the test call."""
         now = self._clock.now_ms()
         routing = await self._repo.routing(utc_month(now), utc_day(now), email, other_than)
         keys = {key.id: key for key in routing.keys}
@@ -585,7 +587,7 @@ class EvaluationService:
             why = NOT_SET_UP
             for entry in entries:  # as ``_route_and_call`` passes them over; the last reason stands
                 key = keys[entry.key_id]
-                if key.unusable:
+                if unusable_now(key, now) or (key.unusable and not count_due_key_test):
                     why = MARKING_PAUSED
                     continue
                 if not opens[key.id]:
@@ -696,7 +698,9 @@ class EvaluationService:
         A taker's retry is refused, with nothing written and nothing counted, when marking
         could not take a call for that answer right now, by the read the taker's statuses
         use (``marking_now``): the answer would only wait, and refusing costs the taker no
-        retry. That read and the write are two steps, so marking may stop in between, and
+        retry. Unlike a status, it counts a marked key whose hourly test call is due as
+        usable: the head start makes that call with a retried answer, and if the key is
+        still refused the retry is used and the answer waits. That read and the write are two steps, so marking may stop in between, and
         each answer is judged alone, so a cap with room for one call lets through every
         answer that would fit alone; the retry is then counted and the answer waits like
         any other. An admin's retry is accepted whatever marking could do now, has no daily
@@ -722,7 +726,8 @@ class EvaluationService:
         if not fit:
             return done
         why = dict(zip((a.question_id for a in fit),
-                       await self.marking_now(attempt.user_email, [self._request(a) for a in fit], attempt.id)))
+                       await self.marking_now(attempt.user_email, [self._request(a) for a in fit], attempt.id,
+                                              count_due_key_test=True)))
         if not by_admin:
             done.update({qid: Retried(reason) for qid, reason in why.items() if reason is not None})
         asked = [a.question_id for a in fit if a.question_id not in done]

@@ -299,7 +299,7 @@ class AttemptService:
             if question_id not in marks:
                 raise NotFound("answer not found")
             asked = [question_id]
-        refused = await self._retry(attempt, marks, asked, by_admin=False, quota_exempt=quota_exempt)
+        refused = await self._retry(attempt, marks, asked, quota_exempt)
         return RetryView(refused, await self._marking(attempt.id))
 
     async def admin_retry_marking(self, user: User, attempt_id: str, question_id: int) -> tuple[str | None, str | None]:
@@ -324,16 +324,16 @@ class AttemptService:
         return retried.refused, retried.waits_for
 
     async def _retry(
-        self, attempt: Attempt, marks: dict[int, TextMark], asked: list[int], by_admin: bool, quota_exempt: bool,
+        self, attempt: Attempt, marks: dict[int, TextMark], asked: list[int], quota_exempt: bool,
     ) -> dict[int, str | None]:
-        """Retry ``asked`` and start the attempt's marking if any of them now waits."""
+        """Retry ``asked`` for the taker and start the attempt's marking if any of them now waits."""
         if self._evaluation is None:
             raise NotFound("answer not found")
         # An answer that is marked, blank or already waiting needs no read to refuse.
         refused: dict[int, str | None] = {qid: NOT_NEEDED for qid in asked if marks[qid].standing != UNMARKED}
         left = [qid for qid in asked if qid not in refused]
         if left:
-            outcome = await self._evaluation.retry(attempt, left, by_admin=by_admin)
+            outcome = await self._evaluation.retry(attempt, left)
             refused.update({qid: retried.refused for qid, retried in outcome.items()})
             if any(retried.refused is None for retried in outcome.values()):
                 await self._head_start(attempt, quota_exempt)

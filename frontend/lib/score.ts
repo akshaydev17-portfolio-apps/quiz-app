@@ -69,16 +69,7 @@ export function scoreLabel(provisional: boolean): string {
 }
 
 /**
- * An attempt's score in the history: `scoreLine`, then how many of its written answers have no
- * mark yet: `12 / 20 so far · 2 awaiting · 1 couldn’t be marked`.
- */
-export function historyScore(score: number, maxScore: number, awaiting = 0, unmarked = 0): string {
-  const { line, counts } = historyParts(score, maxScore, awaiting, unmarked);
-  return [line, ...counts].join(' · ');
-}
-
-/**
- * The same, as History lays it out: the score's own `line`, and under it the `counts` of written
+ * An attempt's score as History lays it out: the score's own `line` (`scoreLine`), and under it the `counts` of written
  * answers without a mark, each a phrase that is never broken (`2 awaiting`, `1 couldn’t be marked`).
  * None for an attempt with nothing marked.
  */

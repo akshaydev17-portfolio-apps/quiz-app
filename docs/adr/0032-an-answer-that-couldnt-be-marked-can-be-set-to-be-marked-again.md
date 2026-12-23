@@ -94,6 +94,18 @@ now, with the read item 4 uses (`marking_now`: entries, keys, the month's spend,
 count, pauses; no model call, no write). If the answer is not set up, paused or limit
 reached, the retry is refused, nothing is written and no try is used.
 
+One thing is judged differently from item 4's statuses. A key marked out of credit or
+refused gets a test call once an hour, made with a waiting answer (ADR 0030), and when
+every unmarked answer "couldn't be marked" nothing is waiting to make it. So a retry judges
+a marked key as a run does (`unusable_now`): until the test is due it is refused as
+`paused` and uses no try; once it is due it is accepted, uses a try, and the head start
+makes the test call with that answer. If the key works, the answer is marked and the key's
+mark is cleared. If it is still refused, the answer waits, reads *Marking paused*, and is
+marked when the key works; that refusal does not count towards "couldn't be marked". This
+is the one case where a try is used by rule on an answer that may end in waiting. History's
+retry and what an admin's retry says it waits for follow the same rule. The statuses and
+the start page's notice do not: they say paused until the key has worked.
+
 This read and the write are two steps. If marking stops in the moment between them, the
 try is used and the answer waits like any other waiting answer; item 2 marks it when
 marking resumes. Closing that gap would mean copying marking's routing into SQL. It is
@@ -275,7 +287,7 @@ marked again.
 No provider was called by any test or check, and the owner's key and entry were not used,
 read or changed. Every model here is a stand-in, named as one where it is defined.
 
-- `backend/test/test_marking_retry.py` (29 tests): the real `Api` in-process over a real
+- `backend/test/test_marking_retry.py` (33 tests): the real `Api` in-process over a real
   SQLite database with every migration, and a stand-in endpoint in place of the model.
   One call and one mark under two retries that both read the answer as failed, under a
   second click while the first call is out, under a retry while an admin's re-run holds
@@ -284,7 +296,9 @@ read or changed. Every model here is a stand-in, named as one where it is define
   and an admin's re-run. A marked answer and one already waiting refuse and are untouched.
   Another taker's answer refuses like one that does not exist. The sixth retry of a day
   refuses, and the count returns at the next UTC day, the moment the server states.
-  Paused, cap reached and not set up refuse with no row changed and no call. The person's
+  Paused, cap reached and not set up refuse with no row changed and no call. With the one
+  key marked by Check now and nothing waiting, a retry is refused until the hourly test is
+  due, then makes that one call: marked if the key works, waiting if not. The person's
   daily limit and a cap with room for one call still bind a retry. The score after a
   retried mark is the sum of the stored rows. An admin's retry has no count, leaves the
   taker's alone, is accepted while marking cannot run, and is refused to others. History:

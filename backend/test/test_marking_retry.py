@@ -36,7 +36,7 @@ from test_marking_parallel import (  # noqa: E402
     FileCase,
     taker,
 )
-from test_marking_recovery import DAY, MIN, NOT_A_VERDICT, always, rate_limited, works  # noqa: E402
+from test_marking_recovery import DAY, HOUR, MIN, NO_CREDIT, NOT_A_VERDICT, always, rate_limited, works  # noqa: E402
 from test_marking_status import ME, StatusCase  # noqa: E402
 
 from quiz_app.d1.evaluations import RETRY_NO_ANSWER, RETRY_NONE_LEFT, RETRY_NOT_FAILED, TakerRetry
@@ -462,6 +462,93 @@ class RefusedNowTest(RetryCase):
         await self.refused(aid, "not_set_up")
         await self.add_entry(model="another-stand-in-model")
         await self.accepted(aid)
+
+
+# -- a key marked unusable whose hourly test call is due ---------------------------------------
+
+class KeyTestDueTest(RetryCase):
+    async def key_marked(self, answers: int) -> tuple[str, list[int]]:
+        """An attempt whose every answer "couldn't be marked", nothing waiting, and the one
+        key marked out of credit a moment ago by the admin's Check now."""
+        aid = await self.given_up(answers)
+        [key] = (await self.page())["keys"]
+        self.first.answer = always(NO_CREDIT)
+        await self.ok(self.api, "POST", f"/admin/evaluators/keys/{key['id']}/check", None, ADMIN)
+        self.assertEqual(await self.key_state(), "out_of_credit")
+        self.assertEqual((await self.page())["queue"]["awaiting"], 0)
+        return aid, await self.ids(aid)
+
+    async def key_state(self) -> str:
+        [key] = (await self.page())["keys"]
+        return key["state"]
+
+    async def test_a_retry_is_refused_until_the_test_is_due_and_then_makes_it_and_is_marked(self):
+        aid, [qid] = await self.key_marked(1)
+        self.first.answer = works                               # topped up at the provider; nobody tells the app
+        self.clock.advance(HOUR - 1)
+        before, calls = await self.stored(), len(self.first.calls)
+        for asked in (qid, None):
+            got = await self.retry(aid, asked)
+            self.assertEqual((got["waiting_again"], got["refused"]), ([], {str(qid): "paused"}))
+        self.assertEqual((await self.stored(), len(self.first.calls)), (before, calls))
+
+        self.clock.advance(1)
+        self.assertEqual(await self.warning(await self.publish(1)), MARKING_PAUSED)   # the start notice stays as it was
+        got = await self.retry(aid, qid, api=self.answering_first())
+        self.assertEqual((got["waiting_again"], got["refused"]), ([qid], {}))
+        self.assertEqual(await self.shown(aid), [MARKING_PAUSED])                     # and so do the statuses
+        await self.after_response.pop()
+        self.assertEqual(len(self.first.calls), calls + 1)
+        self.assertEqual(await self.state(aid), [("marked", 2, None)])
+        self.assertEqual(await self.counts(aid), [(self.today(), 1)])
+        self.assertEqual(await self.key_state(), "ready")
+
+    async def test_while_the_key_is_still_refused_the_answer_waits_and_the_next_retry_is_refused(self):
+        aid, [first, second] = await self.key_marked(2)
+        self.clock.advance(HOUR)
+        calls = len(self.first.calls)
+        got = await self.retry(aid, first)
+        self.assertEqual((got["waiting_again"], got["refused"]), ([first], {}))
+        self.assertEqual(len(self.first.calls), calls + 1)
+        self.assertEqual(await self.statuses(aid), [MARKING_PAUSED, COULD_NOT_BE_MARKED])
+        self.assertEqual(await self.counts(aid), [(self.today(), 1), (None, 0)])
+
+        self.clock.advance(HOUR - 1)
+        before = await self.stored()
+        for asked in (second, None):
+            got = await self.retry(aid, asked)
+            self.assertEqual((got["waiting_again"], got["refused"]), ([], {str(second): "paused"}))
+        self.assertEqual((await self.stored(), len(self.first.calls)), (before, calls + 1))
+
+        self.first.answer = works                               # topped up: the waiting answer makes the next test
+        await self.minutes(1)
+        self.assertEqual(await self.statuses(aid), [None, COULD_NOT_BE_MARKED])
+        self.assertEqual(await self.key_state(), "ready")
+
+    async def test_historys_retry_makes_one_test_call_and_the_rest_are_marked_after_it(self):
+        aid, ids = await self.key_marked(3)
+        self.clock.advance(HOUR)
+        calls = len(self.first.calls)
+        got = await self.retry(aid)
+        self.assertEqual((got["waiting_again"], got["refused"]), (sorted(ids), {}))
+        self.assertEqual(len(self.first.calls), calls + 1)
+        self.assertEqual(await self.statuses(aid), [MARKING_PAUSED] * 3)
+        self.assertEqual(await self.counts(aid), [(self.today(), 1)] * 3)
+        self.first.answer = works
+        await self.minutes(61)
+        self.assertEqual(await self.statuses(aid), [None] * 3)
+        self.assertEqual(len(self.first.calls), calls + 4)
+
+    async def test_an_admins_retry_says_it_waits_only_while_the_test_is_not_due(self):
+        aid, [first, second] = await self.key_marked(2)
+        page = await self.admin_retry(aid, first)
+        self.assertEqual((page["retry"]["refused"], page["retry"]["waits_for"]), (None, "paused"))
+        self.clock.advance(HOUR)
+        self.first.answer = works
+        page = await self.admin_retry(aid, second)
+        self.assertEqual((page["retry"]["refused"], page["retry"]["waits_for"]), (None, None))
+        await self.minutes(1)
+        self.assertEqual(await self.statuses(aid), [None, None])
 
 
 class DailyLimitTest(RetryCase):
