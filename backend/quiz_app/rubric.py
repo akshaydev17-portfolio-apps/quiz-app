@@ -45,7 +45,8 @@ ITEM_KEY = "Q1"
 MAX_CALL_CHARS = 120_000
 """The most characters of question, model answer, key points and answer text one call may
 carry, about 30k tokens: under Claude Haiku 5.5's 100k-token price step and far under
-every context window. An answer that could never fit is flagged (``fits``), not sent."""
+every context window. An answer that could never fit is not sent (``fits``): it "couldn't
+be marked" (ADR 0030)."""
 
 MAX_OUTPUT_TOKENS = 2_600
 """``max_tokens`` of a call: what the bundled call of ADR 0010 allowed for one answer
@@ -58,8 +59,8 @@ thinking. No one-answer call has been measured on a real model."""
 TIMEOUT_S = 17.5
 """How long an adapter waits for the reply: what the bundled call allowed for one answer
 (15 s + 2.5 s). The measured bundled call took 10.8 s for 9 answers, about 1.2 s each. A
-call that times out is not retried, on its entry or the next (it may already have been
-billed); its answer waits for the next submit or re-run. The cap's lease
+call that times out is not passed to the next entry (it may already have been billed); it
+is counted on its answer, which waits and is tried again (ADR 0030). The cap's lease
 (``evaluation.SLOT_LEASE_MS``) must outlast this."""
 
 
@@ -213,7 +214,8 @@ def build_request(item: EvaluationItem, reveal: bool, nonce: str) -> EvaluationR
 
 
 def fits(item: EvaluationItem) -> bool:
-    """Whether the answer can be sent at all. One that cannot is flagged, never sent."""
+    """Whether the answer can be sent at all. One that cannot is never sent: it "couldn't be
+    marked", with no call made and no 0 scored."""
     return item.size <= MAX_CALL_CHARS
 
 

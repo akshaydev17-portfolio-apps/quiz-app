@@ -97,9 +97,9 @@ function FieldInputs({ fields, values, onChange, disabled, secretHint }: {
 /**
  * The AI evaluators that mark written answers: admin only (the server refuses anyone else on
  * every route). The admin adds keys (stored sealed, never shown again), orders "Provider · key ·
- * model" entries with optional monthly caps, checks a key now, and re-runs answers still
- * awaiting evaluation. Money is the provider's own budget where it reports one, else the app's
- * tracking of the tokens it sent.
+ * model" entries with optional monthly caps, checks a key now, and re-runs answers that are not
+ * marked yet. Marking itself needs no click: it runs after each submit and every minute. Money is
+ * the provider's own budget where it reports one, else the app's tracking of the tokens it sent.
  */
 export default function EvaluatorsPage() {
   const [me, setMe] = useState<Me | null>(null);
@@ -157,7 +157,7 @@ export default function EvaluatorsPage() {
   function rerun() {
     act(async () => {
       const r = await adminRerunEvaluations();
-      setRerunNote(`Re-ran ${r.attempts_tried} ${r.attempts_tried === 1 ? 'attempt' : 'attempts'}; ${r.still_awaiting} still awaiting.`);
+      setRerunNote(`Re-ran ${r.attempts_tried} ${r.attempts_tried === 1 ? 'attempt' : 'attempts'}; ${r.still_awaiting} still awaiting, ${r.unmarked} couldn’t be marked.`);
       return adminEvaluators();
     });
   }
@@ -198,6 +198,7 @@ export default function EvaluatorsPage() {
   const presets = state && chosenKey ? state.price_presets.filter((p) => p.provider === chosenKey.provider) : [];
   const preset = state && chosenKey ? presetFor(state.price_presets, chosenKey.provider, model) : undefined;
   const reasons = state ? Object.entries(state.queue.awaiting_reasons) : [];
+  const unmarkedReasons = state ? Object.entries(state.queue.unmarked_reasons) : [];
 
   return (
     <div className="frame">
@@ -216,7 +217,8 @@ export default function EvaluatorsPage() {
             Written answers are marked by the first entry below, top to bottom, that can take the call: its key
             works and its monthly cap, if it has one, still has room. A key the provider refuses for credit, or
             refuses outright, is passed over and tried again an hour later. When no entry can, answers wait as{' '}
-            <i>awaiting evaluation</i> and are never scored 0 for it.
+            <i>awaiting evaluation</i> and are never scored 0 for it. Marking runs by itself, after each submit
+            and every minute, and picks the waiting answers up when a key, an entry or a cap is added or fixed.
           </p>
           <p className="ev-note">
             Spend is this app’s own tracking of the tokens it sent{state ? ` in ${state.month} (UTC)` : ''}, priced
@@ -251,8 +253,9 @@ export default function EvaluatorsPage() {
                       <div className="ev-head">
                         <span className="ev-n">{i + 1}</span>
                         <b className="ev-label">{evaluatorLabel(e)}</b>
-                        <span className={`chip ${e.usable ? 'ev-ok' : 'ev-miss'}`}>
-                          {e.usable ? 'usable' : `${e.problem} · passed over`}
+                        <span className={`chip ${e.usable && !e.paused_until ? 'ev-ok' : 'ev-miss'}`}>
+                          {!e.usable ? `${e.problem} · passed over`
+                            : e.paused_until ? `${e.pause_reason ?? 'paused'} · until ${when(e.paused_until)}` : 'usable'}
                         </span>
                       </div>
                       <p className="ev-sub">Spent {spentDollars(e.spent_usd)} this month · {capText(e)}</p>
@@ -380,21 +383,30 @@ export default function EvaluatorsPage() {
               </div>
               <p className="ev-lede">
                 <b>{state.queue.awaiting}</b> written {state.queue.awaiting === 1 ? 'answer' : 'answers'} awaiting
-                evaluation · <b>{state.queue.flagged}</b> flagged for review (scored 0: the evaluator’s reply was unusable).
+                evaluation · <b>{state.queue.unmarked}</b> couldn’t be marked (not scored 0; a re-run tries
+                {' '}{state.queue.unmarked === 1 ? 'it' : 'them'} again, and saving a key or an entry, or a check that
+                passes, does so after a “provider error”) · <b>{state.queue.flagged}</b> flagged for
+                review (scored 0 by an earlier version, and kept so).
               </p>
               {reasons.length > 0 && (
                 <ul className="ev-reasons">
                   {reasons.map(([why, n]) => <li key={why}>{n} · {why}</li>)}
                 </ul>
               )}
+              {unmarkedReasons.length > 0 && (
+                <ul className="ev-reasons">
+                  {unmarkedReasons.map(([why, n]) => <li key={why}>{n} · couldn’t be marked: {why}</li>)}
+                </ul>
+              )}
               <div className="ev-actions">
-                <button className="btn" disabled={busy || state.queue.awaiting === 0} onClick={rerun}>
+                <button className="btn" disabled={busy || state.queue.awaiting + state.queue.unmarked === 0} onClick={rerun}>
                   Re-run awaiting evaluations
                 </button>
                 {rerunNote && <span className="mc" role="status">{rerunNote}</span>}
               </div>
               <p className="ev-note">
-                A re-run marks up to 12 answers per click, the attempts that closed first coming first. It skips the daily limits
+                Waiting answers are marked without a click. A re-run marks up to 12 answers per click, the attempts that
+                closed first coming first, and gives an answer that couldn’t be marked three more tries. It skips the daily limits
                 ({state.quotas.per_user_daily} per person, {state.quotas.global_daily} for the site; {state.quotas.calls_today}{' '}
                 {state.quotas.calls_today === 1 ? 'attempt' : 'attempts'} evaluated today) but never a cap.
               </p>

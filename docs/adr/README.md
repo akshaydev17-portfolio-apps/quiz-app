@@ -17,8 +17,8 @@ or *Open questions*).
 | 0007 | Delete unlinks and never closes an attempt | 2026-10-24 | Accepted |
 | 0008 | The plugin ships a public Google OAuth client | 2026-10-25 | Superseded by 0014 |
 | 0009 | The signed-out View is a fixed Access Bypass list; the Worker still owns refusal | 2026-11-12 | Accepted |
-| 0010 | Subjective answers are marked by an AI evaluator, out of 4 and never below 0 | 2026-11-13 | Accepted (amended 2026-12-23 by 0029: one call per answer replaces the one bundled call) |
-| 0011 | Evaluator keys are entered on the admin page and sealed; money shown is real or the app's own tracking | 2026-11-14 | Accepted (amended 2026-12-23 by 0029: a call carries one answer and takes one of its endpoint's five slots) |
+| 0010 | Subjective answers are marked by an AI evaluator, out of 4 and never below 0 | 2026-11-13 | Accepted (amended 2026-12-23 by 0029: one call per answer replaces the one bundled call; and by 0030: marking runs in the background, and nothing is scored 0 for a reply that cannot be used) |
+| 0011 | Evaluator keys are entered on the admin page and sealed; money shown is real or the app's own tracking | 2026-11-14 | Accepted (amended 2026-12-23 by 0029: a call carries one answer and takes one of its endpoint's five slots; and by 0030: only a key that cannot be used or a reached cap sends an answer to the next entry, and waiting answers are retried by rule) |
 | 0012 | Admin authoring moves from two skills to an MCP server in the plugin; both skills retire and the server serves the writing craft | 2026-12-22 | Accepted (amended 2026-12-22: the first writes, the guide gate and the write allowlist; the skills were removed at 0.7.0, by 0014) |
 | 0013 | The MCP server signs in through `cloudflared`, with a person at the browser | 2026-12-22 | Accepted |
 | 0014 | The two skills, the Gmail server and the shipped OAuth client are removed at 0.7.0 | 2026-12-22 | Accepted |
@@ -32,5 +32,6 @@ or *Open questions*).
 | 0025 | The edit tools send the one save route in four shapes; a question edit is checked by its version, and a new question waits for the guide | 2026-12-22 | Accepted |
 | 0026 | The plugin is released with every batch of tools: its version rises in the change that adds them | 2026-12-22 | Accepted (amended 2026-12-22 by 0014: 0.7.0 removes the skills) |
 | 0027 | The app sends its own email through the Worker's binding, and one test alert from its scheduled job proves it | 2026-12-23 | Accepted (amended 2026-12-23 by 0028: the test alert, its trigger and its admin card are removed) |
-| 0028 | The test alert, its cron trigger and its admin card are removed once the test passed; the sending code and the email layout stay | 2026-12-23 | Accepted |
-| 0029 | A written answer is marked by its own model call, at most five at a time per model endpoint; saving a mark re-totals the score from the stored rows | 2026-12-23 | Accepted |
+| 0028 | The test alert, its cron trigger and its admin card are removed once the test passed; the sending code and the email layout stay | 2026-12-23 | Accepted (amended 2026-12-23 by 0030: the Worker has a scheduled job again, for marking) |
+| 0029 | A written answer is marked by its own model call, at most five at a time per model endpoint; saving a mark re-totals the score from the stored rows | 2026-12-23 | Accepted (amended 2026-12-23 by 0030: marking runs after the response and retries by rule) |
+| 0030 | Marking runs in the background and recovers by itself: a head start after submit, and a sweep every minute | 2026-12-23 | Accepted |

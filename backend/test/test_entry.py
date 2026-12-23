@@ -7,6 +7,7 @@ Run:  python3 test/test_entry.py
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import sys
@@ -145,11 +146,45 @@ class WorkerPostTest(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual((got.status, got.headers, got.text), (200, {"request-id": "req_42"}, '{"ok": true}'))
 
+    async def test_its_own_timeout_is_told_apart_from_any_other_failure(self):
+        class JsError(Exception):
+            """What ``fetch`` rejects with, whatever went wrong."""
+
+        async def fetch(url, init):
+            raise JsError("the operation failed")
+
+        aborted = types.SimpleNamespace(aborted=True, reason=types.SimpleNamespace(name="TimeoutError"))
+        for signal, raised in ((aborted, TimeoutError), (types.SimpleNamespace(aborted=False), JsError)):
+            with self.subTest(raised=raised.__name__):
+                self.worker_http.fetch = fetch
+                self.worker_http.AbortSignal = types.SimpleNamespace(timeout=lambda ms: signal)
+                with self.assertRaises(raised):
+                    await self.worker_http.worker_send("POST", "https://api.example/v1/messages", {}, "{}", 1.0)
+
     async def test_a_get_sends_no_body(self):
         await self.worker_http.worker_send("GET", "https://management.example/budget", {"authorization": "b"},
                                            None, 10.0)
         [(_, init)] = self.sent
         self.assertEqual((init["method"], "body" in init), ("GET", False))
+
+
+class UrllibSendTest(unittest.IsolatedAsyncioTestCase):
+    """The local server's transport, against a socket on this machine: nothing leaves it."""
+
+    async def test_its_own_timeout_is_told_apart_from_a_refused_connection(self):
+        import socket
+
+        from quiz_app.transport import urllib_send
+
+        listening = socket.create_server(("127.0.0.1", 0))     # takes the connection and never replies
+        self.addCleanup(listening.close)
+        url = f"http://127.0.0.1:{listening.getsockname()[1]}/"
+        with self.assertRaises(TimeoutError):
+            await urllib_send("POST", url, {}, "{}", 0.05)
+        listening.close()
+        with self.assertRaises(OSError) as refused:
+            await urllib_send("POST", url, {}, "{}", 5.0)
+        self.assertNotIsInstance(refused.exception, TimeoutError)
 
 
 class FetchTest(unittest.IsolatedAsyncioTestCase):
@@ -219,6 +254,130 @@ class FetchTest(unittest.IsolatedAsyncioTestCase):
                 raise AssertionError("a GET's body was read")
 
         self.assertEqual((await self.worker.fetch(Request())).status, 200)
+
+
+class BackgroundMarkingTest(unittest.IsolatedAsyncioTestCase):
+    """How the Worker's two handlers start marking (ADR 0030), over the SQLite stand-in and
+    the real backend: ``fetch`` hands a submit's head start to ``ctx.waitUntil`` and
+    responds, and ``scheduled`` runs one sweep. ``ctx`` here is a recording stand-in for the
+    runtime's context: it shows what the handler hands over, not that Cloudflare keeps an
+    invocation alive for it or fires a trigger.
+
+    No evaluator is configured, so no model is called: a marking run that reaches an
+    answer shows by the reason it leaves on it."""
+
+    ADMIN = "admin@example.com"
+
+    async def asyncSetUp(self):
+        sys.path.insert(0, str(BACKEND / "test"))
+        from helpers import fresh_db
+        from test_evaluation import FIRST, written_set
+
+        from quiz_app.clock import SystemClock
+        from quiz_app.d1.authoring import D1QuizAuthoring
+
+        self.saved = sys.modules.get("quiz_app.worker_http", _MISSING)
+        shim = types.ModuleType("quiz_app.worker_http")
+        shim.worker_send = None
+        sys.modules["quiz_app.worker_http"] = shim
+
+        class Access:
+            async def getIdentity(self):
+                return types.SimpleNamespace(email=BackgroundMarkingTest.ADMIN)
+
+        self.db = fresh_db()
+        self.handed: list = []
+        self.worker = entry.Default()
+        self.worker.env = types.SimpleNamespace(DB=self.db, ADMIN_EMAILS=self.ADMIN)
+        self.worker.ctx = types.SimpleNamespace(access=Access(), waitUntil=self.handed.append)
+        await self.send("GET", "/me")
+        clock = SystemClock()
+        sid = await D1QuizAuthoring(self.db, clock).create_set(written_set(FIRST), self.ADMIN, clock.now_ms())
+        await self.send("POST", f"/admin/sets/{sid}/publish")
+        _, session = await self.send("POST", f"/sets/{sid}/attempts")
+        self.aid = session["attempt"]["id"]
+        [written] = [q for q in session["questions"] if q["kind"] == "subjective"]
+        await self.send("PUT", f"/attempts/{self.aid}/answers/{written['id']}", {"text": "Each has its own space."})
+
+    async def asyncTearDown(self):
+        for work in self.handed:
+            work.close()
+        if self.saved is _MISSING:
+            sys.modules.pop("quiz_app.worker_http", None)
+        else:
+            sys.modules["quiz_app.worker_http"] = self.saved
+
+    async def send(self, method: str, path: str, body=None):
+        class Request:
+            url = f"https://akshayprabhakant.com/quiz/api{path}"
+
+            async def text(self):
+                return "" if body is None else json.dumps(body)
+
+        Request.method = method
+        response = await self.worker.fetch(Request())
+        return response.status, json.loads(response.body) if response.body else None
+
+    async def mark(self) -> dict:
+        row = await self.db.prepare(
+            "SELECT status, reason, claim, next_try_at FROM attempt_text_marks WHERE attempt_id = ?").bind(self.aid).first()
+        return dict(row)
+
+    async def test_a_submit_responds_and_hands_its_marking_to_wait_until(self):
+        status, body = await self.send("POST", f"/attempts/{self.aid}/submit")
+        self.assertEqual((status, body), (200, {"attempt_id": self.aid, "status": "submitted"}))
+        # The response is back and no marking run has touched the answer.
+        self.assertEqual(await self.mark(), {"status": "awaiting", "reason": None, "claim": None, "next_try_at": None})
+        [work] = self.handed
+        self.assertTrue(asyncio.iscoroutine(work))
+        await work                                     # what the runtime does with it
+        self.handed.clear()
+        after = await self.mark()
+        self.assertEqual((after["status"], after["reason"], after["claim"]),
+                         ("awaiting", "no evaluator configured", None))
+
+    async def test_no_other_request_hands_anything_over(self):
+        await self.send("GET", "/attempts")
+        await self.send("GET", "/admin/evaluators")
+        self.assertEqual(self.handed, [])
+
+    async def test_a_runtime_that_refuses_the_work_does_not_fail_the_submit_and_the_sweep_does_it(self):
+        refused = []
+
+        def wait_until(work):
+            refused.append(work)
+            raise RuntimeError("stand-in for a context that will not take the work")
+
+        self.worker.ctx.waitUntil = wait_until
+        status, _ = await self.send("POST", f"/attempts/{self.aid}/submit")
+        self.assertEqual(status, 200)
+        [work] = refused
+        self.assertIsNone(work.cr_frame)               # closed: it will never run, and never warn
+        self.assertEqual((await self.mark())["reason"], None)
+        # The trigger's handler, called as the runtime calls it, with nobody signed in.
+        self.worker.ctx = types.SimpleNamespace()
+        await self.worker.scheduled(types.SimpleNamespace(cron="* * * * *", scheduledTime=0), self.worker.env, None)
+        self.assertEqual((await self.mark())["reason"], "no evaluator configured")
+
+    async def test_without_a_context_marking_runs_before_the_response(self):
+        del self.worker.ctx
+        api = self.worker._api(after=self.worker._after_response())
+        from quiz_app.auth import Identity
+
+        status, _ = await api.handle("POST", f"/quiz/api/attempts/{self.aid}/submit", None, Identity(self.ADMIN))
+        self.assertEqual(status, 200)
+        self.assertEqual((await self.mark())["reason"], "no evaluator configured")
+
+    async def test_the_scheduled_handler_with_nothing_due_reads_once_and_writes_nothing(self):
+        sys.path.insert(0, str(BACKEND / "test"))
+        from test_marking_parallel import CountingD1
+
+        counted = CountingD1(self.db)
+        self.worker.env = types.SimpleNamespace(DB=counted, ADMIN_EMAILS=self.ADMIN)
+        before = self.db._conn.total_changes
+        await self.worker.scheduled(types.SimpleNamespace(cron="* * * * *"), self.worker.env, self.worker.ctx)
+        self.assertEqual((counted.subrequests, self.db._conn.total_changes - before), (1, 0))
+        self.assertEqual(self.handed, [])
 
 
 class WorkerMailTest(unittest.IsolatedAsyncioTestCase):

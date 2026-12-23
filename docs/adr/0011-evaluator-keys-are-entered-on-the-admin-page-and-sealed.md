@@ -1,12 +1,18 @@
 # 0011. Evaluator keys are entered on the admin page and sealed; money shown is real or the app's own tracking
 
-**Status:** Accepted · 2026-11-14 · amended 2026-12-23 by [ADR 0029](0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md)
+**Status:** Accepted · 2026-11-14 · amended 2026-12-23 by [ADR 0029](0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md) and [ADR 0030](0030-marking-runs-in-the-background-and-recovers-by-itself.md)
 
 Amended: a call now carries one written answer, so "the answers" of a call below are one
 answer, a call's time limit is `rubric.TIMEOUT_S` (not `TIMEOUT_BASE_S` plus
 `TIMEOUT_PER_ITEM_S` per answer), and a reservation also needs one of the five slots of
 its model endpoint, which "Check now" takes too. The keys, the sealing, the ordered list,
 the caps, the quotas and the money shown are unchanged.
+
+Amended again by ADR 0030: only a marked key, a key that cannot be opened, a reached cap,
+a credit refusal or a refused key sends an answer on to the next entry. Where the text
+below says that another HTTP error or a reply cut off at `max_tokens` does too, or that
+answers wait for an admin re-run, it is the record as it was decided; ADR 0030 says what
+each result does now, and when a waiting answer is tried again.
 
 ## Context
 

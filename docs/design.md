@@ -145,7 +145,7 @@ Design notes:
 | Time left is **computed by the server** wherever it is displayed | A paused attempt's `deadline_at` may already be in the past (the clock only extends on resume), so anything deriving a remainder from the deadline alone reads zero. The topics card carries `remaining_ms`, not `deadline_at`, for exactly this reason. |
 | Partial unique index: one `in_progress` attempt per (set, user) | Pressing "Start" twice, or in two tabs, resumes the same attempt instead of creating a second one. |
 | `attempt_selections` is one row per ticked option | Multi-select needs no JSON column. Saving an answer is a delete-then-insert of that question's rows in one D1 `batch()`. |
-| A **subjective** question (`kind = 'subjective'`) has no options and an authored `model_answer`; the solver's typed answer is one `attempt_text_answers` row | Typed answers get their own table because `attempt_selections` is keyed and foreign-keyed by option. Saving replaces the row; blank text deletes it. The importer accepts `"type": "subjective"` with a required `model_answer`, optional `key_points` and no `options` or `points`; the take page answers it in a text box, and the admin editor switches a question between choice and subjective. How it is marked, and the `attempt_text_marks` and `evaluation_calls` tables, are ADR 0010; the `evaluator_keys` and `evaluator_entries` tables are ADR 0011. |
+| A **subjective** question (`kind = 'subjective'`) has no options and an authored `model_answer`; the solver's typed answer is one `attempt_text_answers` row | Typed answers get their own table because `attempt_selections` is keyed and foreign-keyed by option. Saving replaces the row; blank text deletes it. The importer accepts `"type": "subjective"` with a required `model_answer`, optional `key_points` and no `options` or `points`; the take page answers it in a text box, and the admin editor switches a question between choice and subjective. How it is marked, and the `attempt_text_marks` and `evaluation_calls` tables, are ADR 0010; the `evaluator_keys` and `evaluator_entries` tables are ADR 0011; when a waiting answer is tried again (`next_try_at`, `bad_replies`, `lost_calls`, `cut_offs`, `failed_at`) and the `evaluation_endpoints` table of paused model endpoints are ADR 0030. |
 | `scheduled_test_alert` holds at most one row (`CHECK (id = 1)`): `send_id`, `started_at`, `outcome` (`accepted`, `failed` or NULL), `finished_at`, `message_id`, `error` | No code reads or writes it. It is the record of the one test email the live Worker's scheduled job sent on 2026-12-23 (ADR 0027); the code that used it is removed and the table and its row are left in place (ADR 0028). |
 | `attempt_results` is written **once**, at grading | Scores never move afterwards, even if an author later edits the question. |
 | An attempt **owns its paper**: `attempt_questions`/`attempt_options` are copied at start | Editing or deleting a set must never rewrite a solver's record. Everything after "start" reads the paper, never `questions`/`options`, so the live set can change freely. `source_*_id` is provenance only, deliberately without a foreign key. |
@@ -262,7 +262,7 @@ attempt's existence isn't revealed.
 | `POST /sets/{id}/attempts` | **start or resume**: returns attempt, `deadline_at`, `server_now`, questions in solver view (each with its `kind`; a subjective one has no options and carries its `max_text_length`), saved `selections` and typed `texts`. A new attempt on a private set is 404 unless you are an admin; an open one always resumes. |
 | `GET  /attempts/{id}` | resume (same payload). **Lazily expires** if past deadline (see below). |
 | `PUT  /attempts/{id}/answers/{questionId}` | body `{"option_ids":[…]}` for a choice question or `{"text":"…"}` for a subjective one, autosave. Blank text clears the answer. 409 if finished, 422 if an option isn't in that question, the answer doesn't suit the question's kind, or the text is over its question's `max_text_length` (ADR 0010). `POST /attempts/{id}/pause` takes the same answers, each with its `question_id`. |
-| `POST /attempts/{id}/submit` | grade now (idempotent: a second call returns the same result) |
+| `POST /attempts/{id}/submit` | grade now (idempotent: a second call returns the same result). Responds once the answers are saved; written answers are marked afterwards (ADR 0030). |
 | `GET  /attempts/{id}/results` | 409 while in progress. Review view after. |
 | `GET  /attempts` | your history |
 | `GET  /admin/sets` | every set in any status (admin): id, topic and subtopic names, derived name, status, visibility, question and attempt counts, `revision` |
@@ -358,15 +358,37 @@ A **subjective** question is marked by the AI evaluator, out of 4 and never belo
 0–4 against its model answer (and key points, if authored) is its mark; a blank one
 scores 0 with no model call. It has no answer key and no `attempt_results` row, so the
 choice grade is untouched; instead an `attempt_text_marks` row records it as `blank`,
-`awaiting` (counting nothing yet), `marked` (with feedback) or `flagged` (0, for review).
+`awaiting` (counting nothing yet) or `marked` (with feedback). An awaiting answer the
+evaluator has given up on (`failed_at` set) is shown as `unmarked`, "couldn't be marked":
+it has no award, is never scored 0, and counts like one still awaiting. `flagged` (0, for
+review) is written by nothing now; answers flagged by an earlier version keep it.
 It adds 4 to `max_score` at close; `score` is the choice score plus the written awards,
-provisional while any answer is awaiting. Results show it with `points` (4),
-`awarded_points` (`null` while awaiting), `evaluation`, `feedback`, the solver's
+provisional while any answer is awaiting or couldn't be marked (`awaiting_count`,
+`unmarked_count`, `provisional`). Results show it with `points` (4),
+`awarded_points` (`null` unless marked), `evaluation`, `feedback`, the solver's
 `text_answer`, and the `model_answer` when `reveal_answers` is on; never which provider
-or model marked it. The model is called only from submit or an admin re-run, never from a
-read: one call per written answer, at most five at a time per model endpoint, each mark
-saved on its own with `score` re-totalled from the stored rows
+or model marked it. One call per written answer, at most five at a time per model
+endpoint, each mark saved on its own with `score` re-totalled from the stored rows
 ([ADR 0029](adr/0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md)).
+
+No request waits for the model, and no read calls it
+([ADR 0030](adr/0030-marking-runs-in-the-background-and-recovers-by-itself.md)). A submit
+saves, closes and responds; the same invocation then marks up to 10 of the attempt's
+answers after the response (`ctx.waitUntil`). The Worker's `scheduled` handler, on the
+cron trigger `* * * * *`, marks whatever is due, 13 answers a run: the rest of a long
+attempt, an attempt that a read closed as expired, a run that was cut off, and answers
+whose wait is over. A 429, a 5xx, a failed connection or a refusal of the entry (a 404
+for a wrong model) pauses the model endpoint for every run (the provider's `retry-after`,
+else 1, 2, 4 … 60 minutes; 6 hours once it has been tried and failed for a day) and counts nothing on the
+answer. A timeout, an unreadable response or a refusal of the request itself (400, 413,
+422) pauses it too and counts on the answer; six of those, or three replies that cannot be
+used, and it couldn't be marked. A run that is cut off never ends an answer: another takes
+it over after 3 minutes, and after longer each time (`cut_offs`), up to an hour. A key refused or out of credit sends the call to the next entry and
+is tried again once an hour while an answer waits for it. With no entry, a reached cap
+or a daily limit, no call is made and the answer is looked at again within the hour, or
+at once when the admin saves a key, an entry or a cap, which also revives an answer that
+couldn't be marked because its calls were lost. The admin re-run does the same on
+a click and also takes answers that couldn't be marked.
 An attempt started before written answers were marked (`subjective_marks` `NULL`) keeps
 them unmarked: they add nothing to its score or `max_score`, and results show `points`,
 `awarded_points` and `evaluation` as `null`. Such an attempt on a set of only subjective
@@ -484,10 +506,10 @@ The quiz must look like part of the same site as `my-github-io/index.html` and
 | `/quiz` | Topics as numbered section heads (`01 RAG`). Under each topic, a small sub-head per subtopic, with whole-topic sets first, then cards. Each card shows the set's name (`Embeddings and vector space · Set 1`), chips for difficulty, **Scenario**, **"15 min" or "Untimed"** and question count, and your last score. A card with an attempt in progress shows **Resume** with the time left. |
 | `/quiz/set?id=` | Intro: rules, time limit, attempts left. **"The timer starts when you press Start."** A set with no choice questions drops the choice-only rules (more than one correct answer, the marking rule) and says its answers are written and AI-marked out of 4, never below 0; a mixed set gives the choice marking rule, then the written one. |
 | `/quiz/play?attempt=` | The quiz itself (below). |
-| `/quiz/results?attempt=` | Score, with an *Unanswered* count of every question left blank (a written one too: it scores 0, never less), then a per-question review (if `reveal_answers`): each option marked *your pick ✓*, *your pick ✗*, *missed*. A subjective question is tagged *AI-marked · 3/4* (or *Awaiting evaluation*, *Flagged for review · 0/4*, *Blank · 0/4*; *Not marked* on an attempt started before marking) and shows the typed answer, the evaluator's feedback, then its model answer; while any answer awaits, the score is labelled provisional. Explanation underneath. Header says **"Time's up — auto-submitted"** when expired. |
-| `/quiz/history` | Your attempts. |
+| `/quiz/results?attempt=` | Score, with an *Unanswered* count of every question left blank (a written one too: it scores 0, never less), then a per-question review (if `reveal_answers`): each option marked *your pick ✓*, *your pick ✗*, *missed*. A subjective question is tagged *AI-marked · 3/4* (or *Awaiting evaluation*, *Couldn't be marked · –/4*, *Blank · 0/4*; *Flagged for review · 0/4* on an answer an earlier version flagged; *Not marked* on an attempt started before marking) and shows the typed answer, the evaluator's feedback, then its model answer; while any answer awaits or couldn't be marked, the score is labelled *Score so far* and a note says how many and that marking carries on by itself. The page does not update by itself: reload it to see new marks. Explanation underneath. Header says **"Time's up — auto-submitted"** when expired. |
+| `/quiz/history` | Your attempts. A score that is not final says why: `12 / 20 · 2 awaiting · 1 couldn't be marked`. |
 | `/quiz/admin` | (phase 2) import, publish, attempts table. Each set's visibility shows under its status, with an eye toggle among the actions; the editor has the same choice. The editor saves only what was changed on the page: each changed question with the version it read, and the set's revision only when a setting changed or a question was added or removed. Two people editing different questions both save. If a question it changed was changed elsewhere in the meantime it names that question, marks it, keeps what was typed and saves nothing; the same, without a question to name, when a whole-quiz change meets any other write (ADR 0015, ADR 0024). |
-| `/quiz/admin/evaluators` | Admin only: the keys (provider, label, last four characters, status: ready, out of credit, refused or unreadable; **Check now**; Replace; Remove; an optional read-only billing credential for Bedrock or Azure), the ordered "Provider · key · model" entries that mark written answers, each with its spend this month, an optional monthly cap ("$X left of cap") and the provider's own budget figure where it has one; the awaiting and flagged counts; **Re-run awaiting evaluations**. |
+| `/quiz/admin/evaluators` | Admin only: the keys (provider, label, last four characters, status: ready, out of credit, refused or unreadable; **Check now**; Replace; Remove; an optional read-only billing credential for Bedrock or Azure), the ordered "Provider · key · model" entries that mark written answers, each with its spend this month, an optional monthly cap ("$X left of cap"), the provider's own budget figure where it has one, and, while its model endpoint is paused, why and until when; the counts of answers awaiting and of answers that couldn't be marked, with their reasons, and of answers an earlier version flagged; **Re-run awaiting evaluations**, which takes both. |
 | `/quiz/view?id=` | **View**, for anyone: the results layout with every score removed. A subjective question is tagged *Written*. Correct options marked *correct*, a subjective question's model answer and explanations shown (all only if `reveal_answers`). Stats are questions, minutes and correct options. Signed out, its foot repeats *Sign up · coming soon*. |
 | `/quiz/signin` | A protected page whose only job is to be reached: Access signs the reader in on the way, then it returns them to `/quiz`. |
 

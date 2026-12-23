@@ -20,7 +20,8 @@ import type { EvaluatorEntry, EvaluatorKey, EvaluatorProvider, ProviderBudget } 
 const entry = (extra: Partial<EvaluatorEntry> = {}): EvaluatorEntry => ({
   id: 1, key_id: 1, key_label: 'Personal', provider: 'anthropic', provider_label: 'Anthropic API',
   model: 'claude-haiku-5-5', position: 0, usable: true, problem: null, monthly_cap_usd: 5, spent_usd: 0.0002,
-  left_of_cap_usd: 4.9998, provider_budget: null, input_price_per_mtok: 0.1, output_price_per_mtok: 0.5, ...extra,
+  left_of_cap_usd: 4.9998, provider_budget: null, input_price_per_mtok: 0.1, output_price_per_mtok: 0.5,
+  paused_until: null, pause_reason: null, ...extra,
 });
 const budget = (extra: Partial<ProviderBudget> = {}): ProviderBudget => ({
   limit: 50, spent: 12.5, remaining: 37.5, currency: 'USD', source: 'AWS Budgets "quiz-ai" (monthly)', as_of: 1, ...extra,

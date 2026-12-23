@@ -3,10 +3,11 @@
 A choice question is answered by ticking options and is marked +2/−1/−2 at close. A
 subjective one is answered by typing and is marked by the evaluator (ADR 0010): every
 attempt started now freezes ``SUBJECTIVE_MARKS`` per subjective question onto itself, the
-close adds that to the maximum for each one and records it as blank (0, final) or awaiting,
-and ``submit`` asks the evaluation service to mark what awaits. Only ``submit`` ever leads
-to a model call; a read that expires an attempt closes it and records its answers as
-awaiting, and the next submit of that attempt (or an admin re-run) marks them. An attempt
+close adds that to the maximum for each one and records it as blank (0, final) or awaiting.
+Marking happens in the background (ADR 0030): ``submit`` returns as soon as the attempt is
+closed and hands the evaluation service's head start to ``after``, to run once the response
+has gone; the every-minute sweep marks whatever a head start did not, including the
+answers of an attempt that a read expired. No read ever leads to a model call. An attempt
 started before marking existed (``subjective_marks`` ``None``) leaves its written answers
 outside its score and maximum, as it always did.
 
@@ -25,6 +26,7 @@ an open one still resumes and submits, and finished results and history stay.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, replace
 from uuid import uuid4
 
@@ -44,6 +46,7 @@ from ..models import (
     QuizSetInfo,
     ReviewQuestion,
     TextMark,
+    WrittenStanding,
 )
 from ..ports import AttemptRepository, PaperSource, QuizCatalog
 from ..scoring import MARKING, ScoringPolicyFactory
@@ -80,15 +83,22 @@ class AttemptService:
         clock: Clock,
         grace_ms: int = GRACE_MS,
         evaluation=None,
+        after: Callable[[Coroutine], None] | None = None,
     ):
-        """``evaluation`` is the ``EvaluationService`` that marks written answers on submit;
-        without one (some unit tests) they simply stay awaiting."""
+        """``evaluation`` is the ``EvaluationService`` that marks written answers; without
+        one (some unit tests) they simply stay awaiting.
+
+        ``after`` takes work that must not hold up the response and runs it once the
+        response has gone: the Worker passes ``ctx.waitUntil``. Without one (the local
+        server, and tests that do not care when marking runs) the work runs before
+        ``submit`` returns, which changes when the marks appear and nothing else."""
         self._catalog = catalog
         self._papers = papers
         self._attempts = attempts
         self._clock = clock
         self._grace_ms = grace_ms
         self._evaluation = evaluation
+        self._after = after
 
     async def start_or_resume(self, email: str, set_id: int, include_private: bool = False) -> AttemptSession:
         now = self._clock.now_ms()
@@ -164,10 +174,11 @@ class AttemptService:
         await self._attempts.replace_text(attempt_id, question_id, _stored_text(text), now)
 
     async def submit(self, email: str, attempt_id: str, quota_exempt: bool = False) -> Attempt:
-        """Close the attempt if it is open, then mark whatever written answers it still has
-        awaiting. Safe to repeat: a closed attempt stays closed, and answers already marked
-        or held by another request are never sent again. ``quota_exempt`` (admins) skips the
-        per-person daily limit."""
+        """Close the attempt if it is open and return it; marking its written answers is
+        handed to ``after`` and does not hold up the response (ADR 0030). Safe to repeat: a
+        closed attempt stays closed, and answers already marked, held by another run or
+        not yet due are never sent again. ``quota_exempt`` (admins) skips the per-person
+        daily limit."""
         attempt = await self._owned(email, attempt_id)
         if attempt.is_open:
             now = self._clock.now_ms()
@@ -177,8 +188,11 @@ class AttemptService:
                 await self._finish(attempt, "submitted", now)
             attempt = await self._attempts.get(attempt_id)
         if self._evaluation is not None:
-            await self._evaluation.evaluate(attempt, "submit", quota_exempt)
-            attempt = await self._attempts.get(attempt_id)
+            head_start = self._evaluation.evaluate(attempt, quota_exempt)
+            if self._after is None:
+                await head_start
+            else:
+                self._after(head_start)
         return attempt
 
     async def results(self, email: str, attempt_id: str) -> ResultsView:
@@ -280,11 +294,11 @@ class AttemptService:
         used = await self._attempts.count_finished(set_id, email)
         return info, used, open_attempt.id if open_attempt else None
 
-    async def history(self, email: str) -> tuple[list[Attempt], dict[str, int]]:
-        """The person's attempts, newest first, and how many written answers of each still
-        await evaluation (absent when none)."""
+    async def history(self, email: str) -> tuple[list[Attempt], dict[str, WrittenStanding]]:
+        """The person's attempts, newest first, and how the written answers of each that
+        have no mark stand (absent when it has none)."""
         await self.expire_due_for(email)
-        return await self._attempts.for_user(email), await self._attempts.awaiting_by_attempt(email)
+        return await self._attempts.for_user(email), await self._attempts.written_standing(email)
 
     async def _owned(self, email: str, attempt_id: str) -> Attempt:
         """The caller's attempt; anyone else's is indistinguishable from a missing one."""

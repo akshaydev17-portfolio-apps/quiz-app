@@ -70,10 +70,11 @@ const writtenResult = (id, prompt, extra) => ({ id, kind: 'subjective', prompt, 
   explanation: 'Same dimension is a storage coincidence, not compatibility.', options: [], evaluation: 'awaiting', feedback: null,
   text_answer: LONG_TYPED, model_answer: MODEL_ANSWER, ...extra });
 // Negative marking, below zero: the first question is +2 −1, the second left blank at −2; then a written
-// answer in each state: AI-marked with feedback, awaiting evaluation (so the score is provisional), flagged.
+// answer in each state: AI-marked with feedback, awaiting evaluation (so the score is provisional), one the
+// evaluator couldn't mark (no 0 scored), and one flagged with 0 before that state existed.
 const results = {
-  attempt: { id: 'a1', status: 'submitted', started_at: NOW - 2 * HOUR, finished_at: NOW - HOUR, score: 2, max_score: 16,
-             awaiting_count: 1 },
+  attempt: { id: 'a1', status: 'submitted', started_at: NOW - 2 * HOUR, finished_at: NOW - HOUR, score: 2, max_score: 20,
+             awaiting_count: 1, unmarked_count: 1, provisional: true },
   set: { id: 2, name: setIntro.name, topic: setIntro.topic, scoring_policy: 'negative_marking', reveal_answers: true },
   questions: questions.map((q, i) => ({ id: q.id, kind: 'choice', prompt: q.prompt, points: 2, awarded_points: i ? -2 : 1, is_correct: false,
     explanation: 'Normalising both vectors makes the denominator 1, so cosine similarity reduces to the inner product.',
@@ -81,25 +82,29 @@ const results = {
     writtenResult(written.id, written.prompt, { evaluation: 'marked', awarded_points: 3, feedback: FEEDBACK }),
     writtenResult(14, 'In one sentence: what does normalising embeddings to unit length buy you?', {}),
     writtenResult(15, 'Why can an approximate index miss a true nearest neighbour?', { evaluation: 'flagged', awarded_points: 0 }),
+    writtenResult(16, 'Why does a larger chunk overlap cost index size?', { evaluation: 'unmarked' }),
   ]),
 };
 // An all-written set taken before written answers were marked: nothing in it is marked, so 0 out of 0.
 const unmarkedResults = {
   attempt: { id: 'a4', status: 'submitted', started_at: NOW - 3 * HOUR, finished_at: NOW - 3 * HOUR + 10 * 60_000, score: 0, max_score: 0,
-             awaiting_count: 0 },
+             awaiting_count: 0, unmarked_count: 0, provisional: false },
   set: { id: 5, name: 'Embeddings and vector space · Set 3', topic: setIntro.topic, scoring_policy: 'negative_marking', reveal_answers: true },
   questions: [writtenResult(written.id, written.prompt, { points: null, evaluation: null })],
 };
 const history = { attempts: [
   { id: 'a2', set_id: 2, name: 'Embeddings and vector space · Set 1', topic: 'Retrieval-augmented generation', status: 'in_progress',
-    started_at: NOW - 13 * 60_000, finished_at: null, score: null, max_score: null, awaiting_count: 0 },
+    started_at: NOW - 13 * 60_000, finished_at: null, score: null, max_score: null, awaiting_count: 0, unmarked_count: 0,
+    provisional: false },
   { id: 'a1', set_id: 2, name: 'Embeddings and vector space · Set 1', topic: 'Retrieval-augmented generation', status: 'submitted',
-    started_at: NOW - 2 * HOUR, finished_at: NOW - HOUR, score: 9.5, max_score: 12, awaiting_count: 0 },
+    started_at: NOW - 2 * HOUR, finished_at: NOW - HOUR, score: 9.5, max_score: 12, awaiting_count: 0, unmarked_count: 0,
+    provisional: false },
   { id: 'a4', set_id: 5, name: unmarkedResults.set.name, topic: unmarkedResults.set.topic, status: 'submitted',
     started_at: unmarkedResults.attempt.started_at, finished_at: unmarkedResults.attempt.finished_at, score: 0, max_score: 0,
-    awaiting_count: 0 },
+    awaiting_count: 0, unmarked_count: 0, provisional: false },
   { id: 'a0', set_id: 4, name: 'Consensus and replication · Set 1', topic: 'Distributed systems', status: 'expired',
-    started_at: NOW - 30 * HOUR, finished_at: NOW - 29 * HOUR, score: -13.5, max_score: 24, awaiting_count: 2 },
+    started_at: NOW - 30 * HOUR, finished_at: NOW - 29 * HOUR, score: -13.5, max_score: 24, awaiting_count: 2,
+    unmarked_count: 1, provisional: true },
 ] };
 const adminSets = { sets: [
   { id: 2, topic: 'Retrieval-augmented generation', name: 'Embeddings and vector space · Set 1', status: 'published', visibility: 'private', question_count: 12, attempt_count: 14 },
@@ -129,7 +134,8 @@ const evaluatorKey = (id, provider, provider_label, label, extra = {}) => ({ id,
   entries: 1, created_at: 1794570000000, ...extra });
 const evaluatorEntry = (id, key, model, extra = {}) => ({ id, key_id: key.id, key_label: key.label, provider: key.provider,
   provider_label: key.provider_label, model, position: id - 1, usable: true, problem: null, monthly_cap_usd: 5,
-  spent_usd: 0.0123, left_of_cap_usd: 4.9877, provider_budget: null, input_price_per_mtok: 0.1, output_price_per_mtok: 0.5, ...extra });
+  spent_usd: 0.0123, left_of_cap_usd: 4.9877, provider_budget: null, input_price_per_mtok: 0.1, output_price_per_mtok: 0.5,
+  paused_until: null, pause_reason: null, ...extra });
 const personal = evaluatorKey(1, 'anthropic', 'Anthropic API', 'Anthropic, personal default workspace', {
   state: 'out_of_credit', problem: 'out of credit at provider', unusable_since: 1794580000000, retry_at: 1794583600000,
   checked_at: 1794580000000, check_result: 'out of credit at provider' });
@@ -164,11 +170,13 @@ const adminEvaluators = {
     evaluatorEntry(1, personal, 'claude-haiku-5-5', { usable: false, problem: 'out of credit at provider' }),
     evaluatorEntry(2, work, 'anthropic.claude-sonnet-5-5', { monthly_cap_usd: null, left_of_cap_usd: null, spent_usd: 0,
       provider_budget: budgetReading, input_price_per_mtok: 2, output_price_per_mtok: 10 }),
-    evaluatorEntry(3, foundry, 'my-claude-haiku-deployment-for-the-quiz-app-evaluation', { monthly_cap_usd: 12.5, left_of_cap_usd: 12.5 }),
+    evaluatorEntry(3, foundry, 'my-claude-haiku-deployment-for-the-quiz-app-evaluation', { monthly_cap_usd: 12.5, left_of_cap_usd: 12.5,
+      paused_until: 1794583600000, pause_reason: 'provider rate limit, marking paused' }),
   ],
   defaults: { monthly_cap_usd: 5 },
   price_presets: [{ provider: 'anthropic', model: 'claude-haiku-5-5', input_price_per_mtok: 0.1, output_price_per_mtok: 0.5, source: SOURCE }],
-  queue: { awaiting: 3, flagged: 1, awaiting_reasons: { 'out of credit at provider': 2, 'daily limit per person reached': 1 } },
+  queue: { awaiting: 3, flagged: 1, awaiting_reasons: { 'out of credit at provider': 2, 'daily limit per person reached': 1 },
+           unmarked: 2, unmarked_reasons: { 'invalid reply': 1, 'provider error': 1 } },
   quotas: { per_user_daily: 20, global_daily: 300, calls_today: 17 },
 };
 
@@ -313,8 +321,8 @@ test('a set with nothing marked reads Not marked wherever its score shows: resul
   await page.goto(`${s.base}/quiz/history`, { waitUntil: 'load' });
   await page.waitForSelector('.table td');
   const scores = await page.locator('.table tbody tr td:last-child').allTextContents();
-  assert.deepEqual(scores, ['—', '9.5 / 12', 'Not marked', '−13.5 / 24 · 2 awaiting'],
-    'history: the unmarked attempt reads Not marked, a provisional one says how many answers await');
+  assert.deepEqual(scores, ['—', '9.5 / 12', 'Not marked', '−13.5 / 24 · 2 awaiting · 1 couldn’t be marked'],
+    'history: the unmarked attempt reads Not marked, a provisional one says how many answers await or couldn’t be marked');
 
   await context.close();
 });

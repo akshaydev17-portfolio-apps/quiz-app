@@ -512,7 +512,7 @@ class FlowTest(ApiCase):
             {
                 "id": aid, "set_id": sid, "name": card["name"], "topic": "RAG", "status": "submitted",
                 "started_at": START, "finished_at": START, "score": 8, "max_score": 12,
-                "awaiting_count": 0,
+                "awaiting_count": 0, "unmarked_count": 0, "provisional": False,
             },
         )
         status, body = await self.answer(aid, q3.question_id, q3.correct)

@@ -267,7 +267,8 @@ class GradeResult:
 BLANK, AWAITING, MARKED, FLAGGED = "blank", "awaiting", "marked", "flagged"
 """A marked attempt's subjective question is one of these (``attempt_text_marks.status``):
 left blank (0), awaiting evaluation (nothing counted yet), marked by the evaluator, or
-flagged for review because the evaluator's reply was unusable (0)."""
+flagged for review because the evaluator's reply was unusable (0; only on answers flagged
+before ADR 0030, nothing writes it now)."""
 
 
 @dataclass(frozen=True)
@@ -286,3 +287,33 @@ class TextMark:
     reason: str | None = None
     provider: str | None = None
     model: str | None = None
+    #: "Couldn't be marked" (ADR 0030): the row stays ``awaiting`` with ``failed_at`` set.
+    failed: bool = False
+
+    @property
+    def standing(self) -> str:
+        """How the answer reads to its taker: its status, or ``UNMARKED``."""
+        return UNMARKED if self.status == AWAITING and self.failed else self.status
+
+
+UNMARKED = "unmarked"
+"""How a written answer that "couldn't be marked" reads to its taker. Not a stored status."""
+
+
+@dataclass(frozen=True)
+class WrittenStanding:
+    """An attempt's written answers that have no mark: how many are still ``awaiting`` the
+    evaluator, and how many are ``unmarked`` ("couldn't be marked")."""
+
+    awaiting: int = 0
+    unmarked: int = 0
+
+
+def score_is_provisional(written: WrittenStanding) -> bool:
+    """May an attempt's score still change, given its written answers without a mark? The one
+    place that decides what a "couldn't be marked" answer does to a score (ADR 0030), for
+    the results page and the history alike: it counts like a waiting answer. Nothing is
+    written for it (never a 0 as a mark), its marks stay in what the score is out of, and
+    the score stays provisional ("so far") while any answer is awaiting or could not be
+    marked."""
+    return written.awaiting > 0 or written.unmarked > 0

@@ -51,8 +51,12 @@ export type AttemptSession = {
 export type Results = {
   attempt: { id: string; status: 'submitted' | 'expired'; started_at: number; finished_at: number;
              score: number; max_score: number;
-             /** Written answers still awaiting the evaluator: until 0 the score is provisional. */
-             awaiting_count: number };
+             /** Written answers still awaiting the evaluator. Marking goes on after the submit. */
+             awaiting_count: number;
+             /** Written answers the evaluator couldn't mark: no 0 is scored for one. */
+             unmarked_count: number;
+             /** Whether the score may still change: true while any answer is awaiting or couldn't be marked. */
+             provisional: boolean };
   // negative_marking for every attempt started now; the other two only on older attempts.
   set: { id: number | null; name: string; topic: string;
          scoring_policy: 'negative_marking' | 'all_or_nothing' | 'partial'; reveal_answers: boolean };
@@ -66,15 +70,17 @@ export type ChoiceResult = ResultBase & {
 };
 /**
  * How a written answer stands: `blank` (0), `awaiting` the evaluator (counts nothing yet),
- * `marked` by the evaluator, or `flagged` for review (0). `null`, with no points, only on an
- * attempt started before written answers were marked. Never who or what marked it.
+ * `marked` by the evaluator, `unmarked` (the evaluator couldn't mark it: counts nothing, never
+ * a 0), or `flagged` for review (0, only on answers flagged before `unmarked` existed). `null`,
+ * with no points, only on an attempt started before written answers were marked. Never who or
+ * what marked it.
  */
-export type WrittenEvaluation = 'blank' | 'awaiting' | 'marked' | 'flagged';
+export type WrittenEvaluation = 'blank' | 'awaiting' | 'marked' | 'unmarked' | 'flagged';
 /** The solver's own text always; the model answer only when revealed. */
 export type SubjectiveResult = ResultBase & {
   kind: 'subjective'; is_correct: null; options: [];
   points: number | null;                                            // out of; null when not marked
-  awarded_points: number | null;                                    // null while awaiting, or not marked
+  awarded_points: number | null;                                    // null while awaiting, unmarked, or not marked
   evaluation: WrittenEvaluation | null;
   feedback: string | null;                                          // the evaluator's, when marked
   text_answer: string | null;                                       // null when left blank
@@ -84,7 +90,7 @@ export type SubjectiveResult = ResultBase & {
 export type History = { attempts: { id: string; set_id: number | null; name: string; topic: string;
   status: 'in_progress' | 'submitted' | 'expired'; started_at: number; finished_at: number | null;
   score: number | null; max_score: number | null;
-  awaiting_count: number }[] };                                    // newest first
+  awaiting_count: number; unmarked_count: number; provisional: boolean }[] };  // newest first
 
 /** Who may see a published set: public = anyone may View it and solvers may take it; private = admins only. */
 export type Visibility = 'public' | 'private';
@@ -176,7 +182,9 @@ export type EvaluatorEntry = { id: number; key_id: number; key_label: string; pr
   /** The app's own tracking for `month`; the cap is optional (null: none). */
   monthly_cap_usd: number | null; spent_usd: number; left_of_cap_usd: number | null;
   provider_budget: ProviderBudget | null;
-  input_price_per_mtok: number; output_price_per_mtok: number };
+  input_price_per_mtok: number; output_price_per_mtok: number;
+  /** Set while the entry's model endpoint is paused after a failure: no marking call goes to it until then. */
+  paused_until: number | null; pause_reason: string | null };
 export type PricePreset = { provider: string; model: string; input_price_per_mtok: number;
   output_price_per_mtok: number; source: string };
 export type AdminEvaluators = {
@@ -187,7 +195,9 @@ export type AdminEvaluators = {
   entries: EvaluatorEntry[];            // in routing order: marking takes the first that can take the call
   defaults: { monthly_cap_usd: number };
   price_presets: PricePreset[];
-  queue: { awaiting: number; flagged: number; awaiting_reasons: Record<string, number> };
+  /** `unmarked`: answers that couldn't be marked, which background marking leaves alone. */
+  queue: { awaiting: number; flagged: number; awaiting_reasons: Record<string, number>;
+           unmarked: number; unmarked_reasons: Record<string, number> };
   quotas: { per_user_daily: number; global_daily: number; calls_today: number };
   /** Present on the reply to "check now". */
   check?: { key_id: number; result: string; provider_budget_error: string | null };
@@ -197,4 +207,4 @@ export type NewKey = { provider: string; label: string; fields: Record<string, s
   billing?: Record<string, string> | null };
 /** A key's change: any of a new label, the whole key again, or the billing credential (null removes it). */
 export type KeyUpdate = { label?: string; fields?: Record<string, string>; billing?: Record<string, string> | null };
-export type RerunResult = { attempts_tried: number; still_awaiting: number };
+export type RerunResult = { attempts_tried: number; still_awaiting: number; unmarked: number };

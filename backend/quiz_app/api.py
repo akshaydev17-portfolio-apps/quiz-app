@@ -403,5 +403,13 @@ class Api:
                                              "provider_budget_error": result.balance_error})
 
     async def _admin_rerun(self, user: User, body: object) -> Response:
-        tried, awaiting = await self._evaluation.rerun(user)
-        return 200, {"attempts_tried": tried, "still_awaiting": awaiting}
+        tried, queue = await self._evaluation.rerun(user)
+        return 200, {"attempts_tried": tried, "still_awaiting": queue.awaiting, "unmarked": queue.failed}
+
+    # -- no route: the every-minute trigger --------------------------------------
+
+    async def sweep(self) -> int:
+        """One tick of the cron trigger (``entry.Default.scheduled``): mark whatever
+        written answers are due. Nobody is signed in and nothing is returned to anyone.
+        Never raises."""
+        return await self._evaluation.sweep()

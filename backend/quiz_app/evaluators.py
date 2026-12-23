@@ -42,11 +42,13 @@ from dataclasses import dataclass, field
 
 from .billing import BalanceReading, read_aws_budget, read_azure_budget
 from .rubric import ITEM_KEY, LEVELS, EvaluationRequest, content_words
-from .transport import REQUEST_ID_HEADERS, HttpResponse, HttpSend, urllib_send
+from .transport import REQUEST_ID_HEADERS, RETRY_AFTER_HEADER, HttpResponse, HttpSend, urllib_send
 
 __all__ = [
     "ANTHROPIC_VERSION", "EFFORT", "REQUEST_ID_HEADERS", "HttpResponse", "HttpSend", "urllib_send",
-    "OK", "REFUSAL", "TRUNCATED", "OUT_OF_CREDIT", "KEY_REFUSED", "EvaluatorReply", "Evaluator",
+    "OK", "REFUSAL", "TRUNCATED", "OUT_OF_CREDIT", "KEY_REFUSED", "HTTP_ERROR", "NETWORK", "TIMEOUT",
+    "EvaluatorReply", "Evaluator",
+    "SPEND_LIMIT_CODE", "RETRY_AFTER_MAX_S", "retry_after_seconds", "failure_outcome",
     "MessagesApiEvaluator", "Field", "ProviderSpec", "PROVIDERS", "FAKE", "FAKE_LABEL",
     "fake_provider", "FakeEvaluator", "foundry_messages_url", "key_hint", "model_endpoint",
 ]
@@ -70,7 +72,10 @@ OK, REFUSAL, TRUNCATED = "ok", "refusal", "truncated"
 #: The provider refused the key's account for want of credit, or refused the key itself.
 #: Neither is billed; both mark the key and send marking down the list.
 OUT_OF_CREDIT, KEY_REFUSED = "out_of_credit", "key_refused"
-NO_ANSWER = ("http_error", "network", "bad_envelope", "error", OUT_OF_CREDIT, KEY_REFUSED)
+#: No response: the call ran out of its own time (``TIMEOUT``), or the connection could not
+#: be made or was lost (``NETWORK``). ``HTTP_ERROR`` is any other response but a 200.
+HTTP_ERROR, NETWORK, TIMEOUT = "http_error", "network", "timeout"
+NO_ANSWER = (HTTP_ERROR, NETWORK, TIMEOUT, "bad_envelope", "error", OUT_OF_CREDIT, KEY_REFUSED)
 
 
 @dataclass(frozen=True)
@@ -85,6 +90,9 @@ class EvaluatorReply:
     #: True when the provider may have done (and billed) work whose size is unknown: a
     #: network failure or timeout. The spend reservation is then kept, not settled to 0.
     usage_unknown: bool = False
+    #: How long the provider asked callers to wait, in seconds, when its response said so
+    #: (``retry-after``, on a 429). ``None`` when it did not, or said it unreadably.
+    retry_after_s: float | None = None
 
     @property
     def answered(self) -> bool:
@@ -105,10 +113,43 @@ class Evaluator(ABC):
 
 # -- the Claude Messages API, for every provider that serves it ------------------
 
+SPEND_LIMIT_CODE = "enforced_spend_limit_reached"
+"""``error.details.error_code`` of the 429 the Claude API sends when the organisation's
+monthly spend limit is reached. It carries no ``retry-after`` and "keeps failing until
+access resumes" (https://platform.claude.com/docs/en/api/errors), so it is a credit refusal
+and not a rate limit."""
+
+RETRY_AFTER_MAX_S = 60 * 60.0
+"""The longest ``retry-after`` taken at its word. A longer one is cut to this: the endpoint
+is then tried with one call, which is told again if the provider still means it."""
+
+
+def retry_after_seconds(raw: str | None, now_s: float | None = None) -> float | None:
+    """A ``retry-after`` header as seconds from now: a number of seconds, or an HTTP date.
+    ``None`` when there is none or it cannot be read; never negative, never more than
+    ``RETRY_AFTER_MAX_S``."""
+    if raw is None or not str(raw).strip():
+        return None
+    text = str(raw).strip()
+    try:
+        seconds = float(text)
+    except ValueError:
+        from email.utils import parsedate_to_datetime  # here only: a date is the rare form
+
+        try:
+            seconds = parsedate_to_datetime(text).timestamp() - (time.time() if now_s is None else now_s)
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if seconds != seconds:  # NaN
+        return None
+    return min(max(seconds, 0.0), RETRY_AFTER_MAX_S)
+
+
 def failure_outcome(status: int, text: str) -> str:
     """What a non-200 reply means. 402 (``billing_error``) is a credit refusal, as is a 400
-    whose message is about the credit balance (the Claude API's older form); 401 and 403
-    refuse the key. Anything else is a plain error: the key is not marked."""
+    whose message is about the credit balance (the Claude API's older form) and the 429 of
+    a reached spend limit (``SPEND_LIMIT_CODE``); 401 and 403 refuse the key. Anything else
+    is a plain error: the key is not marked."""
     error: dict = {}
     try:
         data = json.loads(text)
@@ -117,11 +158,13 @@ def failure_outcome(status: int, text: str) -> str:
         pass
     kind = str(error.get("type", ""))
     message = str(error.get("message", "")).lower()
-    if status == 402 or kind == "billing_error" or (status == 400 and "credit balance" in message):
+    details = error.get("details") if isinstance(error.get("details"), dict) else {}
+    if (status == 402 or kind == "billing_error" or (status == 400 and "credit balance" in message)
+            or details.get("error_code") == SPEND_LIMIT_CODE):
         return OUT_OF_CREDIT
     if status in (401, 403) or kind in ("authentication_error", "permission_error"):
         return KEY_REFUSED
-    return "http_error"
+    return HTTP_ERROR
 
 
 class MessagesApiEvaluator(Evaluator):
@@ -169,13 +212,15 @@ class MessagesApiEvaluator(Evaluator):
         started = self._clock_ms()
         try:
             response = await self._send("POST", self._url, headers, json.dumps(body), timeout_s)
-        except Exception:  # network failure or timeout: the provider may still have billed
-            return EvaluatorReply("network", latency_ms=self._clock_ms() - started, usage_unknown=True)
+        except Exception as e:  # either way the provider may still have billed
+            return EvaluatorReply(TIMEOUT if isinstance(e, TimeoutError) else NETWORK,
+                                  latency_ms=self._clock_ms() - started, usage_unknown=True)
         latency = self._clock_ms() - started
         request_id = next((response.headers[h] for h in REQUEST_ID_HEADERS if response.headers.get(h)), None)
         if response.status != 200:
             return EvaluatorReply(failure_outcome(response.status, response.text), http_status=response.status,
-                                  request_id=request_id, latency_ms=latency)
+                                  request_id=request_id, latency_ms=latency,
+                                  retry_after_s=retry_after_seconds(response.headers.get(RETRY_AFTER_HEADER)))
         return _read_message(response.text, response.status, request_id, latency)
 
 

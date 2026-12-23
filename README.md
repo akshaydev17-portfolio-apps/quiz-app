@@ -33,6 +33,12 @@ count — until the solver submits or the clock runs out.
   Each answer is sent in its own model call, at most five at a time per model
   endpoint
   ([ADR 0029](docs/adr/0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md)).
+  Submit does not wait for it: marking runs after the response and from a job that
+  runs every minute, so it carries on with the tab closed, waits out a rate limit or
+  an outage, and resumes by itself when a key, a model entry or a cap is fixed. An
+  answer whose reply cannot be used is tried three times and then reads "couldn't be
+  marked"; it is never scored 0
+  ([ADR 0030](docs/adr/0030-marking-runs-in-the-background-and-recovers-by-itself.md)).
   The admin adds the keys (Anthropic API, Amazon Bedrock, Azure AI Foundry) on the
   admin page, where they are stored sealed and never shown again, and orders the
   key · model entries marking tries, each with an optional monthly cap
@@ -119,7 +125,8 @@ cd frontend && npm install && NEXT_PUBLIC_API_BASE=http://127.0.0.1:8787 npx nex
 ```
 
 The dev server signs you in as `DEV_EMAIL` (default `dev@example.com`) and treats
-that address as an admin, so `/admin` works without Cloudflare Access.
+that address as an admin, so `/admin` works without Cloudflare Access. It also runs
+the marking sweep once a minute, as the deployed Worker's cron trigger does.
 
 ## Deploy
 

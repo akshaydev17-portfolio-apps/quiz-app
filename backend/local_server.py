@@ -20,6 +20,10 @@ KEY_ENCRYPTION_KEY from this process's environment (32 bytes, base64). Without i
 random key is made at start, so keys you add only last until the server restarts. Real
 providers are called over urllib: use a separate dev key with its own small spend
 limit, never the production one.
+
+Marking runs as on the Worker (ADR 0030), with two stand-ins for its runtime: a submit's
+head start runs before the response instead of after it, and a thread does what the
+every-minute cron trigger does.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -131,8 +136,18 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def sweep_every_minute() -> None:
+    """In place of the Worker's cron trigger: one sweep of the written answers that are due,
+    every 60 seconds. A sweep contains its own failures."""
+    while True:
+        time.sleep(60)
+        with LOCK:
+            asyncio.run(API.sweep())
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8787"))
+    threading.Thread(target=sweep_every_minute, daemon=True).start()
     print(f"quiz backend listening on http://127.0.0.1:{port}/quiz/api")
     print(f"  db       : {DB_PATH}")
     print(f"  identity : {DEV_EMAIL}" + (" (admin)" if DEV_EMAIL in ADMIN_EMAILS else ""))
@@ -141,4 +156,5 @@ if __name__ == "__main__":
             else "sealed under KEY_ENCRYPTION_KEY" if master_key(os.environ.get(MASTER_KEY_SECRET))
             else "sealed under a key made at start (lost on restart)")
     print(f"  keys     : {keys}")
+    print("  marking  : a sweep every 60 s")
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

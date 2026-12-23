@@ -11,6 +11,11 @@
   provider still takes it (it clears or sets the out-of-credit mark), and, where the
   provider can report one, reads the real budget figure with the read-only billing
   credential.
+* Whatever the admin saves here (a key, an entry, a cap, the order), and a check that
+  passes, makes every waiting answer due at once (ADR 0030): the next sweep, within a
+  minute, looks at each again under the new state. It also revives the answers that
+  "couldn't be marked" because their calls were lost. A check that passes also ends its
+  endpoint's pause.
 
 Money shown is what the provider reports where it can (a cloud budget), else the app's
 own tracking of each call's tokens times the entry's prices, never a typed-in balance.
@@ -30,6 +35,7 @@ from ..d1.evaluations import (
     D1EvaluationRepository,
     EvaluatorEntry,
     EvaluatorKey,
+    KeyMark,
     Reservation,
     Settlement,
     StoredBalance,
@@ -114,7 +120,7 @@ class KeyStatus:
     provider_label: str
     state: str                 # READY, OUT_OF_CREDIT, KEY_REFUSED or UNREADABLE
     problem: str | None        # why it cannot be used now, in words
-    retry_at: int | None       # when marking will try an out-of-credit or refused key again
+    retry_at: int | None       # when marking next tests an out-of-credit or refused key, if an answer waits
     spent_micros: int          # this month, every entry of the key plus its probes
     entries: int
     reads_balance: bool
@@ -129,6 +135,8 @@ class EntryStatus:
     problem: str | None
     balance: StoredBalance | None
     balance_at: int | None
+    paused_until: int | None = None   # its model endpoint takes no marking call until then
+    pause_reason: str | None = None
 
     @property
     def left_of_cap_micros(self) -> int | None:
@@ -144,11 +152,13 @@ class EvaluatorsOverview:
     entries: tuple[EntryStatus, ...]
     presets: tuple[PricePreset, ...]
     month: str
-    awaiting: int
-    flagged: int
+    awaiting: int                      # written answers still to be marked
+    flagged: int                       # scored 0 before ADR 0030
     awaiting_reasons: dict[str, int]
     settings: EvaluationSettings
     calls_today: int
+    failed: int = 0                    # written answers that "couldn't be marked"
+    failed_reasons: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -223,6 +233,7 @@ class EvaluatorAdmin:
                 reads_balance=self._ring.reads_balance(key),
             ))
         status_of = {k.key.id: k for k in keys}
+        endpoints = await self._repo.list_endpoints()
         rows = []
         for e in entries:
             k = status_of[e.key_id]
@@ -230,17 +241,21 @@ class EvaluatorAdmin:
             problem = k.problem
             if problem is None and e.monthly_cap_micros is not None and spent >= e.monthly_cap_micros:
                 problem = "monthly cap reached"
+            state = endpoints.get(model_endpoint(k.key.provider, k.key.settings, e.model))
+            paused = state is not None and state.paused_until is not None and state.paused_until > now
             rows.append(EntryStatus(
                 entry=e, provider_label=k.provider_label, spent_micros=spent, usable=problem is None,
                 problem=problem, balance=k.key.balance, balance_at=k.key.balance_at,
+                paused_until=state.paused_until if paused else None, pause_reason=state.reason if paused else None,
             ))
-        awaiting, flagged, reasons = await self._repo.queue()
+        queue = await self._repo.queue()
         everyone, _ = await self._repo.calls_today(utc_day(now), user.email)
         presets = PRICE_PRESETS + ((FAKE_PRESET,) if FAKE in self._ring.providers else ())
         return EvaluatorsOverview(
             key_storage_ready=self._ring.ready, providers=tuple(self._ring.providers.values()),
-            keys=tuple(keys), entries=tuple(rows), presets=presets, month=month, awaiting=awaiting,
-            flagged=flagged, awaiting_reasons=reasons, settings=self._settings, calls_today=everyone,
+            keys=tuple(keys), entries=tuple(rows), presets=presets, month=month, awaiting=queue.awaiting,
+            flagged=queue.flagged, awaiting_reasons=queue.reasons, settings=self._settings, calls_today=everyone,
+            failed=queue.failed, failed_reasons=queue.failed_reasons,
         )
 
     # -- keys ----------------------------------------------------------------
@@ -260,8 +275,10 @@ class EvaluatorAdmin:
             raise_no_storage()
         sealed = await self._ring.seal_key(spec.id, secrets)
         sealed_billing, billing_settings = (await self._seal_billing(spec, billing)) if billing else (None, None)
-        return await self._repo.add_key(spec.id, label, sealed, key_hint(secrets), plain, sealed_billing,
-                                        billing_settings, self._clock.now_ms())
+        key_id = await self._repo.add_key(spec.id, label, sealed, key_hint(secrets), plain, sealed_billing,
+                                          billing_settings, self._clock.now_ms())
+        await self._repo.wake_waiting()
+        return key_id
 
     async def update_key(self, user: User, key_id: int, payload: object) -> None:
         """Any of ``label``; ``fields`` (the whole key, re-entered); ``billing`` (the whole
@@ -294,6 +311,7 @@ class EvaluatorAdmin:
     async def remove_key(self, user: User, key_id: int) -> None:
         require_admin(user)
         await self._repo.delete_key(key_id)
+        await self._repo.wake_waiting()
 
     def _billing_from(self, spec: ProviderSpec, raw: object, errors: list[str]):
         """(secret values, plain values) of a billing credential, or None for none."""
@@ -310,7 +328,8 @@ class EvaluatorAdmin:
 
     async def check(self, user: User, key_id: int) -> CheckResult:
         """Probe the key now (clearing or setting its out-of-credit or refused mark), and
-        read the provider's budget figure where it can report one."""
+        read the provider's budget figure where it can report one. A probe that the model
+        answers also ends its endpoint's pause and makes every waiting answer due."""
         require_admin(user)
         key = await self._repo.get_key(key_id)
         now = self._clock.now_ms()
@@ -334,10 +353,13 @@ class EvaluatorAdmin:
         token = uuid4().hex
         # A probe is a call to the model endpoint like any other, so it takes one of the
         # endpoint's slots and is refused when marking holds them all (ADR 0029). No cap
-        # and no quota apply to it, so a refusal can only be a full endpoint.
+        # and no quota apply to it, so a refusal can only be a full endpoint. It is the
+        # admin's own single call, made on a click: it does not wait for a paused endpoint
+        # or a marked key (ADR 0030), which is how the admin ends either at once.
+        endpoint = model_endpoint(key.provider, key.settings, model)
         refused = await self._repo.reserve(Reservation(
             token=token, entry_id=entry.id if entry else None, key_id=key.id, provider=key.provider, model=model,
-            endpoint=model_endpoint(key.provider, key.settings, model), attempt_id=None, question_id=None,
+            endpoint=endpoint, attempt_id=None, question_id=None,
             user_email=user.email, trigger=CHECK, day=utc_day(now), month=utc_month(now),
             reserved_micros=reserved, rubric=RUBRIC_VERSION, created_at=now,
         ), None, None, None, SLOT_LIMIT, now - SLOT_LEASE_MS)
@@ -357,10 +379,10 @@ class EvaluatorAdmin:
             reply.request_id, reply.outcome,
         ))
         if reply.outcome in (OUT_OF_CREDIT, KEY_REFUSED):
-            await self._repo.mark_key(key.id, reply.outcome, now)
+            await self._repo.mark_key(KeyMark(key.id, key.sealed_key, reply.outcome, now))
             return UNUSABLE_REASONS[reply.outcome]
         if reply.answered:
-            await self._repo.mark_key(key.id, None, None)
+            await self._repo.check_passed(key.id, key.sealed_key, endpoint, now)
             return CHECK_WORKING
         return f"provider error ({reply.http_status})" if reply.http_status else "the provider did not answer"
 
@@ -397,7 +419,10 @@ class EvaluatorAdmin:
         cap, input_price, output_price = _entry_money(body, errors)
         if errors:
             raise Invalid("; ".join(errors))
-        return await self._repo.add_entry(key_id, model.strip(), cap, input_price, output_price, self._clock.now_ms())
+        entry_id = await self._repo.add_entry(
+            key_id, model.strip(), cap, input_price, output_price, self._clock.now_ms())
+        await self._repo.wake_waiting()
+        return entry_id
 
     async def update_entry(self, user: User, entry_id: int, payload: object) -> None:
         require_admin(user)
@@ -406,10 +431,12 @@ class EvaluatorAdmin:
         if errors:
             raise Invalid("; ".join(errors))
         await self._repo.update_entry(entry_id, cap, input_price, output_price, self._clock.now_ms())
+        await self._repo.wake_waiting()
 
     async def remove_entry(self, user: User, entry_id: int) -> None:
         require_admin(user)
         await self._repo.delete_entry(entry_id)
+        await self._repo.wake_waiting()
 
     async def reorder(self, user: User, payload: object) -> None:
         """``{"ids": [...]}``: every entry's id exactly once, first to last."""
@@ -420,6 +447,7 @@ class EvaluatorAdmin:
                 or sorted(ids) != sorted(current)):
             raise Invalid("ids must list every evaluator exactly once")
         await self._repo.reorder(ids, self._clock.now_ms())
+        await self._repo.wake_waiting()
 
 
 

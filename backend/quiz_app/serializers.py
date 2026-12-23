@@ -16,7 +16,20 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from .models import AWAITING, MARKED, SUBJECTIVE, Attempt, QuestionResult, QuizSetInfo, ReviewQuestion, TextMark, User
+from .models import (
+    AWAITING,
+    MARKED,
+    SUBJECTIVE,
+    UNMARKED,
+    Attempt,
+    QuestionResult,
+    QuizSetInfo,
+    ReviewQuestion,
+    TextMark,
+    User,
+    WrittenStanding,
+    score_is_provisional,
+)
 from .models import Moved, TopicInfo
 from .scoring import ScoringPolicyFactory
 from .services.attempts import AttemptSession, ResultsView
@@ -179,17 +192,17 @@ def results(view: ResultsView) -> dict:
                 for o in q.options
             ],
         })
+    written = WrittenStanding(
+        awaiting=sum(1 for m in view.marks.values() if m.standing == AWAITING),
+        unmarked=sum(1 for m in view.marks.values() if m.standing == UNMARKED),
+    )
     return {
         "attempt": {
             "id": attempt.id,
             "status": attempt.status,
             "started_at": attempt.started_at,
             "finished_at": attempt.finished_at,
-            "score": attempt.score,
-            "max_score": attempt.max_score,
-            # Written answers still waiting for the evaluator: the score is provisional
-            # until this is 0, and each of them adds to it when marked.
-            "awaiting_count": sum(1 for m in view.marks.values() if m.status == AWAITING),
+            **_score(attempt.score, attempt.max_score, written),
         },
         "set": {
             "id": attempt.set_id,          # None once the set has been deleted
@@ -202,13 +215,28 @@ def results(view: ResultsView) -> dict:
     }
 
 
+def _score(score: float, max_score: float, written: WrittenStanding) -> dict:
+    """An attempt's score as a response carries it. ``awaiting_count`` written answers are
+    still to be marked, each adding to the score when it is; ``unmarked_count`` "couldn't
+    be marked". ``provisional`` says whether the score may still change, which
+    ``models.score_is_provisional`` decides."""
+    return {
+        "score": score,
+        "max_score": max_score,
+        "awaiting_count": written.awaiting,
+        "unmarked_count": written.unmarked,
+        "provisional": score_is_provisional(written),
+    }
+
+
 def _subjective_result(q: ReviewQuestion, text: str | None, reveal: bool, mark: TextMark | None) -> dict:
     """A subjective question on the results page.
 
     ``evaluation`` is ``blank`` (0), ``awaiting`` (nothing counted yet, so no
-    ``awarded_points``), ``marked`` (the evaluator's marks and feedback) or ``flagged``
-    (0, flagged for review), out of ``points``; ``None`` with no points at all for an
-    attempt started before written answers were marked. Never who or what marked it.
+    ``awarded_points``), ``marked`` (the evaluator's marks and feedback), ``unmarked``
+    (it "couldn't be marked": no ``awarded_points``, never a 0) or ``flagged`` (0, from
+    before ADR 0030), out of ``points``; ``None`` with no points at all for an attempt
+    started before written answers were marked. Never who or what marked it, or why not.
 
     The solver always sees what they typed (``None`` when they left it blank); the model
     answer follows ``reveal_answers``, like the explanation."""
@@ -217,19 +245,19 @@ def _subjective_result(q: ReviewQuestion, text: str | None, reveal: bool, mark: 
         "kind": q.kind,
         "prompt": q.prompt,
         "points": mark.max_marks if mark else None,
-        "awarded_points": None if mark is None or mark.status == AWAITING else mark.awarded,
+        "awarded_points": None if mark is None or mark.status == AWAITING else mark.awarded,  # unmarked too
         "is_correct": None,
         "explanation": q.explanation if reveal else None,
         "options": [],
         "text_answer": text,
         "model_answer": q.model_answer if reveal else None,
-        "evaluation": mark.status if mark else None,
+        "evaluation": mark.standing if mark else None,
         "feedback": mark.feedback if mark and mark.status == MARKED else None,
     }
 
 
-def history(attempts: list[Attempt], awaiting: dict[str, int] | None = None) -> dict:
-    awaiting = awaiting or {}
+def history(attempts: list[Attempt], written: dict[str, WrittenStanding] | None = None) -> dict:
+    written = written or {}
     return {
         "attempts": [
             {
@@ -240,10 +268,9 @@ def history(attempts: list[Attempt], awaiting: dict[str, int] | None = None) -> 
                 "status": a.status,
                 "started_at": a.started_at,
                 "finished_at": a.finished_at,
-                "score": None if a.is_open else a.score,
-                "max_score": None if a.is_open else a.max_score,
-                # Written answers still awaiting the evaluator: the score is provisional.
-                "awaiting_count": awaiting.get(a.id, 0),
+                **(_score(a.score, a.max_score, written.get(a.id, WrittenStanding())) if not a.is_open else
+                   {"score": None, "max_score": None, "awaiting_count": 0, "unmarked_count": 0,
+                    "provisional": False}),
             }
             for a in attempts
         ]
@@ -489,6 +516,9 @@ def admin_evaluators(o: EvaluatorsOverview) -> dict:
                 "provider_budget": _balance(s.balance, s.balance_at),
                 "input_price_per_mtok": s.entry.input_price_per_mtok,
                 "output_price_per_mtok": s.entry.output_price_per_mtok,
+                # Its model endpoint takes no marking call until then, and why (ADR 0030).
+                "paused_until": s.paused_until,
+                "pause_reason": s.pause_reason,
             }
             for s in o.entries
         ],
@@ -498,7 +528,12 @@ def admin_evaluators(o: EvaluatorsOverview) -> dict:
              "output_price_per_mtok": p.output_per_mtok, "source": p.source}
             for p in o.presets
         ],
-        "queue": {"awaiting": o.awaiting, "flagged": o.flagged, "awaiting_reasons": o.awaiting_reasons},
+        "queue": {
+            "awaiting": o.awaiting, "awaiting_reasons": o.awaiting_reasons,
+            # "Couldn't be marked": left alone by background marking until an admin re-run.
+            "unmarked": o.failed, "unmarked_reasons": o.failed_reasons or {},
+            "flagged": o.flagged,
+        },
         "quotas": {
             "per_user_daily": o.settings.user_daily,
             "global_daily": o.settings.global_daily,

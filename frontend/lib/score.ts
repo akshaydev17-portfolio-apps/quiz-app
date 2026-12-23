@@ -55,12 +55,20 @@ export function isMarked(maxScore: number): boolean {
 
 /**
  * An attempt's score in a line: `score / max_score`, or "Not marked" when nothing in it is marked.
- * With written answers still awaiting the evaluator, the score so far is provisional, and says so.
+ * With written answers still awaiting the evaluator, or that it couldn't mark, the score so far
+ * is not final, and the line says how many of each.
  */
-export function scoreLine(score: number, maxScore: number, awaiting = 0): string {
+export function scoreLine(score: number, maxScore: number, awaiting = 0, unmarked = 0): string {
   if (!isMarked(maxScore)) return NOT_MARKED;
-  const line = `${formatScore(score)} / ${formatScore(maxScore)}`;
-  return awaiting > 0 ? `${line} · ${awaiting} awaiting` : line;
+  const parts = [`${formatScore(score)} / ${formatScore(maxScore)}`];
+  if (awaiting > 0) parts.push(`${awaiting} awaiting`);
+  if (unmarked > 0) parts.push(`${unmarked} couldn’t be marked`);
+  return parts.join(' · ');
+}
+
+/** "1 written answer" or "3 written answers". */
+export function writtenAnswers(n: number): string {
+  return `${n} written ${n === 1 ? 'answer' : 'answers'}`;
 }
 
 /** `score / max_score` as a whole percent, below zero when the score is. Only for a marked attempt (`isMarked`). */
