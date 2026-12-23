@@ -10,10 +10,9 @@ by default; tests and the local server add the fake), and ``send`` is the outbou
 they use. ``settings`` are the numbers kept as configuration; ``settings_from`` reads them.
 
 ``mail`` sends the app's own email (``mail.MailSend``): the Worker's is its ``send_email``
-binding; ``None``, as in the local server, means nothing can be sent. Only the Worker's
+binding; ``None`` means nothing can be sent. Only the Worker's
 scheduled job sends, and it needs only the test alert, so ``build_alert_check`` builds that
-one service by itself. The API never sends: it is given ``mail`` so that the scheduled
-test's state can say when there is no binding to send with.
+one service by itself. The API only reads the scheduled test's state and is given no ``mail``.
 """
 
 from __future__ import annotations
@@ -94,7 +93,6 @@ def build_api(
     send: HttpSend | None = None,
     settings: EvaluationSettings | None = None,
     log: Callable[[str], None] = print,
-    mail: MailSend | None = None,
 ) -> Api:
     clock = clock or SystemClock()
     admin_emails = frozenset(admin_emails)
@@ -112,5 +110,5 @@ def build_api(
         public=PublicCatalogService(D1Catalog(db), D1PaperSource(db)),
         evaluation=evaluation,
         evaluators=EvaluatorAdmin(evaluation_repo, ring, clock, settings),
-        alert_check=build_alert_check(db, admin_emails, clock, mail, log),
+        alert_check=build_alert_check(db, admin_emails, clock, log=log),
     )

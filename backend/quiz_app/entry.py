@@ -67,7 +67,6 @@ class Default(WorkerEntrypoint):
             body = decode_body(str(await request.text()))
         identity = await CloudflareAccessIdentity(getattr(self, "ctx", None)).identify(request)
         from .worker_http import worker_send  # Worker-only: needs the js and pyodide modules
-        from .worker_mail import worker_mail  # Worker-only, for the same reason
 
         api = build_api(
             self.env.DB,
@@ -75,7 +74,6 @@ class Default(WorkerEntrypoint):
             cipher=_cipher(self.env),
             send=worker_send,
             settings=settings_from(lambda name: _setting(self.env, name)),
-            mail=worker_mail(self.env),  # never called here: it tells the API a binding exists
         )
         path = request_path(request)
         status, payload = await api.handle(method, path, body, identity)

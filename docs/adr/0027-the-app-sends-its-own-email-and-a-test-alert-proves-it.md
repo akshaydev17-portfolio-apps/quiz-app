@@ -53,7 +53,9 @@ The backend had no dependency, no scheduled handler and no cron trigger.
   (`CHECK (id = 1)`), so the mark holds across ticks and across deploys.
 - **A misconfiguration does not use up the one test.** If `ADMIN_EMAILS` holds no address
   or more than one, or the Worker has no binding, the tick sends nothing, claims nothing,
-  and the admin page shows "Waiting" with the reason. The job does not guess a recipient.
+  and logs the reason. The admin page shows "Waiting" with the reason when it is
+  `ADMIN_EMAILS`; requests are not given the binding, so the page does not report a missing
+  one. The job does not guess a recipient.
 - **The trigger and the test email are temporary; the sending code and the shared layout
   stay.** `*/5 * * * *` gets the test out within minutes of the deploy that adds it
   (Cloudflare says a new trigger can take up to 15 minutes to start). Once the test is

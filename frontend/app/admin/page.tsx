@@ -246,7 +246,7 @@ export default function AdminPage() {
             </div>
             <div className="alert-reports">
               {scheduledError !== null && (
-                <AlertReportView title="Scheduled test" report={scheduledReadFailedReport(scheduledError, scheduled)} />
+                <AlertReportView title="Scheduled test" report={scheduledReadFailedReport(scheduledError)} />
               )}
               {scheduledError === null && scheduled && (
                 <AlertReportView title="Scheduled test" report={scheduledReport(scheduled)} />

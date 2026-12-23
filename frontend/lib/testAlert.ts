@@ -55,9 +55,7 @@ export function scheduledReport(s: ScheduledTestAlert): AlertReport {
   }
 }
 
-/** The scheduled test when reading its state failed: the last known state, if any, with the read error. */
-export function scheduledReadFailedReport(error: string, last: ScheduledTestAlert | null): AlertReport {
-  if (!last) return { tone: 'bad', headline: 'Could not be read', detail: error, facts: [] };
-  const known = scheduledReport(last);
-  return { ...known, note: `${known.note} This is the last known state; reading it again failed: ${error}` };
+/** The scheduled test when reading its state failed: the read error. */
+export function scheduledReadFailedReport(error: string): AlertReport {
+  return { tone: 'bad', headline: 'Could not be read', detail: error, facts: [] };
 }

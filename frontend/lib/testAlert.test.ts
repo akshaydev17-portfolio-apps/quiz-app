@@ -49,16 +49,7 @@ test('the scheduled test, started with no outcome, is not called sent', () => {
   assert.match(report.note ?? '', /may or may not have gone out/);
 });
 
-test('the scheduled test, never read, shows the read error', () => {
-  assert.deepEqual(scheduledReadFailedReport('HTTP 500', null),
+test('the scheduled test, when its state cannot be read, shows the read error', () => {
+  assert.deepEqual(scheduledReadFailedReport('HTTP 500'),
     { tone: 'bad', headline: 'Could not be read', detail: 'HTTP 500', facts: [] });
-});
-
-test('the scheduled test, when a refresh fails, keeps its last known state and shows the read error', () => {
-  const last = scheduled({ state: 'failed', send_id: 'B81D03A6', at: AT, error: 'E_DAILY_LIMIT_EXCEEDED: daily limit' });
-  const { note, ...shown } = scheduledReadFailedReport('HTTP 500', last);
-  const { note: knownNote, ...known } = scheduledReport(last);
-  assert.deepEqual(shown, known);
-  assert.ok(note?.startsWith(knownNote ?? ''));
-  assert.match(note ?? '', /reading it again failed: HTTP 500/);
 });

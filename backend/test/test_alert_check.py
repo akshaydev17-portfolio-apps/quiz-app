@@ -74,7 +74,7 @@ class Case(unittest.IsolatedAsyncioTestCase):
         self.clock = FakeClock(START)
         self.outbox = Outbox()
         self.logged: list[str] = []
-        self.api = build_api(self.db, self.ADMINS, self.clock, mail=self.outbox)
+        self.api = build_api(self.db, self.ADMINS, self.clock)
 
     def job(self, admins=None, mail="outbox", db=None, new_id=None):
         """The scheduled job as the Worker builds it on each tick: a fresh service over the same database."""
@@ -173,7 +173,7 @@ class ScheduledTest(Case):
 
         conn = sqlite3.connect(":memory:", factory=FlakyConnection)
         db = fresh_db(conn)
-        api = build_api(db, self.ADMINS, self.clock, mail=self.outbox)
+        api = build_api(db, self.ADMINS, self.clock)
         conn.arm(3)  # the read, the claim, then the write of the outcome fails
         with self.assertRaises(RuntimeError):
             await self.job(db=db).run_scheduled()
@@ -222,7 +222,6 @@ class ScheduledTest(Case):
             for body in (None, {"to": "someone-else@example.com"}):
                 self.assertEqual(await self.api.handle(method, P, body, ADMIN), (404, {"error": "not found"}))
         await self.state()
-        self.assertEqual(self.outbox.messages, [])
         self.assertEqual((await self.row()).results, [])
 
 
@@ -240,7 +239,7 @@ class NoSingleRecipientTest(Case):
     async def test_two_admin_addresses_send_nothing_and_the_page_says_why(self):
         admins = [ADMIN.email, "second@example.com"]
         why = await self.check(admins, 2)
-        api = build_api(self.db, admins, self.clock, mail=self.outbox)
+        api = build_api(self.db, admins, self.clock)
         _, body = await api.handle("GET", P, None, ADMIN)
         self.assertEqual((body["scheduled"]["state"], body["scheduled"]["error"]), ("waiting", why))
 
@@ -255,10 +254,7 @@ class NoSingleRecipientTest(Case):
     async def test_without_an_email_binding_it_waits_and_uses_nothing_up(self):
         self.assertEqual(await self.job(mail=None).run_scheduled(), "waiting")
         self.assertEqual((await self.row()).results, [])
-        api = build_api(self.db, self.ADMINS, self.clock, mail=None)
-        _, body = await api.handle("GET", P, None, ADMIN)
-        self.assertEqual((body["scheduled"]["state"], body["scheduled"]["error"]),
-                         ("waiting", "this server has no email binding, so it cannot send"))
+        self.assertEqual(json.loads(self.logged[-1])["error"], "this server has no email binding, so it cannot send")
 
 
 class MessageTest(unittest.TestCase):

@@ -181,12 +181,11 @@ class FetchTest(unittest.IsolatedAsyncioTestCase):
         from helpers import fresh_db, sample_import
 
         self.sample_import = sample_import
-        # The outbound-HTTP and mail shims need the Workers runtime; nothing here sends anything.
+        # The outbound-HTTP shim needs the Workers runtime; nothing here sends anything.
         self.saved = sys.modules.get("quiz_app.worker_http", _MISSING)
         shim = types.ModuleType("quiz_app.worker_http")
         shim.worker_send = None
         sys.modules["quiz_app.worker_http"] = shim
-        self.saved_mail = _stub_worker_mail(lambda env: None)
 
         class Access:
             async def getIdentity(self):
@@ -201,7 +200,6 @@ class FetchTest(unittest.IsolatedAsyncioTestCase):
             sys.modules.pop("quiz_app.worker_http", None)
         else:
             sys.modules["quiz_app.worker_http"] = self.saved
-        _restore_worker_mail(self.saved_mail)
 
     async def send(self, method: str, path: str, body=None):
         class Request:
@@ -239,21 +237,6 @@ class FetchTest(unittest.IsolatedAsyncioTestCase):
                 raise AssertionError("a GET's body was read")
 
         self.assertEqual((await self.worker.fetch(Request())).status, 200)
-
-    async def test_the_admin_page_is_told_whether_the_worker_has_its_mail_binding(self):
-        """``fetch`` hands the API the binding's sender and no request ever calls it: it only
-        lets the scheduled test's state say when the Worker has nothing to send with."""
-        status, body = await self.send("GET", "/admin/test-alert")
-        self.assertEqual((status, body["scheduled"]["state"]), (200, "waiting"))
-        self.assertIn("no email binding", body["scheduled"]["error"])
-
-        async def send(message):
-            raise AssertionError("a request must never send")
-
-        _stub_worker_mail(lambda env: send if env is self.worker.env else None)  # tearDown restores
-        status, body = await self.send("GET", "/admin/test-alert")
-        self.assertEqual((status, body["scheduled"]["state"]), (200, "not_run"))
-        self.assertEqual((await self.send("POST", "/admin/test-alert", {}))[0], 404)
 
 
 class ScheduledTest(unittest.IsolatedAsyncioTestCase):

@@ -70,7 +70,7 @@ class AlertCheckService:
         _require_admin(user)
         run = await self._runs.get()
         if run is None:
-            blocker = self._blocker()
+            blocker = self._recipient_blocker()
             return ScheduledState(WAITING, error=blocker) if blocker else ScheduledState(NOT_RUN)
         return ScheduledState(run.outcome or STARTED, send_id=run.send_id, at=run.started_at,
                               message_id=run.message_id, error=run.error)
@@ -81,7 +81,7 @@ class AlertCheckService:
         nothing. Returns what it did, and logs it without any address."""
         if await self._runs.get() is not None:
             return "done-before"
-        blocker = self._blocker()
+        blocker = NO_BINDING if self._mail is None else self._recipient_blocker()
         if blocker:
             return self._logged("waiting", error=blocker)
         send_id, at = self._new_id(), self._clock.now_ms()
@@ -96,11 +96,9 @@ class AlertCheckService:
         await self._runs.finish(outcome, self._clock.now_ms(), message_id, error)
         return outcome
 
-    def _blocker(self) -> str | None:
-        """Why the scheduled test cannot be sent as things are, or ``None``. Checked before
-        the claim, so a misconfiguration does not use up the one test."""
-        if self._mail is None:
-            return NO_BINDING
+    def _recipient_blocker(self) -> str | None:
+        """Why there is no one address to send the scheduled test to, or ``None``. Checked
+        before the claim, so a misconfiguration does not use up the one test."""
         if len(self._admins) != 1:
             return (
                 f"ADMIN_EMAILS holds {len(self._admins)} addresses; the scheduled test alert "
@@ -110,7 +108,7 @@ class AlertCheckService:
 
     async def _send(self, to: str, at: int, send_id: str) -> tuple[str | None, str | None]:
         """(message id, ``None``) when Cloudflare accepted it, else (``None``, exact failure).
-        Reached only past ``_blocker``, so there is a binding."""
+        Reached only once ``run_scheduled`` has checked that there is a binding."""
         try:
             # Imported here, not at the top: it is the one module that needs Jinja, and a
             # server that cannot send (the local one) must run without it. The Worker has
