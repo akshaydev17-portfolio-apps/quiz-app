@@ -120,9 +120,9 @@ because of load (ADR 0029 made the same choice for a full endpoint).
 | --- | --- |
 | An endpoint's failures in a row | 1, 2, 4, 8, 16, 32, then 60 minutes each; never less than the provider's `retry-after` |
 | A `retry-after` | honoured as sent, up to 1 hour; a shorter one than the wait above does not shorten it |
-| An endpoint failing for 24 hours without one success | 6 hours between calls: four a day |
+| An endpoint failing for 24 hours without one success (tried after each pause) | 6 hours between calls: four a day |
 | An answer's 1st and 2nd unusable reply | 1 minute, 5 minutes |
-| An answer's 1st to 5th call lost | 1, 2, 4, 8, 16 minutes, and never less than its endpoint's pause |
+| An answer's 1st to 5th call lost | 1, 2, 4, 8, 16 minutes, and its endpoint's pause when that is longer |
 | An answer whose run was cut off | 3, 6, 12, 24, 48, then 60 minutes each before another run takes it over |
 | A key marked refused or out of credit | 1 hour, then one test call |
 | No call possible | 1 hour, or the next UTC midnight if that is sooner (the day and the month roll over then) |
@@ -131,6 +131,18 @@ because of load (ADR 0029 made the same choice for a full endpoint).
 After an endpoint's pause it takes one call at a time until one succeeds. One success
 ends the failures and marking is five at a time again. Calls that were already in flight
 together when the first of them failed count as one failure, not five.
+
+24 hours of failing means 24 hours of tried-and-failed, not of nothing to do. With no
+answer waiting, a failing endpoint is not tried, and that idle time ends the run of
+failures: a failure that comes an hour or more after the last pause ended is a first
+failure again, and pauses the endpoint for 1 minute, or for its `retry-after` when that is
+longer.
+
+An answer may have passed over earlier entries (a marked key, a reached cap) before it
+came to a paused endpoint. It is then due at the earlier of two times: when one of those
+entries is worth another look, or when the pause ends. So a 6-hour pause on the second
+entry does not hold up the hourly test call on the first one's key. An answer whose own
+call was just lost still waits at least its own 1 to 16 minutes.
 
 A marked key takes one test call an hour, made by the first answer that reaches it. If
 the call is answered, the mark is cleared and, in the same transaction, every waiting

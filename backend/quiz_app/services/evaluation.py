@@ -58,7 +58,8 @@ spend-limit 429)                               entry, not counted
 An answer that reaches a limit "couldn't be marked" (``failed_at``): no award is written,
 it is never scored 0, and background marking leaves it alone. When the admin saves a key or
 an entry, or a check passes, one that failed for its calls lost is tried again. A paused endpoint takes no
-marking call from any run, and its answers wait for it: they do not go to the next entry.
+marking call from any run, and its answers wait for it: they do not go to the next entry
+(but an entry before it that they passed over is looked at again when its own time comes).
 After its pause it takes one call at a time until one succeeds. A marked key takes one
 test call an hour, and only while an answer is waiting for it. Nothing here calls a model
 without an answer to mark, and every call, first or retry, passes the same reservation.
@@ -210,8 +211,9 @@ call lost, so that it can neither loop nor hold the others up for good. Every ot
 that is not for the key or for credit is about the entry or the provider."""
 
 LOST_CALL_WAITS_MS = (60_000, 2 * 60_000, 4 * 60_000, 8 * 60_000, 16 * 60_000)
-"""How long an answer waits after each call lost, never less than its endpoint's pause. The
-sixth (``LOST_CALL_LIMIT``) makes it "couldn't be marked"."""
+"""How long an answer waits after each call lost, at least: its endpoint's pause, when longer,
+is waited out too, unless an entry before it is worth another look sooner. The sixth
+(``LOST_CALL_LIMIT``) makes it "couldn't be marked"."""
 
 ENDPOINT_BACKOFF = Backoff(
     first_ms=60_000, max_ms=60 * 60_000, long_after_ms=24 * 60 * 60_000, long_wait_ms=6 * 60 * 60_000,
@@ -219,7 +221,9 @@ ENDPOINT_BACKOFF = Backoff(
 """An endpoint's pause after a failure: 1, 2, 4, 8, 16, 32, then 60 minutes, by failures in
 a row, and never less than the provider's ``retry-after``. After each pause it takes one
 call; a success ends the failures. Once it has failed for 24 hours without one success the
-pause is 6 hours: four test calls a day, for as long as an answer is waiting for it."""
+pause is 6 hours: four test calls a day, for as long as an answer is waiting for it. Only
+time in which it was tried counts: a failure an hour or more after the last pause ended is a
+first failure again."""
 
 RECHECK_MS = 60 * 60 * 1000
 """How long an answer waits when nothing can take its call and no call was made: no entry,
@@ -310,22 +314,6 @@ class _Walk:
     hold: int
 
 
-@dataclass(frozen=True)
-class _Back:
-    """Why a claimed answer is handed back, and when it may be tried again: at ``until``
-    (``None``: at the next run), never before ``endpoint``'s pause ends, and, when it was
-    passed over for marked keys (``keys``), no later than the earliest of their test calls.
-    One woken while the run held it is due at once whatever this says
-    (``D1EvaluationRepository.release``)."""
-
-    reason: str
-    until: int | None = None
-    endpoint: str | None = None
-    keys: tuple[int, ...] = ()
-    lost_calls: int | None = None
-    failed_at: int | None = None
-
-
 @dataclass
 class _Passed:
     """What one walk passed over without a call: the last reason, the earliest time worth
@@ -341,6 +329,21 @@ class _Passed:
             self.until = until if self.until is None else min(self.until, until)
         if key is not None:
             self.keys += (key,)
+
+
+@dataclass(frozen=True)
+class _Back:
+    """Why a claimed answer is handed back, and when it may be tried again: not before
+    ``until`` (``None``: at the next run), and when ``endpoint``'s pause ends or an entry it
+    ``passed`` over is worth another look, whichever is first. One woken while the run held
+    it is due at once whatever this says (``D1EvaluationRepository.release``)."""
+
+    reason: str
+    until: int | None = None
+    endpoint: str | None = None
+    passed: _Passed | None = None
+    lost_calls: int | None = None
+    failed_at: int | None = None
 
 
 @dataclass
@@ -414,6 +417,13 @@ class _Run:
     def answered(self, entry: EvaluatorEntry) -> None:
         position = self.entries.index(entry)
         self.proven = position if self.proven is None else min(self.proven, position)
+
+    def look_again_at(self, passed: _Passed) -> int | None:
+        """The earliest time an entry that was passed over is worth another look: the marked
+        keys' test calls included, as the answers marked beside this one have left them."""
+        times = [self.keys[k].unusable_at + RETRY_UNUSABLE_MS for k in passed.keys
+                 if self.keys[k].unusable_at is not None]
+        return min(times if passed.until is None else [*times, passed.until], default=None)
 
     def paused(self, endpoint: str, now: int) -> EndpointState | None:
         """The endpoint's state if it is paused at ``now``, as far as this run knows."""
@@ -562,15 +572,13 @@ class EvaluationService:
 
     def _hand_back(self, run: _Run | None, attempt_id: str, question_id: int, back: _Back) -> HandBack:
         """The hand-back to store, with its time settled now, at the end of the run: an
-        answer that was passed over for marked keys is due by the earliest of their test
-        calls. (A key cleared since has woken the answer in the store.)"""
-        until = back.until
-        if back.keys and run is not None:
-            tests = [run.keys[k].unusable_at + RETRY_UNUSABLE_MS for k in back.keys
-                     if run.keys[k].unusable_at is not None]
-            until = min(tests if until is None else [*tests, until], default=None)
+        answer that was passed over is due by the time one of those entries is worth another
+        look. (A key cleared since has woken the answer in the store.)"""
+        until, sooner = back.until, run.look_again_at(back.passed) if run and back.passed else None
+        if back.endpoint is None and sooner is not None:
+            until, sooner = sooner, None
         return HandBack(attempt_id, question_id, back.reason, next_try_at=until, endpoint=back.endpoint,
-                        lost_calls=back.lost_calls, failed_at=back.failed_at)
+                        sooner_at=sooner, lost_calls=back.lost_calls, failed_at=back.failed_at)
 
     async def _mark_side_by_side(self, run: _Run, answers: list[ClaimedAnswer], quota_exempt: bool) -> None:
         """Mark the answers, at most ``LOCAL_CALLS`` at a time, in order. As one finishes,
@@ -649,7 +657,7 @@ class EvaluationService:
             endpoint = model_endpoint(entry.provider, key.settings, entry.model)
             state = run.paused(endpoint, now)
             if state is not None:  # paused for everyone; its answers wait, they do not move on
-                return _Back(state.reason or PAUSED, endpoint=endpoint)
+                return _Back(state.reason or PAUSED, endpoint=endpoint, passed=passed)
             if key.unusable:
                 # Due its test call, and this answer makes it: the answers beside this one
                 # see the key as marked just now and pass it over.
@@ -669,7 +677,7 @@ class EvaluationService:
                     continue
                 if refused == REFUSED_PAUSED:
                     return _Back((run.endpoints[endpoint].reason if endpoint in run.endpoints else None) or PAUSED,
-                                 endpoint=endpoint)
+                                 endpoint=endpoint, passed=passed)
                 if refused in _QUOTAS:
                     return _Back(_QUOTAS[refused], recheck_at(now))
                 # A full endpoint, or no room or time left in this run: due at the next one.
@@ -699,7 +707,7 @@ class EvaluationService:
                 passed.over(UNUSABLE_REASONS[reply.outcome], key=key.id)
                 continue
             if not reply.answered:
-                await self._no_response(run, answer, call, settlement, reply, endpoint, now)
+                await self._no_response(run, answer, call, settlement, reply, endpoint, passed, now)
                 return None
             key_mark = None
             if key.unusable:  # the test call worked: the key has credit again
@@ -723,8 +731,9 @@ class EvaluationService:
                 (call, settlement), key_mark, ok)
             return None
         # Nothing could take the call and none was made: look again later, not every minute.
-        until = passed.until if passed.until is not None or passed.keys else recheck_at(self._clock.now_ms())
-        return _Back(passed.reason or NO_EVALUATOR, until, keys=passed.keys)
+        if passed.reason is None:
+            return _Back(NO_EVALUATOR, recheck_at(self._clock.now_ms()))
+        return _Back(passed.reason, passed=passed)
 
     def _bad_reply(self, answer: ClaimedAnswer, now: int, why: str) -> HandBack:
         """The hand-back after a finished reply that cannot be used: one more on the
@@ -737,7 +746,7 @@ class EvaluationService:
                         bad_replies=count)
 
     async def _no_response(self, run: _Run, answer: ClaimedAnswer, call: str, settlement: Settlement,
-                           reply: EvaluatorReply, endpoint: str, now: int) -> None:
+                           reply: EvaluatorReply, endpoint: str, passed: _Passed, now: int) -> None:
         """Settle a call that brought nothing to judge, pause its endpoint for everyone and
         hand its answer back, in one transaction. When the provider is limiting, failing or
         out of reach, or refuses the entry (a wrong model or address), the answer is not at
@@ -746,6 +755,7 @@ class EvaluationService:
         be this answer's own doing, so it counts on the answer."""
         status = reply.http_status
         retry_after_ms = math.ceil((reply.retry_after_s or 0) * 1000)
+        sooner = run.look_again_at(passed)
         if reply.outcome == NETWORK or (reply.outcome == HTTP_ERROR and status not in REQUEST_REFUSED):
             if status == 429:
                 reason = RATE_LIMITED
@@ -753,12 +763,13 @@ class EvaluationService:
                 reason = PROVIDER_DOWN
             else:
                 reason = ENTRY_REFUSED
-            back = HandBack(answer.attempt_id, answer.question_id, reason, endpoint=endpoint)
+            back = HandBack(answer.attempt_id, answer.question_id, reason, endpoint=endpoint, sooner_at=sooner)
         else:
             reason = PROVIDER_ERROR
             lost = self._lost(answer, now, reason, endpoint)
             back = HandBack(answer.attempt_id, answer.question_id, reason, next_try_at=lost.until,
-                            endpoint=lost.endpoint, lost_calls=lost.lost_calls, failed_at=lost.failed_at)
+                            endpoint=lost.endpoint, sooner_at=sooner, lost_calls=lost.lost_calls,
+                            failed_at=lost.failed_at)
         run.pause(endpoint, reason, now, retry_after_ms)
         await self._repo.settle(
             call, settlement, None, EndpointFailure(endpoint, reason, now, retry_after_ms, ENDPOINT_BACKOFF),

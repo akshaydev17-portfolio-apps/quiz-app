@@ -113,16 +113,18 @@ class ClaimedAnswer:
 class HandBack:
     """One claimed answer handed back, still awaiting. ``next_try_at`` is when background
     marking may try it again (``None``: at the next run), and never sooner than the end of
-    ``endpoint``'s pause as it is stored when this is written. ``bad_replies`` and
-    ``lost_calls`` replace the stored counts (``None``: unchanged). ``failed_at`` set means
-    the answer "couldn't be marked": no award is written and background marking leaves it
-    alone."""
+    ``endpoint``'s pause as it is stored when this is written, or than ``sooner_at`` when
+    that comes first: an entry before the paused one is worth another look then.
+    ``bad_replies`` and ``lost_calls`` replace the stored counts (``None``: unchanged).
+    ``failed_at`` set means the answer "couldn't be marked": no award is written and
+    background marking leaves it alone."""
 
     attempt_id: str
     question_id: int
     reason: str | None
     next_try_at: int | None = None
     endpoint: str | None = None
+    sooner_at: int | None = None
     bad_replies: int | None = None
     lost_calls: int | None = None
     failed_at: int | None = None
@@ -144,7 +146,9 @@ class EndpointState:
 class Backoff:
     """How long an endpoint pauses after a failure: ``first_ms``, doubling with each
     failure in a row up to ``max_ms``; once it has been failing for ``long_after_ms``,
-    ``long_wait_ms``. Never less than the provider's own ``retry-after``."""
+    ``long_wait_ms``. Never less than the provider's own ``retry-after``. Failures are in a
+    row only while the endpoint is being tried: one that comes ``max_ms`` or more after the
+    last pause ended is the first of a new run."""
 
     first_ms: int
     max_ms: int
@@ -698,30 +702,36 @@ class D1EvaluationRepository:
     def _endpoint_failed(self, f: EndpointFailure):
         """Pause the endpoint. A first failure, or one after its pause had ended (the test
         call's), adds one to the streak and pauses for the wait that streak has earned, or
-        for the provider's ``retry-after`` when that is longer. A failure that arrives while
-        the endpoint is already paused belongs to a call that was in flight when the pause
-        began: it is the same failure seen again, so the streak stays and the pause is only
-        made to last at least its ``retry-after``."""
+        for the provider's ``retry-after`` when that is longer. When that pause ended
+        ``max_ms`` ago or more, nothing was tried in between, so this is a first failure
+        again: the time in which there was nothing to do is not time spent failing. A
+        failure that arrives while the endpoint is already paused belongs to a call that was
+        in flight when the pause began: it is the same failure seen again, so the streak
+        stays and the pause is only made to last at least its ``retry-after``."""
         b = f.backoff
         paused = "paused_until IS NOT NULL AND paused_until > excluded.updated_at"
+        idle = "paused_until IS NOT NULL AND excluded.updated_at - paused_until >= ?"
         return self._db.prepare(
             "INSERT INTO evaluation_endpoints (endpoint, paused_until, reason, streak, failing_since, updated_at) "
             "VALUES (?, ? + MAX(?, ?), ?, 1, ?, ?) "
             "ON CONFLICT(endpoint) DO UPDATE SET "
             f"paused_until = CASE WHEN {paused} THEN MAX(paused_until, excluded.updated_at + ?) "
+            f" WHEN {idle} THEN excluded.updated_at + MAX(?, ?) "
             " WHEN streak > 0 AND failing_since IS NOT NULL AND excluded.updated_at - failing_since >= ? "
             "  THEN excluded.updated_at + MAX(?, ?) "
             " ELSE excluded.updated_at + MAX(?, MIN(? << MIN(streak, 20), ?)) END, "
-            f"streak = CASE WHEN {paused} THEN streak ELSE streak + 1 END, "
-            "failing_since = CASE WHEN streak = 0 OR failing_since IS NULL THEN excluded.updated_at "
+            f"streak = CASE WHEN {paused} THEN streak WHEN {idle} THEN 1 ELSE streak + 1 END, "
+            f"failing_since = CASE WHEN streak = 0 OR failing_since IS NULL OR ({idle}) THEN excluded.updated_at "
             " ELSE failing_since END, "
             f"reason = CASE WHEN {paused} THEN reason ELSE excluded.reason END, "
             "updated_at = excluded.updated_at"
         ).bind(
             f.endpoint, f.at, f.retry_after_ms, b.first_ms, f.reason, f.at, f.at,
             f.retry_after_ms,
+            b.max_ms, f.retry_after_ms, b.first_ms,
             b.long_after_ms, f.retry_after_ms, b.long_wait_ms,
             f.retry_after_ms, b.first_ms, b.max_ms,
+            b.max_ms, b.max_ms,
         )
 
     def _endpoint_ok(self, ok: EndpointOk):
@@ -745,12 +755,13 @@ class D1EvaluationRepository:
         return self._db.prepare(
             "UPDATE attempt_text_marks SET claim = NULL, claimed_at = NULL, reason = ?, "
             f"next_try_at = CASE WHEN {woken} THEN NULL ELSE NULLIF(MAX(COALESCE(?, 0), COALESCE("
-            "(SELECT paused_until FROM evaluation_endpoints WHERE endpoint = ?), 0)), 0) END, "
+            "(SELECT MIN(paused_until, COALESCE(?, paused_until)) FROM evaluation_endpoints WHERE endpoint = ?), "
+            "0)), 0) END, "
             "bad_replies = COALESCE(?, bad_replies), "
             f"lost_calls = CASE WHEN {revived} THEN 0 ELSE COALESCE(?, lost_calls) END, "
             f"failed_at = CASE WHEN {revived} THEN NULL ELSE ? END "
             f"WHERE attempt_id = ? AND attempt_question_id = ? AND claim = ? AND status = '{AWAITING}'"
-        ).bind(b.reason, b.next_try_at, b.endpoint, b.bad_replies, b.lost_calls, b.lost_calls,
+        ).bind(b.reason, b.next_try_at, b.sooner_at, b.endpoint, b.bad_replies, b.lost_calls, b.lost_calls,
                b.lost_calls, b.failed_at, b.attempt_id, b.question_id, claim)
 
     def _wake_for_key(self, own: HandBack | None = None):

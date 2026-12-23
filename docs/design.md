@@ -379,7 +379,7 @@ cron trigger `* * * * *`, marks whatever is due, 13 answers a run: the rest of a
 attempt, an attempt that a read closed as expired, a run that was cut off, and answers
 whose wait is over. A 429, a 5xx, a failed connection or a refusal of the entry (a 404
 for a wrong model) pauses the model endpoint for every run (the provider's `retry-after`,
-else 1, 2, 4 … 60 minutes; 6 hours once it has failed for a day) and counts nothing on the
+else 1, 2, 4 … 60 minutes; 6 hours once it has been tried and failed for a day) and counts nothing on the
 answer. A timeout, an unreadable response or a refusal of the request itself (400, 413,
 422) pauses it too and counts on the answer; six of those, or three replies that cannot be
 used, and it couldn't be marked. A run that is cut off never ends an answer: another takes

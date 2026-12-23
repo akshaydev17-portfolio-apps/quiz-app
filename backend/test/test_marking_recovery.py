@@ -537,6 +537,45 @@ class OutageTest(RecoveryCase):
         self.assertEqual(len(self.first.calls), calls)
 
 
+class IdleGapTest(RecoveryCase):
+    async def fail_then_submit(self, idle_minutes: int) -> str:
+        """One answer fails out by timeouts, its endpoint's last pause ends at minute 63, and
+        nothing waits for ``idle_minutes`` after that. Then somebody submits, and the first
+        call meets a brief rate limit."""
+        await self.add_entry()
+        self.first.answer = always(TIMED_OUT)
+        await self.take(1, taker(9))
+        await self.minutes(63)
+        self.assertEqual(len(self.first.calls), LOST_CALL_LIMIT)
+        self.assertEqual((await self.endpoint())["paused_until"], self.clock.now_ms())
+        await self.minutes(idle_minutes)
+        self.first.answer = in_turn(rate_limited(5))
+        return await self.take(1)
+
+    async def assert_paused_as_for_a_first_failure(self, aid: str) -> None:
+        now = self.clock.now_ms()
+        self.assertEqual(await self.endpoint(), {"paused_until": now + MIN, "streak": 1, "failing_since": now,
+                                                 "reason": "provider rate limit, marking paused"})
+        await self.minutes(1)
+        self.assertEqual(await self.state(aid), [("marked", 2, None)])
+        self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 2)
+
+    async def test_a_brief_rate_limit_after_three_idle_days_is_a_first_failure(self):
+        await self.assert_paused_as_for_a_first_failure(await self.fail_then_submit(3 * 24 * 60))
+
+    async def test_a_brief_rate_limit_after_five_idle_hours_is_a_first_failure(self):
+        await self.assert_paused_as_for_a_first_failure(await self.fail_then_submit(5 * 60))
+
+    async def test_the_gap_that_ends_a_run_of_failures_is_one_hour(self):
+        await self.assert_paused_as_for_a_first_failure(await self.fail_then_submit(60))
+
+    async def test_a_shorter_gap_does_not_end_it(self):
+        await self.fail_then_submit(59)
+        endpoint = await self.endpoint()
+        self.assertEqual((endpoint["paused_until"], endpoint["streak"], endpoint["failing_since"]),
+                         (self.clock.now_ms() + HOUR, 7, START))
+
+
 # -- a timeout ---------------------------------------------------------------------------
 
 class TimeoutTest(RecoveryCase):
@@ -908,6 +947,78 @@ class KeyTest(RecoveryCase):
         await self.db.prepare("DELETE FROM attempt_text_marks").run()
         await self.minutes(24 * 60)
         self.assertEqual(len(times), 3 * 24)
+
+    async def test_a_long_pause_on_the_second_entry_does_not_hold_up_the_first_keys_hourly_test(self):
+        self.first.answer, self.second.answer = always(NO_CREDIT), always(OUTAGE)
+        await self.add_entry(FAKE, "first-model")
+        await self.add_entry(OTHER, "second-model")
+        aid = await self.take(3)
+        await self.minutes(25 * 60)                            # by now the second is paused for 6 hours at a time
+        [paused] = await self.rows("SELECT paused_until, failing_since FROM evaluation_endpoints")
+        self.assertGreater(paused["paused_until"] - self.clock.now_ms(), 4 * HOUR)
+        before = len(self.first.calls), len(self.second.calls)
+        await self.minutes(3 * 60)
+        self.assertEqual((len(self.first.calls), len(self.second.calls)), (before[0] + 3, before[1]))
+        self.first.answer = works                              # topped up at the provider; nothing is clicked
+        await self.minutes(61)
+        self.assertEqual(await self.state(aid), [("marked", 2, None)] * 3)
+        self.assertEqual(len(self.second.calls), before[1])
+        self.assertEqual(await self.assert_total_is_the_sum_of_the_stored_rows(aid), CHOICE_MAX + 6)
+
+    def pause_the_second_until(self, paused_until: int) -> None:
+        """The second entry's endpoint as a day of failures leaves it."""
+        self.db._conn.execute(
+            "INSERT INTO evaluation_endpoints (endpoint, paused_until, reason, streak, failing_since, updated_at) "
+            "VALUES (?, ?, 'provider failing, marking paused', 30, ?, ?)",
+            (model_endpoint(OTHER, {}, "second-model"), paused_until, START - 25 * HOUR, START - 6 * HOUR))
+
+    async def test_whatever_stops_at_the_second_entry_the_first_ones_time_is_kept(self):
+        long_pause = START + 6 * HOUR
+        await self.add_entry(FAKE, "first-model")
+        await self.add_entry(OTHER, "second-model")
+        self.first.answer = always(NO_CREDIT)
+        for name, reply, pause_over, lost_before, marked_ago, due in (
+            ("already paused", None, False, 0, 0, HOUR),
+            ("its own call meets an outage", OUTAGE, True, 0, 0, HOUR),
+            ("its own call times out", TIMED_OUT, True, 0, 0, HOUR),
+            ("a lost call's own wait is the longer", TIMED_OUT, True, 4, 55 * MIN, 16 * MIN),
+        ):
+            with self.subTest(name):
+                self.second.answer = always(reply)
+                await self.db.prepare("DELETE FROM evaluation_endpoints").run()
+                self.pause_the_second_until(START if pause_over else long_pause)
+                await self.db.prepare("UPDATE evaluator_keys SET unusable = ?, unusable_at = ? WHERE provider = ?").bind(
+                    "out_of_credit" if marked_ago else None, START - marked_ago if marked_ago else None, FAKE).run()
+                aid = await self.answer(await self.publish(1), taker(0))
+                await self.close_only(aid, taker(0))
+                await self.db.prepare("UPDATE attempt_text_marks SET lost_calls = ? WHERE attempt_id = ?").bind(
+                    lost_before, aid).run()
+                await self.submit(aid, taker(0), self.invocation(sleep=self.slot_wait))
+                [mark] = await self.marks(aid)
+                self.assertEqual(mark["next_try_at"], START + due)
+                [endpoint] = await self.rows("SELECT paused_until FROM evaluation_endpoints")
+                self.assertEqual(endpoint["paused_until"], long_pause)
+
+    async def test_a_pause_found_only_when_reserving_keeps_the_first_entrys_time_too(self):
+        await self.add_entry(FAKE, "first-model")
+        await self.add_entry(OTHER, "second-model")
+
+        def refused_while_another_run_pauses_the_second(request):
+            self.pause_the_second_until(START + 6 * HOUR)
+            return NO_CREDIT
+
+        self.first.answer = refused_while_another_run_pauses_the_second
+        aid = await self.take(1)
+        self.assertEqual(len(self.second.calls), 0)
+        self.assertEqual([(m["reason"], m["next_try_at"]) for m in await self.marks(aid)],
+                         [("marking paused at this model", START + HOUR)])
+
+    async def test_a_capped_entry_before_a_paused_one_is_looked_at_again_in_its_own_time(self):
+        await self.add_entry(FAKE, "first-model", cap=0.000001)
+        await self.add_entry(OTHER, "second-model")
+        self.pause_the_second_until(START + 6 * HOUR)
+        aid = await self.take(1)
+        self.assertEqual({m["next_try_at"] for m in await self.marks(aid)}, {recheck_at(START)})
 
     async def test_the_spend_limit_429_is_a_credit_refusal_and_not_a_rate_limit(self):
         body = json.dumps({"type": "error", "error": {
