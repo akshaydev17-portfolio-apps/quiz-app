@@ -27,6 +27,7 @@ import json
 import re
 import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import helpers  # noqa: F401  (sys.path)
@@ -49,10 +50,11 @@ from test_marking_recovery import (  # noqa: E402
 
 from quiz_app.composition import build_api
 from quiz_app.d1.alerts import D1AlertRepository
+from quiz_app.d1.evaluations import D1EvaluationRepository
 from quiz_app.d1.sqlite_binding import SqliteD1
 from quiz_app.mail import SENDER
 from quiz_app.rubric import MAX_CALL_CHARS
-from quiz_app.services.alerts import ALERT_SUBREQUESTS, STOPPED_REASONS, AlertSettings
+from quiz_app.services.alerts import ALERT_SUBREQUESTS, RECHECK_REASONS, STOPPED_REASONS, AlertSettings
 from quiz_app.services.evaluation import SWEEP_SUBREQUESTS, EvaluationSettings
 
 RESULTS = "https://akshayprabhakant.com/quiz/results?attempt="
@@ -206,7 +208,7 @@ class PausedTest(AlertCase):
             ("Not marked", "3 written answers"), "Marking paused: {quiz}", "12 / 24")
         self.assertEqual(await self.alerts(), [(aid, "paused", True, "accepted")])
         self.assertEqual(await self.banners(), [
-            {"attempt_id": aid, "kind": "paused", "topic": TOPIC, "quiz": QUIZ, "answers": 3}])
+            {"attempt_id": aid, "kind": "paused", "quiz": QUIZ, "answers": 3}])
         # It goes on for a day: nothing more is sent, and the banner stays.
         self.assertEqual(await self.follow(24 * 60), [])
         self.assertEqual(len(await self.banners()), 1)
@@ -296,6 +298,86 @@ class PausedTest(AlertCase):
                          sorted((taker(n).email, aid) for n, aid in enumerate(aids)))
 
 
+class BetweenTriesTest(AlertCase):
+    """The banner between the end of a wait and the scheduled run that tries again."""
+
+    async def until_the_pause_has_ended(self, answers: int = 2) -> str:
+        """A quiz whose taker has been told, eight seconds after its endpoint's pause ended
+        and with no run since."""
+        await self.add_entry()
+        self.first.answer = always(OUTAGE)
+        aid = await self.take(answers)
+        await self.minutes(TOLD)
+        await self.pause_ends()
+        return aid
+
+    async def pause_ends(self) -> None:
+        until = (await self.endpoint())["paused_until"]
+        while self.clock.now_ms() + MIN < until:
+            await self.minutes(1)
+        self.clock.advance(until - self.clock.now_ms() + 8_000)
+
+    async def shown(self) -> list[tuple]:
+        before = self.db._conn.total_changes
+        banners = await self.banners()
+        self.assertEqual(self.db._conn.total_changes, before)
+        return [(b["attempt_id"], b["kind"], b["answers"]) for b in banners]
+
+    async def test_the_banner_stays_from_the_end_of_a_pause_until_marking_works_again(self):
+        aid = await self.until_the_pause_has_ended()
+        self.assertEqual(await self.shown(), [(aid, "paused", 2)])
+        await self.sweep()                                      # tried again, and it fails again
+        self.assertEqual(await self.shown(), [(aid, "paused", 2)])
+        await self.pause_ends()
+        self.assertEqual(await self.shown(), [(aid, "paused", 2)])
+        self.first.answer = works
+        await self.sweep()
+        self.assertEqual(await self.state(aid), [("marked", 2, None)] * 2)
+        self.assertEqual((await self.shown(), len(self.mail.sent)), ([], 1))
+
+    async def test_the_banner_stays_while_a_run_holds_the_answers_it_is_trying_again(self):
+        aid = await self.until_the_pause_has_ended()
+        now = self.clock.now_ms()
+        held = await D1EvaluationRepository(self.db).claim("stand-in run", now, 12)
+        self.assertEqual(len(held), 2)
+        self.clock.advance(5_000)
+        self.assertEqual(await self.shown(), [(aid, "paused", 2)])
+
+    async def test_an_endpoint_that_answers_again_ends_the_banner_before_every_answer_is_marked(self):
+        aid = await self.until_the_pause_has_ended()
+        self.first.answer = always(NOT_A_VERDICT)
+        await self.sweep()
+        self.assertEqual({status for status, _, _ in await self.state(aid)}, {"awaiting"})
+        self.assertEqual(await self.shown(), [])
+
+    async def test_answers_woken_by_the_admin_end_the_banner_at_once(self):
+        await self.until_the_pause_has_ended()
+        [entry] = (await self.page())["entries"]
+        await self.ok(self.api, "PUT", f"/admin/evaluators/{entry['id']}", {
+            "monthly_cap_usd": None, "input_price_per_mtok": entry["input_price_per_mtok"],
+            "output_price_per_mtok": entry["output_price_per_mtok"]})
+        self.assertEqual(await self.shown(), [])
+
+    async def test_with_nothing_set_up_the_banner_stays_until_the_next_look_and_goes_when_it_is_set_up(self):
+        aid = await self.take(2)
+        await self.minutes(TOLD)
+        [due] = {r["next_try_at"] for r in await self.rows("SELECT next_try_at FROM attempt_text_marks")}
+        while self.clock.now_ms() + MIN < due:
+            await self.minutes(1)
+        self.clock.advance(due - self.clock.now_ms() + 8_000)
+        self.assertEqual(await self.shown(), [(aid, "paused", 2)])
+        await self.add_entry()
+        self.assertEqual(await self.shown(), [])
+        # Held by the run that is about to mark them: still gone.
+        await D1EvaluationRepository(self.db).claim("stand-in run", self.clock.now_ms(), 12)
+        self.assertEqual(await self.shown(), [])
+
+    async def test_a_wait_that_ended_longer_ago_than_the_grace_shows_nothing(self):
+        await self.until_the_pause_has_ended()
+        self.clock.advance(self.alert_settings.grace_ms)
+        self.assertEqual(await self.shown(), [])
+
+
 class LimitReachedTest(AlertCase):
     settings = EvaluationSettings(user_daily=1, global_daily=1_000)
 
@@ -380,7 +462,7 @@ class CouldNotBeMarkedTest(AlertCase):
             message, taker(0), aid, "Couldn't be marked", "3 of your answers couldn't be marked", COULD_NOT_BODY,
             ("Couldn't be marked", "3 written answers"), "3 answers couldn't be marked: {quiz}", "12 / 24")
         self.assertEqual(await self.banners(), [
-            {"attempt_id": aid, "kind": "could_not_be_marked", "topic": TOPIC, "quiz": QUIZ,
+            {"attempt_id": aid, "kind": "could_not_be_marked", "quiz": QUIZ,
              "answers": 3}])
         self.assertEqual(await self.follow(24 * 60), [])
         self.assertEqual(await self.alerts(), [(aid, "could_not_be_marked", True, "accepted")])
@@ -523,8 +605,8 @@ class OnceOnlyTest(AlertCase):
         def broken(alert):
             raise ValueError("stand-in for a template that cannot be rendered")
 
-        api._alerts._compose = broken
-        await api.sweep()
+        with patch("quiz_app.services.alerts._compose", broken):
+            await api.sweep()
         [row] = await self.rows("SELECT mail, failure FROM marking_alerts")
         self.assertEqual(row, {"mail": "failed", "failure": "ValueError: stand-in for a template that cannot be rendered"})
         self.assertEqual(self.mail.sent, [])
@@ -547,7 +629,7 @@ class OverlappingClaimsTest(AlertCase):
 
         def claim():
             async def job(db):
-                repo = D1AlertRepository(db, STOPPED_REASONS)
+                repo = D1AlertRepository(db, STOPPED_REASONS, RECHECK_REASONS)
                 return await repo.step(now, uuid4().hex, settings.wait_ms, settings.grace_ms, settings.per_run)
             return job
 
@@ -727,7 +809,7 @@ class RecipientTest(AlertCase):
         payload = await self.ok(self.invocation(), "GET", "/alerts", ident=taker(0))
         self.assertEqual(self.db._conn.total_changes, before)
         self.assertEqual(_keys(payload) & ADMIN_ONLY_KEYS, set())
-        self.assertEqual(_keys(payload), {"alerts", "attempt_id", "kind", "topic", "quiz", "answers"})
+        self.assertEqual(_keys(payload), {"alerts", "attempt_id", "kind", "quiz", "answers"})
         text = json.dumps(payload).replace(aid, "<attempt id>")
         for secret in ("provider", "stand-in-model", "503", "paused_until", "next_try", "raised", "mail", "example.com"):
             self.assertNotIn(secret, text)

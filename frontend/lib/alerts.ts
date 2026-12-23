@@ -20,6 +20,9 @@ export const ALERT_DISMISS = 'Dismiss';
 /** How often a page that shows a banner asks whether its problem is over. */
 export const ALERT_RECHECK_MS = 60_000;
 
+/** How many more times it asks once it shows none, in case the banner belongs back. */
+export const ALERT_EMPTY_RECHECKS = 5;
+
 /**
  * What a banner says, in two parts so the quiz's name can be set apart: how many answers of
  * which quiz, then what becomes of them. The same as the email says, in fewer words.

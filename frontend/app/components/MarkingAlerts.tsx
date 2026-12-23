@@ -1,10 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { dismissAlert, getAlerts } from '../../lib/api';
 import {
-  ALERT_DISMISS, ALERT_LABEL, ALERT_LINK, ALERT_RECHECK_MS, alertHref, alertKey, alertsShown, alertText,
+  ALERT_DISMISS, ALERT_EMPTY_RECHECKS, ALERT_LABEL, ALERT_LINK, ALERT_RECHECK_MS, alertHref, alertKey, alertsShown,
+  alertText,
 } from '../../lib/alerts';
 import type { MarkingAlert } from '../../lib/types';
 
@@ -14,8 +15,9 @@ import type { MarkingAlert } from '../../lib/types';
  * Marking stopped before it finished a quiz, or an answer of it couldn't be marked.
  *
  * The server decides what is shown, and reading it writes nothing there. So a banner is gone by
- * itself once its problem is over: while one shows, the page asks again every minute and when
- * the tab is looked at again. Dismissing one is stored with the alert, so it stays away on every
+ * itself once its problem is over: while one shows, and for a few minutes after, the page asks
+ * again every minute, so one that belongs back comes back. Every page asks again when its tab is
+ * looked at again. Dismissing one is stored with the alert, so it stays away on every
  * device.
  *
  * `signedIn` is false until the page knows someone is signed in: a signed-out visitor is asked
@@ -30,6 +32,7 @@ export default function MarkingAlerts({ signedIn, open }: { signedIn: boolean; o
   const [listed, setAlerts] = useState<MarkingAlert[]>([]);
   const alerts = alertsShown(listed, open);
   const showing = alerts.length > 0;
+  const emptyRechecks = useRef(0);
 
   const read = useCallback(() => {
     getAlerts().then((got) => setAlerts(got.alerts ?? []), () => {});
@@ -46,9 +49,14 @@ export default function MarkingAlerts({ signedIn, open }: { signedIn: boolean; o
   }, [signedIn, read]);
 
   useEffect(() => {
-    if (!signedIn || !showing) return;
+    if (showing) emptyRechecks.current = ALERT_EMPTY_RECHECKS;
+    if (!signedIn || emptyRechecks.current === 0) return;
     const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') read();
+      if (document.visibilityState !== 'visible') return;
+      read();
+      if (showing) return;
+      emptyRechecks.current -= 1;
+      if (emptyRechecks.current === 0) clearInterval(timer);
     }, ALERT_RECHECK_MS);
     return () => clearInterval(timer);
   }, [signedIn, showing, read]);

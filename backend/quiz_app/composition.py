@@ -34,7 +34,7 @@ from .d1.users import D1UserRepository
 from .evaluators import PROVIDERS, ProviderSpec
 from .keycipher import KeyCipher
 from .mail import MailSend
-from .services.alerts import STOPPED_REASONS, AlertService, AlertSettings
+from .services.alerts import RECHECK_REASONS, STOPPED_REASONS, AlertService, AlertSettings
 from .services.attempts import AttemptService
 from .services.authoring import AuthoringService
 from .services.catalog import PublicCatalogService
@@ -109,5 +109,6 @@ def build_api(
         evaluators=EvaluatorAdmin(evaluation_repo, ring, clock, settings),
         # Given the database, the clock and the mail sender only: nothing an alert does
         # can reach marking, a key or a model.
-        alerts=AlertService(D1AlertRepository(db, STOPPED_REASONS), clock, mail, alert_settings, log=log),
+        alerts=AlertService(
+            D1AlertRepository(db, STOPPED_REASONS, RECHECK_REASONS), clock, mail, alert_settings, log=log),
     )

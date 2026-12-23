@@ -279,7 +279,7 @@ export type UnmarkedAnswer = {
  */
 export type MarkingAlert = {
   attempt_id: string; kind: 'paused' | 'could_not_be_marked';
-  topic: string; quiz: string; answers: number;
+  quiz: string; answers: number;
 };
 export type MarkingAlerts = { alerts: MarkingAlert[] };
 export type EntryFields = { monthly_cap_usd: number | null; input_price_per_mtok: number; output_price_per_mtok: number };

@@ -252,9 +252,9 @@ const unbrokenResults = {
 };
 // The banners a signed-in reader is shown (GET /alerts): one of each kind, the first with a long quiz name.
 const alerts = { alerts: [
-  { attempt_id: 'a1', kind: 'paused', topic: 'Retrieval-augmented generation',
+  { attempt_id: 'a1', kind: 'paused',
     quiz: 'Chunking strategies for long technical documents with tables and code · Set 12', answers: 3 },
-  { attempt_id: 'a5', kind: 'could_not_be_marked', topic: 'Retrieval-augmented generation',
+  { attempt_id: 'a5', kind: 'could_not_be_marked',
     quiz: 'Embeddings and vector space · Set 1', answers: 1 },
 ] };
 
@@ -939,4 +939,54 @@ test('a marking alert shows as a banner with a link to its results, can be dismi
     assert.deepEqual([loads, posts.length], [0, 1], `@${width}: no reload and no further write`);
     await context.close();
   }
+});
+
+test('a page that showed a marking alert asks a few more times after an empty read, and one that never did does not', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 844 } });
+  let shown = [];
+  let asked = 0;
+  await context.route((url) => url.pathname.startsWith('/quiz/api/'), (route) => {
+    const path = new URL(route.request().url()).pathname.slice('/quiz/api'.length);
+    if (path === '/alerts') { asked += 1; return route.fulfill({ json: { alerts: shown } }); }
+    const body = API[path];
+    return body ? route.fulfill({ json: body }) : route.fulfill({ status: 404, json: { error: 'not found' } });
+  });
+  const page = await context.newPage();
+  await page.clock.install();
+  let loads = 0;
+  page.on('load', () => { loads += 1; });
+  const banners = page.locator('.alerts .alert');
+  const minutePasses = async () => {
+    await page.clock.runFor(60_000);
+    await page.waitForTimeout(150);
+  };
+
+  await page.goto(`${s.base}/quiz/history`, { waitUntil: 'load' });
+  await page.waitForSelector('.table td');
+  for (let minute = 0; minute < 3; minute += 1) await minutePasses();
+  assert.equal(asked, 1, 'a page that has shown no banner asks once');
+
+  shown = alerts.alerts.slice(0, 1);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await banners.first().waitFor();
+  assert.equal(asked, 2);
+
+  shown = [];
+  await minutePasses();
+  await banners.first().waitFor({ state: 'detached' });
+  assert.equal(asked, 3);
+
+  shown = alerts.alerts.slice(0, 1);
+  await minutePasses();
+  await banners.first().waitFor();
+  assert.deepEqual([asked, await banners.count(), loads], [4, 1, 1], 'it is back at the next read, with no reload');
+
+  shown = [];
+  await minutePasses();
+  await banners.first().waitFor({ state: 'detached' });
+  assert.equal(asked, 5);
+  for (let minute = 0; minute < 8; minute += 1) await minutePasses();
+  assert.equal(asked, 10, 'five more reads that show nothing, and then no more');
+  await context.close();
 });

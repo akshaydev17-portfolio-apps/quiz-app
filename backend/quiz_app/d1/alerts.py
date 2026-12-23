@@ -96,17 +96,18 @@ class Banner:
 
     attempt_id: str
     kind: str
-    topic: str
     quiz: str
     answers: int
 
 
 class D1AlertRepository:
-    def __init__(self, db, stopped_reasons: tuple[str, ...]):
+    def __init__(self, db, stopped_reasons: tuple[str, ...], recheck_reasons: tuple[str, ...]):
         """``stopped_reasons`` are the reasons marking stores on an answer that waits for
-        something about marking as a whole (``services.alerts`` names them)."""
+        something about marking as a whole (``services.alerts`` names them), and
+        ``recheck_reasons`` those of them that are not about a paused endpoint."""
         self._db = db
         self._reasons = tuple(stopped_reasons)
+        self._recheck_reasons = tuple(recheck_reasons)
 
     def _stopped(self, now: int) -> tuple[str, list]:
         """An answer whose marking has stopped at ``now``, as SQL over ``attempt_text_marks
@@ -115,6 +116,23 @@ class D1AlertRepository:
         marks = ", ".join("?" * len(self._reasons))
         return (f"{_IN_FLIGHT} AND m.next_try_at > ? AND (m.reason IN ({marks}) OR EXISTS "
                 "(SELECT 1 FROM evaluation_endpoints e WHERE e.paused_until > ?))"), [now, *self._reasons, now]
+
+    def _still_stopped(self, now: int, grace_ms: int) -> tuple[str, list]:
+        """``_stopped`` as the banner reads it: a wait that ended less than ``grace_ms`` ago
+        still counts, until a try has shown whether marking is back.
+
+        After a pause that is until an endpoint answers, which clears its ``paused_until``;
+        so an answer a run holds counts too, if it was claimed after the pause ended (one
+        claimed earlier had been woken). After any other wait it is until a run takes the
+        answer. A woken answer has ``next_try_at`` 0 or none, and does not count."""
+        reasons = ", ".join("?" * len(self._reasons))
+        rechecks = ", ".join("?" * len(self._recheck_reasons))
+        since = now - grace_ms
+        return (f"{_IN_FLIGHT} AND ((m.next_try_at > ? AND m.reason IN ({reasons})) OR (m.next_try_at > ? AND ("
+                f"(m.claim IS NULL AND m.reason IN ({rechecks})) OR EXISTS "
+                "(SELECT 1 FROM evaluation_endpoints e WHERE e.paused_until > ? "
+                "AND (m.claim IS NULL OR e.paused_until <= m.next_try_at)))))",
+                [now, *self._reasons, since, *self._recheck_reasons, since])
 
     def _standing(self, kind: str, now: int) -> tuple[str, list]:
         return self._stopped(now) if kind == MARKING_PAUSED else (_FAILED, [])
@@ -191,12 +209,13 @@ class D1AlertRepository:
             for o in outcomes
         ])
 
-    async def banners(self, email: str, now: int, limit: int) -> list[Banner]:
+    async def banners(self, email: str, now: int, grace_ms: int, limit: int) -> list[Banner]:
         """The alerts raised for this person's quizzes that they have not dismissed and
-        whose problem still stands at ``now``, the one raised last coming first, ``limit``
-        at most. A read: it writes nothing, so an alert whose problem is over is simply
-        not among them, and is among them again if the problem comes back."""
-        stopped, binds = self._stopped(now)
+        whose problem still stands at ``now`` (for ``paused``, see ``_still_stopped``), the
+        one raised last coming first, ``limit`` at most. A read: it writes nothing, so an
+        alert whose problem is over is simply not among them, and is among them again if the
+        problem comes back."""
+        stopped, binds = self._still_stopped(now, grace_ms)
         rows = (await self._db.prepare(
             f"SELECT al.attempt_id, al.kind, {_QUIZ}, "
             f"{_COUNT.format(_IN_FLIGHT)} AS waiting, {_COUNT.format(_FAILED)} AS unmarked "
@@ -207,7 +226,7 @@ class D1AlertRepository:
             "ORDER BY al.raised_at DESC, al.attempt_id, al.kind LIMIT ?"
         ).bind(email, MARKING_PAUSED, *binds, COULD_NOT_BE_MARKED, limit).all()).results
         return [
-            Banner(row["attempt_id"], row["kind"], row["topic_name"], _quiz(row),
+            Banner(row["attempt_id"], row["kind"], _quiz(row),
                    row["waiting"] if row["kind"] == MARKING_PAUSED else row["unmarked"])
             for row in rows
         ]

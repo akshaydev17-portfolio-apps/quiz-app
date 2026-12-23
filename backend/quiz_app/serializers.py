@@ -252,7 +252,7 @@ def alerts(banners) -> dict:
     their quizzes, what it is about (``paused`` or ``could_not_be_marked``) and how many of
     its answers that is right now. No address, no time and nothing of why."""
     return {"alerts": [
-        {"attempt_id": b.attempt_id, "kind": b.kind, "topic": b.topic, "quiz": b.quiz, "answers": b.answers}
+        {"attempt_id": b.attempt_id, "kind": b.kind, "quiz": b.quiz, "answers": b.answers}
         for b in banners
     ]}
 

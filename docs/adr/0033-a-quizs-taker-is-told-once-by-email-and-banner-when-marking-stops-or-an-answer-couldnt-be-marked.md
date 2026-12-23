@@ -175,6 +175,13 @@ is alerted at all.
   problem still stands and that they have not dismissed: the newest first, three at most.
   **It writes nothing.** So a banner is gone by itself once marking resumes or the answers
   are marked.
+- **A "paused" banner stays between the end of a wait and the next try.** A pause ends up
+  to a minute before the scheduled run that tries again, and nothing is known to be better
+  until then. So this read, and only this one, still counts an answer as stopped for up to
+  5 minutes after its `next_try_at` or the endpoint's `paused_until` has passed: after a
+  pause, until the endpoint answers (which clears `paused_until`); after any other wait,
+  until a run takes the answer. An answer woken by an admin or a working key
+  (`next_try_at` empty or 0) does not count.
 - `POST /quiz/api/attempts/{id}/alerts/{kind}/dismiss` stores `dismissed_at` on the
   alert's row, so the banner stays away on every device. 404 for a quiz that is not the
   reader's, 422 for an unknown kind.
@@ -189,7 +196,8 @@ is alerted at all.
 - **A quiz's own results page does not show the banners about that quiz.** The note under
   its title already says it. Banners about the reader's other quizzes show there.
 - A page asks once when it opens and when its tab is looked at again, and every minute
-  only while it shows a banner.
+  only while it shows a banner and for five more reads after its last one has gone, so a
+  banner that belongs back comes back without a reload.
 - "See your results" is a link and "Dismiss" a button. A button keeps the browser's own
   line height where a link styled as a button has 1.1, which set "Dismiss" two thirds of
   a pixel lower in a box of the same height. In the banner both are laid out the same
@@ -287,7 +295,9 @@ the tests are stand-ins, named as such where they are defined; every address is 
   - Every word of both emails, in HTML and plain text, singular and plural. No id but the
     one in the results link, no address, no test wording.
   - The banner appears with the alert, is the reader's own only, is dismissed for good,
-    goes when the problem ends, and its read writes nothing.
+    goes when the problem ends, and its read writes nothing. It stays between the end of a
+    pause, or of an hourly wait, and the next run, and while that run is trying; it goes
+    when the endpoint answers or an admin wakes the answers.
   - A database with problems from before migration 0016 sends nothing and shows nothing
     over six hours; a quiz finished afterwards does alert.
 - `backend/test/test_migration.py`, `MarkingAlertsMigrationTest`: 0016 adds two tables
@@ -304,7 +314,8 @@ the tests are stand-ins, named as such where they are defined; every address is 
   words, link and Dismiss on the quiz home and History; "Dismiss" on the same line as
   "See your results"; a results page without its own quiz's banner and with the other's;
   a dismissal sent once and kept; a banner gone without a reload when the server no
-  longer lists it; a 3,600-character unbroken model answer inside its card; the admin's
+  longer lists it, and back without one when it is listed again, with five more reads
+  after the last banner and no repeated read on a page that showed none; a 3,600-character unbroken model answer inside its card; the admin's
   list without a retry for the answer too long to send; and the admin page saving a
   monthly cap of 0 as 0, showing it, and saving an emptied field as no cap.
 - Measured under Pyodide 3.14 in Node on a development machine, with the app's own code:

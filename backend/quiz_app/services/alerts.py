@@ -43,7 +43,7 @@ from ..d1.alerts import ACCEPTED, FAILED, KINDS, NO_SENDER, Banner, D1AlertRepos
 from ..errors import Invalid, NotFound
 from ..mail import MailSend, failure_text
 from ..models import LIMIT_REACHED, MARKING_PAUSED, NOT_SET_UP, User
-from .evaluation import TAKER_STATUS
+from .evaluation import ENTRY_REFUSED, PAUSED, PROVIDER_DOWN, RATE_LIMITED, TAKER_STATUS
 
 STOPPED = (MARKING_PAUSED, LIMIT_REACHED, NOT_SET_UP)
 """The statuses of a waiting answer (ADR 0031) that count as "marking has stopped" for an
@@ -52,6 +52,11 @@ and it will be marked without them doing anything."""
 
 STOPPED_REASONS = tuple(sorted(reason for reason, status in TAKER_STATUS.items() if status in STOPPED))
 """The reasons marking stores on such an answer."""
+
+RECHECK_REASONS = tuple(
+    reason for reason in STOPPED_REASONS if reason not in (RATE_LIMITED, PROVIDER_DOWN, ENTRY_REFUSED, PAUSED))
+"""Those of them that are not about a paused endpoint: the answer is looked at again at a set
+time (a limit, nothing set up, a refused key)."""
 
 ALERT_SUBREQUESTS = 5
 """What the alerts add to a scheduled run at most, counted as the platform counts
@@ -65,7 +70,8 @@ class AlertSettings:
     """How long marking must have been stopped for a quiz before its taker is told."""
     grace_ms: int = 5 * 60_000
     """How long a problem not yet told may go unseen before it counts as over. A run sees
-    no problem in the moments an answer is due again but not yet tried."""
+    no problem in the moments an answer is due again but not yet tried. A banner stays for
+    as long after a wait has ended, until marking has been tried again."""
     per_run: int = 2
     """The most alerts one scheduled run raises. The rest are raised by the next runs."""
     send_timeout_s: float = 5.0
@@ -74,11 +80,8 @@ class AlertSettings:
     """The most banners a page shows, the newest alerts first."""
 
 
-Compose = Callable[[RaisedAlert], dict]
-"""An alert's email, as the ``send_email`` binding takes a message."""
-
-
 def _compose(alert: RaisedAlert) -> dict:
+    """An alert's email, as the ``send_email`` binding takes a message."""
     # Imported here, not at the top: only a deployment that sends needs Jinja (ADR 0028).
     from ..mail_templates import marking_alert
 
@@ -93,14 +96,12 @@ class AlertService:
         send: MailSend | None = None,
         settings: AlertSettings | None = None,
         log: Callable[[str], None] = print,
-        compose: Compose = _compose,
     ):
         self._repo = repo
         self._clock = clock
         self._send = send
         self._settings = settings or AlertSettings()
         self._log = log
-        self._compose = compose
 
     # -- the every-minute trigger -------------------------------------------------
 
@@ -135,7 +136,7 @@ class AlertService:
         if self._send is None:
             return MailOutcome(alert.attempt_id, alert.kind, NO_SENDER)
         try:
-            message = self._compose(alert)
+            message = _compose(alert)
             message_id = await asyncio.wait_for(self._send(message), self._settings.send_timeout_s)
         except TimeoutError:
             failure = f"no answer within {self._settings.send_timeout_s:g} s"
@@ -148,7 +149,8 @@ class AlertService:
 
     async def banners(self, user: User) -> list[Banner]:
         """The alerts this person is shown right now, for their own quizzes only. A read."""
-        return await self._repo.banners(user.email, self._clock.now_ms(), self._settings.banners)
+        settings = self._settings
+        return await self._repo.banners(user.email, self._clock.now_ms(), settings.grace_ms, settings.banners)
 
     async def dismiss(self, user: User, attempt_id: str, kind: object) -> list[Banner]:
         """Dismiss the banner of one alert of this person's quiz, and give what is still

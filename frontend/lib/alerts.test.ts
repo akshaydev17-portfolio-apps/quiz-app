@@ -4,7 +4,7 @@ import { ALERT_LABEL, alertHref, alertKey, alertsShown, alertText } from './aler
 import type { MarkingAlert } from './types.ts';
 
 const alert = (over: Partial<MarkingAlert> = {}): MarkingAlert => ({
-  attempt_id: 'a1b2', kind: 'paused', topic: 'RAG', quiz: 'Embeddings · Set 1', answers: 3, ...over,
+  attempt_id: 'a1b2', kind: 'paused', quiz: 'Embeddings · Set 1', answers: 3, ...over,
 });
 const said = (a: MarkingAlert) => {
   const { before, quiz, after } = alertText(a);
