@@ -571,7 +571,8 @@ class NoLeakTest(StatusCase):
         for path, payload in await self.reads(aid, sid, who):
             with self.subTest(path=path):
                 self.assertEqual(_keys(payload) & ADMIN_ONLY_KEYS, set())
-                text = json.dumps(payload)
+                # The attempt's id is random hex, so by chance it can hold "401" or "429".
+                text = json.dumps(payload).replace(aid, "<attempt id>")
                 for secret in secrets:
                     self.assertNotIn(secret, text)
             seen |= {q.get("marking_status") for q in payload.get("questions", payload.get("answers", []))
