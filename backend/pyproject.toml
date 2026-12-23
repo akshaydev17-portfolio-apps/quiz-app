@@ -3,6 +3,15 @@ name = "quiz-app-backend"
 version = "0.1.0"
 description = "Python Cloudflare Worker + D1 backend for an invite-only timed multi-answer MCQ quiz app."
 requires-python = ">=3.11"
+# What the deployed Worker runs with, beyond the standard library. pywrangler installs
+# these into the bundle (python_modules/) at deploy.
+#
+# Jinja renders the emails the app sends (quiz_app/mail_templates.py, ADR 0027). It is
+# the Worker's only dependency: nothing else in quiz_app imports a package, and
+# local_server.py runs without it.
+dependencies = [
+  "jinja2>=3.1.6,<4",
+]
 
 # Development dependencies, as a PEP 735 dependency group rather than an
 # optional-dependencies extra.

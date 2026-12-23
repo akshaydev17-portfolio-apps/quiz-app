@@ -30,6 +30,33 @@
 			"database_id": "b58fdf0b-bf8e-4613-a136-8089c68aed77"
 		}
 	],
+	// The app's own email (ADR 0027). Sending needs no API token and no secret: the binding
+	// is the credential. The one sender it may use is fixed here, so no code path can send
+	// as anyone else. Recipients are not listed: the repo is public, and the only address
+	// written to is the admin's, read at run time from the ADMIN_EMAILS secret. On the
+	// Workers Free plan Cloudflare delivers only to
+	// addresses verified on the account. No "remote": `wrangler dev` sends nothing real.
+	// https://developers.cloudflare.com/email-service/configuration/send-bindings/
+	"send_email": [
+		{
+			"name": "EMAIL",
+			"allowed_sender_addresses": [
+				"quiz-alerts@akshayprabhakant.com"
+			]
+		}
+	],
+	// The scheduled job: `Default.scheduled` in quiz_app/entry.py, every five minutes (UTC).
+	// All it does is the one scheduled test alert, which is sent once and never again (a
+	// row in D1 marks it done); every later tick reads that row and stops.
+	// Temporary: once the owner confirms the scheduled email arrived, a follow-up change
+	// sets "crons" to [] and deploys. Deleting this block leaves the trigger running, so
+	// a revert must deploy "crons": [] too.
+	// https://developers.cloudflare.com/workers/configuration/cron-triggers/
+	"triggers": {
+		"crons": [
+			"*/5 * * * *"
+		]
+	},
 	// Secrets, never "vars": each is set by the owner with `wrangler secret put NAME`
 	// and never lands in the repo or in GitHub (docs/deploy.md §C).
 	//   ADMIN_EMAILS (comma-separated, case-insensitive): read as

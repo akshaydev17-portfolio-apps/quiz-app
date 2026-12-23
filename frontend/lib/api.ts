@@ -12,6 +12,7 @@ import type {
   KeyUpdate,
   NewKey,
   RerunResult,
+  ScheduledTestAlert,
   Results,
   SetChangesResult,
   SetIntro,
@@ -254,6 +255,9 @@ export const adminCheckKey = (keyId: number) =>
   send<AdminEvaluators>('POST', `/admin/evaluators/keys/${id(keyId)}/check`);
 /** Mark written answers still awaiting evaluation, a few attempts per call, quotas aside. */
 export const adminRerunEvaluations = () => send<RerunResult>('POST', '/admin/evaluations/rerun');
+
+/** Where the one scheduled test alert stands (admin only, docs/adr/0027). Read-only: no request sends it. */
+export const adminTestAlertState = () => request<{ scheduled: ScheduledTestAlert }>('/admin/test-alert');
 
 /**
  * End the session.

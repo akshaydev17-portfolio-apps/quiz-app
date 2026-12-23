@@ -3,6 +3,11 @@
 ``Default`` extends ``WorkerEntrypoint`` with ``async def fetch(self, request)``,
 reading bindings from ``self.env`` and the Access identity from ``self.ctx``.
 https://developers.cloudflare.com/workers/languages/python/
+
+It also has ``async def scheduled(self, controller, env, ctx)``, which the cron trigger in
+``wrangler.jsonc`` calls with nobody signed in. All it does is the one scheduled test
+alert (ADR 0027).
+https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/
 """
 
 from __future__ import annotations
@@ -11,9 +16,12 @@ import json
 
 from workers import Response, WorkerEntrypoint
 
+# Loaded at start, not on first use: it imports Jinja and compiles the email templates,
+# and work done at start is not paid again inside a request or a scheduled run.
+from . import mail_templates  # noqa: F401
 from .api import decode_body, response_headers
 from .auth import CloudflareAccessIdentity, parse_emails, request_path
-from .composition import build_api, settings_from
+from .composition import build_alert_check, build_api, settings_from
 from .keycipher import MASTER_KEY_SECRET, master_key
 
 
@@ -70,3 +78,11 @@ class Default(WorkerEntrypoint):
         path = request_path(request)
         status, payload = await api.handle(method, path, body, identity)
         return _response(status, payload, response_headers(path, status))
+
+    async def scheduled(self, controller, env, ctx):
+        """One tick of the cron trigger. All four parameters are required by the runtime;
+        the bindings are read from ``self.env``, as in ``fetch``."""
+        from .worker_mail import worker_mail  # Worker-only: needs the js and pyodide modules
+
+        service = build_alert_check(self.env.DB, _admin_emails(self.env), mail=worker_mail(self.env))
+        await service.run_scheduled()

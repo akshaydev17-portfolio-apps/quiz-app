@@ -1,0 +1,14 @@
+THE QUIZ ROOM
+==========================================
+
+Your quiz app can email you
+
+  How:      Sent automatically by the scheduled job
+  Time:     {{ sent_at }}
+  Send id:  {{ send_id }}
+
+Open the admin page:
+{{ admin_url }}
+
+------------------------------------------
+Sent by The Quiz Room

@@ -1,0 +1,68 @@
+{#- The one layout every email from The Quiz Room uses: the masthead with its double
+    rule, the message, the footer. A message extends it and fills `preheader` and `content`.
+
+    Written for real mail clients, Gmail first: tables for layout, every style inline,
+    no image and nothing loaded from elsewhere. The <style> block only adds what cannot
+    be inline, the phone and dark-scheme rules; a client that drops it still shows the
+    light design whole. -#}
+{%- import "theme.html" as t -%}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<title>{{ subject }}</title>
+<style>
+  @media (max-width: 480px) {
+    .qr-outer { padding: 20px 8px !important; }
+    .qr-pad { padding-left: 18px !important; padding-right: 18px !important; }
+    .qr-name { font-size: 27px !important; line-height: 30px !important; }
+    .qr-title { font-size: 23px !important; line-height: 29px !important; }
+    .qr-key { display: block !important; width: auto !important; padding: 12px 16px 0 16px !important; border-top-width: 0 !important; }
+    .qr-value { display: block !important; padding: 2px 16px 12px 16px !important; border-top-width: 0 !important; }
+    .qr-row-next .qr-key { border-top-width: 1px !important; }
+  }
+  @media (prefers-color-scheme: dark) {
+    .qr-page { background-color: {{ t.dark_surface }} !important; }
+    .qr-ink { color: {{ t.dark_ink }} !important; }
+    .qr-muted { color: {{ t.dark_muted }} !important; }
+    .qr-rule { border-bottom-color: {{ t.dark_ink }} !important; }
+    .qr-card { background-color: {{ t.dark_card }} !important; border-color: {{ t.dark_card_line }} !important; }
+    .qr-key, .qr-value { border-top-color: {{ t.dark_line }} !important; }
+    .qr-foot { border-top-color: {{ t.dark_line }} !important; }
+    .qr-button { background-color: {{ t.dark_accent }} !important; }
+    .qr-button a { color: {{ t.dark_on_accent }} !important; }
+  }
+</style>
+</head>
+<body class="qr-page" style="margin:0;padding:0;background-color:{{ t.surface }};">
+<div style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;font-size:1px;line-height:1px;color:{{ t.surface }};">{% block preheader %}{% endblock %}</div>
+<table role="presentation" class="qr-page" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{{ t.surface }}" style="background-color:{{ t.surface }};">
+<tr>
+<td class="qr-outer" align="center" style="padding:36px 12px;">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;">
+<tr>
+<td class="qr-pad qr-rule" style="padding:0 28px 16px 28px;border-bottom:3px double {{ t.ink }};">
+<div class="qr-name qr-ink" style="font-family:{{ t.serif }};font-size:32px;line-height:36px;font-weight:600;letter-spacing:-0.5px;color:{{ t.ink }};">The Quiz Room</div>
+</td>
+</tr>
+<tr>
+<td class="qr-pad" style="padding:30px 28px 8px 28px;">
+{% block content %}{% endblock %}
+</td>
+</tr>
+<tr>
+<td class="qr-pad" style="padding:22px 28px 0 28px;">
+<div class="qr-foot qr-muted" style="{{ t.label }}border-top:1px solid {{ t.line }};padding-top:14px;">
+Sent by The Quiz Room
+</div>
+</td>
+</tr>
+</table>
+</td>
+</tr>
+</table>
+</body>
+</html>

@@ -31,3 +31,4 @@ or *Open questions*).
 | 0024 | A question has a version, and a save carries only what changed: two editors of different questions both save | 2026-12-22 | Accepted |
 | 0025 | The edit tools send the one save route in four shapes; a question edit is checked by its version, and a new question waits for the guide | 2026-12-22 | Accepted |
 | 0026 | The plugin is released with every batch of tools: its version rises in the change that adds them | 2026-12-22 | Accepted (amended 2026-12-22 by 0014: 0.7.0 removes the skills) |
+| 0027 | The app sends its own email through the Worker's binding, and one test alert from its scheduled job proves it | 2026-12-23 | Accepted |

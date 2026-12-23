@@ -36,7 +36,8 @@ anti-cheat (tab-switch detection, proctoring), public sharing of results.
 ## 2. Topology
 
 ```
-akshayprabhakant.com/quiz/api/*   → quiz-app-backend   (Python Worker, D1)
+akshayprabhakant.com/quiz/api/*   → quiz-app-backend   (Python Worker, D1; a send_email
+                                    binding and a temporary cron trigger, ADR 0027)
 akshayprabhakant.com/quiz*        → quiz-app-frontend  (static-assets Worker)
 akshayprabhakant.com/api/*        → ai-chat-archive backend   (untouched)
 akshayprabhakant.com/chat-archives/*, /_next/* → archive frontend (untouched)
@@ -145,6 +146,7 @@ Design notes:
 | Partial unique index: one `in_progress` attempt per (set, user) | Pressing "Start" twice, or in two tabs, resumes the same attempt instead of creating a second one. |
 | `attempt_selections` is one row per ticked option | Multi-select needs no JSON column. Saving an answer is a delete-then-insert of that question's rows in one D1 `batch()`. |
 | A **subjective** question (`kind = 'subjective'`) has no options and an authored `model_answer`; the solver's typed answer is one `attempt_text_answers` row | Typed answers get their own table because `attempt_selections` is keyed and foreign-keyed by option. Saving replaces the row; blank text deletes it. The importer accepts `"type": "subjective"` with a required `model_answer`, optional `key_points` and no `options` or `points`; the take page answers it in a text box, and the admin editor switches a question between choice and subjective. How it is marked, and the `attempt_text_marks` and `evaluation_calls` tables, are ADR 0010; the `evaluator_keys` and `evaluator_entries` tables are ADR 0011. |
+| `scheduled_test_alert` holds at most one row (`CHECK (id = 1)`): `send_id`, `started_at`, `outcome` (`accepted`, `failed` or NULL), `finished_at`, `message_id`, `error` | It is the mark that the Worker's scheduled job has sent its one test alert, or tried to. A tick inserts the row before it sends, and only the tick whose insert made the row sends, so the test goes out once across cron ticks and deploys. The recipient is not stored, but `error` is the exact failure text and may contain the address. ADR 0027. |
 | `attempt_results` is written **once**, at grading | Scores never move afterwards, even if an author later edits the question. |
 | An attempt **owns its paper**: `attempt_questions`/`attempt_options` are copied at start | Editing or deleting a set must never rewrite a solver's record. Everything after "start" reads the paper, never `questions`/`options`, so the live set can change freely. `source_*_id` is provenance only, deliberately without a foreign key. |
 | The paper is written in **served order**; shuffle happens once, at start | Resuming, re-reading and reviewing all get the same order without re-deriving it, so a later edit to `shuffle_*` cannot reorder a running attempt. |
@@ -274,6 +276,7 @@ attempt's existence isn't revealed.
 | `GET  /admin/topics` | every topic with its slug, name and `set_count`, and its subtopics with slug, name and `set_count` (admin). Counts are of sets in any status; a topic or subtopic no set is under is listed with 0. |
 | every write to an existing set that takes it as optional: `PUT`, `PATCH`, `/publish`, `/archive`, `/visibility`, `DELETE` | takes an optional `"revision"` in its JSON body: the one the caller read. If the set is no longer at it the answer is `409` with `{"error": …, "code": "stale_revision"}` and nothing is written. Left out, the write is not checked (`PATCH` requires it for anything but a save of questions alone). Each of these except `DELETE` raises the revision by one and answers with the new one (ADR 0015). |
 | `GET  /admin/sets/{id}/attempts` | who took it, scores (admin) |
+| `GET  /admin/test-alert` | where the one scheduled test alert stands (admin, ADR 0027): `{"scheduled": {state, send_id, at, message_id, error}}`, `state` one of `not_run`, `waiting` (no single address in `ADMIN_EMAILS`; `error` says how many), `started` (claimed, no outcome recorded), `accepted`, `failed` (`error` is the exact text). `accepted` means Cloudflare took the message, not that it was delivered. `send_id` and `at` are what the email itself states. The Worker's scheduled job sends it once and never again; no route sends it. |
 
 The `/public/*` routes are for the signed-out View. They are matched before the
 identity check, never read or create a user, accept only `GET` (anything else is

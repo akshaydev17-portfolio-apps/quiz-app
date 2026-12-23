@@ -9,12 +9,14 @@ import {
   adminListSets,
   adminSetStatus,
   adminSetVisibility,
+  adminTestAlertState,
   getMe,
   isSessionExpired,
   signOut,
 } from '../../lib/api';
 import { clearReauthFlag, handleSessionExpired } from '../../lib/session';
-import type { AdminSets, Me } from '../../lib/types';
+import { scheduledReadFailedReport, scheduledReport, type AlertReport } from '../../lib/testAlert';
+import type { AdminSets, Me, ScheduledTestAlert } from '../../lib/types';
 import Masthead from '../components/Masthead';
 import SignInAgain from '../components/SignInAgain';
 
@@ -74,6 +76,30 @@ const Icons = {
   ),
 };
 
+/** The scheduled send as the page shows it: what happened, the exact failure if any, and what the email states too. */
+function AlertReportView({ title, report }: { title: string; report: AlertReport }) {
+  return (
+    <div className={`alert-report ${report.tone}`}>
+      <p className="alert-head">
+        <span className="mc">{title}</span>
+        <span className="alert-outcome">{report.headline}</span>
+      </p>
+      {report.detail && <p className="alert-detail">{report.detail}</p>}
+      {report.facts.length > 0 && (
+        <dl className="alert-facts">
+          {report.facts.map(([label, value]) => (
+            <div key={label}>
+              <dt className="mc">{label}</dt>
+              <dd className={label === 'Send id' ? 'alert-id' : undefined}>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {report.note && <p className="import-sub">{report.note}</p>}
+    </div>
+  );
+}
+
 export default function AdminPage() {
   const [me, setMe] = useState<Me | null>(null);
   const [sets, setSets] = useState<SetRow[] | null>(null);
@@ -82,6 +108,9 @@ export default function AdminPage() {
   const [busy, setBusy] = useState(false);
   const [expired, setExpired] = useState(false);
   const [importName, setImportName] = useState<string | null>(null);
+  // The test alert (docs/adr/0027): where the one scheduled send stands. Shown, never sent, from here.
+  const [scheduled, setScheduled] = useState<ScheduledTestAlert | null>(null);
+  const [scheduledError, setScheduledError] = useState<string | null>(null);
 
   const fail = useCallback((err: unknown) => {
     if (isSessionExpired(err)) {
@@ -91,16 +120,27 @@ export default function AdminPage() {
   }, []);
 
   const reload = useCallback(() => adminListSets().then((r) => setSets(r.sets)), []);
+  /** Kept apart from `reload`: a failure to read it must not hide the sets. */
+  const reloadScheduled = useCallback(
+    () => adminTestAlertState().then(
+      (r) => { setScheduled(r.scheduled); setScheduledError(null); },
+      (err) => setScheduledError(err instanceof Error ? err.message : 'Something went wrong'),
+    ),
+    [],
+  );
 
   useEffect(() => {
     getMe()
       .then(async (m) => {
         clearReauthFlag();
         setMe(m);
-        if (m.role === 'admin') await reload();
+        if (m.role === 'admin') {
+          reloadScheduled();
+          await reload();
+        }
       })
       .catch(fail);
-  }, [reload, fail]);
+  }, [reload, reloadScheduled, fail]);
 
   /** Runs one admin action, then reloads the list whether it worked or not. */
   async function act(action: () => Promise<unknown>) {
@@ -195,6 +235,23 @@ export default function AdminPage() {
               <span className="import-sub">Keys, models, caps and order for marking written answers.</span>
             </div>
             <Link className="import-btn" href="/admin/evaluators">Manage</Link>
+          </div>
+
+          <div className="import card alert-card">
+            <div className="import-left">
+              <h3 className="import-title">Email alerts</h3>
+              <span className="import-sub">
+                One test email, sent once by the live app's scheduled job with nobody clicking.
+              </span>
+            </div>
+            <div className="alert-reports">
+              {scheduledError !== null && (
+                <AlertReportView title="Scheduled test" report={scheduledReadFailedReport(scheduledError)} />
+              )}
+              {scheduledError === null && scheduled && (
+                <AlertReportView title="Scheduled test" report={scheduledReport(scheduled)} />
+              )}
+            </div>
           </div>
 
           <div className="shead">
