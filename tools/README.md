@@ -203,8 +203,8 @@ It needs `uv` and `cloudflared` on the machine.
 Version 0.8.1 carries the twenty-two tools above and the guide's time limit by kind of
 question
 ([ADR 0035](../docs/adr/0035-the-guide-suggests-a-time-limit-from-the-finished-sets-written-and-choice-questions.md)).
-A copy installed at an older version gets them by [updating](#install-claude-code), and the version is raised with every
-change to what the plugin runs
+A copy installed at an older version gets them by [updating](#install-claude-code), and
+the version is raised with every change to what the plugin runs
 ([ADR 0026](../docs/adr/0026-the-plugin-is-released-with-every-batch-of-tools.md)). To
 try a checkout without installing it:
 
