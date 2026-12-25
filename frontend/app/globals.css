@@ -284,6 +284,25 @@ pre code, pre code.hljs { display: block; overflow: visible; background: none; p
 .mark.part { color: var(--warn); } .mark.wait { color: var(--muted); font-style: italic; }
 .answer-block.feedback { border-left-color: var(--accent); background: color-mix(in oklab, var(--accent) 6%, var(--card)); }
 .answer-block.feedback .lab { color: var(--accent); }
+/* The evaluator's feedback, when long: its first lines (4; 6 on a phone, where a line holds
+   half as much), ending in an ellipsis, with "Show more" under them; opened, all of it with
+   "Show less". Feedback.tsx reads --lines to measure whether the text is long at this width,
+   so the number is set here only. The control is in the label's voice and colour, underlined
+   so that it reads as something to press without relying on colour; on a phone it is as tall
+   as a finger needs. */
+.answer-block.feedback .typed { --lines: 4; }
+.answer-block.feedback .typed.clamped { display: -webkit-box; -webkit-box-orient: vertical;
+                                        -webkit-line-clamp: var(--lines); line-clamp: var(--lines); overflow: hidden; }
+.answer-block.feedback .more { display: inline-flex; align-items: center; margin-top: var(--s1); padding: var(--s1) 0;
+                               font-family: var(--mono); font-size: .75rem; letter-spacing: .06em; text-transform: uppercase;
+                               color: var(--accent); background: none; border: 0; cursor: pointer;
+                               text-decoration: underline; text-underline-offset: .25em; }
+.answer-block.feedback .more:hover { color: var(--ink); }
+@media (max-width: 680px) {
+  .answer-block.feedback .typed { --lines: 6; }
+  /* 44px to tap; its words sit as far from the block's lower edge as from the text above */
+  .answer-block.feedback .more { min-height: 2.75rem; margin: 0 0 calc(-1 * var(--s2)); }
+}
 .written-note { font-size: .9375rem; color: var(--muted); margin-top: var(--s2); }
 .written-note.provisional { margin: 0 0 var(--s4); padding-left: var(--s3); border-left: 2px solid var(--warn); }
 /* the scoring rule, one small line close under the quiz title */

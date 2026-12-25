@@ -73,6 +73,18 @@ CHOICE_MAX = 2 * (3 + 2 + 1)
 WRITTEN_MAX = 4
 GOOD_FIRST = "Every model has its own vector space, so old and new vectors are not comparable at all."
 
+#: A reply longer than the prompt asks for, as a real model does write: well past the 300
+#: characters feedback was once cut to and the 400 its first column holds.
+LONG_SAID = (
+    "You are right that models differ, and you say so in your own words. "
+    "You do not explain that each model learns its own vector space, which is the reason the question asks for. "
+    "You also leave out that old and new vectors cannot be compared, so a query embedded by the new model would "
+    "be matched against stored vectors that mean something else. "
+    "Saying that the index is simply out of date is not the same point: nothing is stale, the numbers are in a "
+    "different space. "
+    "To earn full marks, state both points and tie them to why every stored vector has to be embedded again."
+)
+
 #: Words that would tell a solver who or what marked them, or what it cost.
 ADMIN_ONLY_KEYS = {
     "provider", "provider_label", "model", "models", "providers", "entries", "keys", "key_id",
@@ -339,13 +351,41 @@ class ReplyTest(unittest.TestCase):
         self.assertEqual(rubric.parse_reply(marks_json(("Q9", 4, "x"), ("Q1", 1, "y"))), rubric.Verdict(1, "y"))
         self.assertIsNone(rubric.parse_reply(marks_json(("Q2", 4, "x"))))
 
-    def test_feedback_is_cleaned_and_capped(self):
-        long = "word " * 200
+    def test_feedback_is_cleaned_and_kept_whole(self):
         fb = rubric.clean_feedback("Line one.\n\tLine\x07 two.  ")
         self.assertEqual(fb, "Line one. Line two.")
-        capped = rubric.clean_feedback(long)
+        # Past the 300 characters the prompt asks for, and past the 400 the first column held.
+        self.assertGreater(len(LONG_SAID), 500)
+        self.assertEqual(rubric.clean_feedback(LONG_SAID), LONG_SAID)
+        self.assertEqual(rubric.parse_reply(marks_json(("Q1", 2, LONG_SAID))), rubric.Verdict(2, LONG_SAID))
+
+    def test_the_safety_cap_is_far_above_a_real_reply_and_ends_at_a_sentence(self):
+        # A real reply is a few hundred characters; the call's output cap ends one long before this.
+        self.assertGreaterEqual(rubric.FEEDBACK_MAX, 20 * len(LONG_SAID))
+        sentence = "This sentence is one of very many. "
+        capped = rubric.clean_feedback(sentence * 5_000)
         self.assertLessEqual(len(capped), rubric.FEEDBACK_MAX)
-        self.assertTrue(capped.endswith("…"))
+        self.assertGreater(len(capped), rubric.FEEDBACK_MAX - len(sentence))
+        self.assertTrue(capped.endswith("one of very many."))
+        self.assertEqual(capped, (sentence * 5_000)[:len(capped)])
+
+    def test_text_with_no_sentence_to_end_at_is_cut_at_a_word_and_says_so(self):
+        capped = rubric.clean_feedback("word " * 50_000)
+        self.assertLessEqual(len(capped), rubric.FEEDBACK_MAX)
+        self.assertTrue(capped.endswith("word…"))
+        unbroken = rubric.clean_feedback("x" * 100_000)
+        self.assertEqual(unbroken, "x" * (rubric.FEEDBACK_MAX - 1) + "…")
+
+    def test_a_shorter_copy_ends_at_the_last_sentence_that_fits(self):
+        self.assertEqual(rubric.shorten(LONG_SAID, len(LONG_SAID)), LONG_SAID)
+        short = rubric.shorten(LONG_SAID, 400)
+        self.assertLessEqual(len(short), 400)
+        self.assertTrue(LONG_SAID.startswith(short + " "))
+        self.assertTrue(short.endswith("stored vectors that mean something else."))
+        # A sentence that ends exactly at the limit is kept.
+        self.assertEqual(rubric.shorten("One two. Three four. Five.", 20), "One two. Three four.")
+        self.assertEqual(rubric.shorten("One two. Three four. Five.", 19), "One two.")
+        self.assertEqual(rubric.shorten("One two three four five", 12), "One two…")
 
     def test_the_award_is_level_quarters_of_the_maximum_and_never_negative(self):
         self.assertEqual([rubric.award(level, 4) for level in range(5)], [0, 1, 2, 3, 4])
@@ -807,6 +847,99 @@ class MarkingTest(EvalCase):
             "SELECT feedback FROM attempt_text_marks WHERE attempt_id = ?").bind(hidden_aid).first()
         self.assertEqual(row["feedback"], "You are right that models differ.")
         self.assertEqual((await self.written(shown_aid))["feedback"], said)
+
+    async def stored_feedback(self, aid) -> dict:
+        return dict(await self.db.prepare(
+            "SELECT status, awarded, feedback, feedback_full FROM attempt_text_marks WHERE attempt_id = ?"
+        ).bind(aid).first())
+
+    async def marking_feedback(self, aid) -> str:
+        [answer] = (await self.ok("GET", f"/attempts/{aid}/marking"))["answers"]
+        return answer["feedback"]
+
+    async def test_a_long_reply_is_stored_whole_and_reaches_the_results_page(self):
+        # The regression: feedback was cut to 300 characters before it was saved, so the
+        # results page ended it "…the claim that servers must share a database is…" and the
+        # rest of the evaluator's reply was never stored.
+        self.api = self.build(fake=FakeEvaluator(lambda request, model: reply(marks_json(("Q1", 2, LONG_SAID)))))
+        await self.add_entry()
+        aid = await self.take({FIRST.prompt: "Models differ."})
+        written = await self.written(aid)
+        self.assertEqual((written["evaluation"], written["awarded_points"]), ("marked", 2))
+        self.assertEqual(written["feedback"], LONG_SAID)
+        self.assertEqual(await self.marking_feedback(aid), LONG_SAID)     # what the open page lays over itself
+        stored = await self.stored_feedback(aid)
+        self.assertEqual(stored["feedback_full"], LONG_SAID)
+        # The first column keeps a copy that fits its 400 and ends at a sentence: what a
+        # Worker from before the change reads if this one is rolled back.
+        self.assertLessEqual(len(stored["feedback"]), 400)
+        self.assertTrue(LONG_SAID.startswith(stored["feedback"] + " "))
+        self.assertTrue(stored["feedback"].endswith("."))
+
+    async def test_feedback_that_fits_the_first_column_is_stored_there_alone(self):
+        await self.add_entry()
+        aid = await self.take({FIRST.prompt: GOOD_FIRST})
+        stored = await self.stored_feedback(aid)
+        self.assertTrue(stored["feedback"].startswith("Fake evaluator:"))
+        self.assertIsNone(stored["feedback_full"])
+        self.assertEqual((await self.written(aid))["feedback"], stored["feedback"])
+
+    async def test_hidden_answers_keep_their_terms_out_of_a_long_feedback(self):
+        # No cut hides anything any more, so the check has to read the whole text: here the
+        # sentences that name the hidden answer start past the 400th character.
+        kept = [
+            "You are right that models differ, and you say so plainly.",
+            "You do not say what it is about a model that makes its output specific to it, which is the reason "
+            "the question asks for.",
+            "Your answer stops at the observation and never reaches a consequence for the stored data.",
+            "Swapping the embedding model is named in the question itself, so repeating it earns nothing.",
+            "A stronger answer would name the cause and then the effect on the index.",
+            "Try to give one reason and one consequence next time.",
+        ]
+        naming = ["The missing point is that each model learns its own vector space.",
+                  "Old and new vectors are not comparable, which is why everything is embedded again."]
+        said = " ".join(kept[:4] + naming[:1] + kept[4:5] + naming[1:] + kept[5:])
+        self.assertGreater(said.index(naming[0]), 300)
+        self.assertGreater(said.index(naming[1]), 400)
+        self.api = self.build(fake=FakeEvaluator(lambda request, model: reply(marks_json(("Q1", 1, said)))))
+        await self.add_entry()
+        hidden = await self.publish(written_set(FIRST, reveal_answers=False))
+        shown = await self.publish(written_set(FIRST, difficulty="hard"))
+        hidden_aid = await self.take({FIRST.prompt: "Models differ."}, sid=hidden)
+        shown_aid = await self.take({FIRST.prompt: "Models differ."}, sid=shown)
+        safe = " ".join(kept)
+        self.assertGreater(len(safe), 400)
+        self.assertEqual((await self.written(hidden_aid))["feedback"], safe)
+        self.assertEqual(await self.marking_feedback(hidden_aid), safe)
+        stored = await self.stored_feedback(hidden_aid)
+        self.assertEqual(stored["feedback_full"], safe)
+        for column in ("feedback", "feedback_full"):
+            for term in ("vector", "space", "learn", "compar"):
+                self.assertNotIn(term, stored[column].lower(), column)
+        self.assertEqual((await self.written(shown_aid))["feedback"], said)
+
+    async def test_an_overlong_reply_never_costs_the_answer_its_mark(self):
+        await self.add_entry()
+        cases = {
+            "sentences": ("This sentence is one of very many. " * 20_000, "one of very many."),
+            "one unbroken run": ("x" * 500_000, "…"),
+        }
+        for n, (name, (said, ending)) in enumerate(cases.items()):
+            self.fake._respond = lambda request, model, said=said: reply(marks_json(("Q1", 3, said)))
+            who = Identity(f"long{n}@example.com")
+            aid = await self.take({FIRST.prompt: GOOD_FIRST}, ident=who)
+            with self.subTest(case=name):
+                written = await self.written(aid, ident=who)
+                self.assertEqual((written["evaluation"], written["awarded_points"]), ("marked", 3))
+                self.assertLessEqual(len(written["feedback"]), rubric.FEEDBACK_MAX)
+                self.assertGreater(len(written["feedback"]), rubric.FEEDBACK_MAX - 40)
+                self.assertTrue(written["feedback"].endswith(ending))
+                stored = await self.stored_feedback(aid)
+                self.assertEqual((stored["status"], stored["awarded"]), ("marked", 3))
+                self.assertEqual(stored["feedback_full"], written["feedback"])
+                self.assertLessEqual(len(stored["feedback"]), 400)
+                attempt = (await self.results(aid, ident=who))["attempt"]
+                self.assertEqual((attempt["score"], attempt["awaiting_count"]), (CHOICE_MAX + 3, 0))
 
     async def test_every_call_records_the_rubric_it_was_marked_under(self):
         await self.add_entry()

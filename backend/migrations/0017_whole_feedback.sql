@@ -1,0 +1,35 @@
+-- 0017 — the evaluator's whole feedback is stored (ADR 0034).
+--
+-- One added column. Nothing that exists is dropped or rewritten: no answer, mark, attempt
+-- or ledger row changes.
+--
+--   attempt_text_marks.feedback_full
+--       The evaluator's whole feedback for a marked answer, when it is longer than the
+--       400 characters `feedback` holds; NULL otherwise. A reader takes this column when it
+--       is set and `feedback` when it is not.
+--
+-- Why a second column. `feedback` (0009) carries CHECK (length(feedback) <= 400), and until
+-- now the text was cut to 300 characters before it was saved, so the end of a longer reply
+-- was never stored. SQLite, and so D1, cannot drop or widen a column's CHECK without
+-- rebuilding the table, and attempt_text_marks is not rebuilt: it holds every mark given.
+--
+-- What the two columns hold from now on:
+--   * feedback that fits 400 characters is stored whole in `feedback`, as before, and
+--     feedback_full stays NULL;
+--   * longer feedback is stored whole in feedback_full, and `feedback` holds its sentences
+--     up to the last one that ends within 400 characters, so it still satisfies its CHECK.
+--
+-- feedback_full has no CHECK on its length, on purpose. A length the Worker did not expect
+-- must never fail the statement that saves a mark: the Worker caps what it stores
+-- (`rubric.FEEDBACK_MAX`, 20,000 characters, far above a real reply) before it writes.
+--
+-- Every mark saved before this migration keeps feedback_full NULL and reads as it did.
+-- Feedback that was saved cut stays cut: its missing text was never stored.
+--
+-- Rollback: redeploy the previous Worker. It names every column it reads and writes and
+-- never this one. It shows `feedback`: the whole text for every mark that fits 400
+-- characters, and for a longer one the sentences that fit, never a failed read. A mark it
+-- saves leaves feedback_full NULL, which the newer Worker reads as "the whole text is in
+-- `feedback`". The column can stay in place, unused. Nothing has to be undone in D1.
+
+ALTER TABLE attempt_text_marks ADD COLUMN feedback_full TEXT;

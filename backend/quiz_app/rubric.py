@@ -36,8 +36,12 @@ says outright that wording merely compatible with a point does not state it (ADR
 LEVELS = 4
 """The top rubric level. Levels are 0, 1, 2, 3, 4."""
 
-FEEDBACK_MAX = 300
-"""Stored feedback is cut to this many characters (the column allows 400)."""
+FEEDBACK_MAX = 20_000
+"""A safety cap on stored feedback, in characters, never a length a reader meets: the
+evaluator's whole feedback is stored. The prompt asks for under 300 characters and a real
+reply runs to a few hundred; the call's output cap (``MAX_OUTPUT_TOKENS``) ends a reply at
+roughly half of this. Text past it is shortened at a sentence (``shorten``), and the answer
+keeps its mark."""
 
 ITEM_KEY = "Q1"
 """The id the model sees for the one answer a call carries, never a database id."""
@@ -247,12 +251,26 @@ def parse_reply(text: str | None) -> Verdict | None:
     return Verdict(level, clean_feedback(feedback))
 
 
+_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+
+
 def clean_feedback(text: str) -> str:
-    """Plain, single-spaced, at most ``FEEDBACK_MAX`` characters (cut at a word, with an ellipsis)."""
-    text = " ".join(_CONTROL.sub(" ", text).split())
-    if len(text) <= FEEDBACK_MAX:
+    """The evaluator's feedback as it is stored: plain, single-spaced and whole. Only text
+    past ``FEEDBACK_MAX``, far longer than any real reply, is shortened (``shorten``)."""
+    return shorten(" ".join(_CONTROL.sub(" ", text).split()), FEEDBACK_MAX)
+
+
+def shorten(text: str, limit: int) -> str:
+    """``text`` in at most ``limit`` characters: itself when it fits, else its sentences up to
+    the last one that ends within the limit, so it never stops mid-sentence. Only when not
+    even its first sentence fits is it cut at a word, with an ellipsis to say so."""
+    if len(text) <= limit:
         return text
-    cut = text[: FEEDBACK_MAX - 1]
+    # One character past the limit, so a sentence that ends exactly at it is kept.
+    ends = [gap.start() for gap in _SENTENCE_END.finditer(text[: limit + 1])]
+    if ends:
+        return text[: ends[-1]]
+    cut = text[: limit - 1]
     if " " in cut:
         cut = cut[: cut.rindex(" ")]
     return cut.rstrip(" ,;:.") + "…"
@@ -265,7 +283,6 @@ _STOP = frozenset(
     "each other such some very just like does done been being its it's not but for you "
     "your they a an of to in on is be or by as at so if no".split()
 )
-_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 HIDDEN_ANSWER_FEEDBACK = "This set keeps its answers hidden, so there is no detailed feedback on this answer."
 """What a solver reads when every sentence of the feedback would have named the hidden answer."""

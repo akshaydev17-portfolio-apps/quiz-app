@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 
 from ..errors import Conflict, NotFound
 from ..models import AWAITING, FLAGGED, MARKED, set_name
+from ..rubric import shorten
 from ._rows import key_points_from_json
 
 
@@ -405,6 +406,23 @@ def _endpoint(row: dict) -> EndpointState:
 
 
 _ENDPOINT_COLUMNS = "endpoint, paused_until, reason, streak, failing_since"
+
+FEEDBACK_COLUMN_MAX = 400
+"""The most characters the ``feedback`` column holds: its CHECK in migration 0009, which
+cannot be widened without rebuilding the table."""
+
+
+def _feedback_columns(feedback: str | None) -> tuple[str | None, str | None]:
+    """A mark's feedback as its two columns hold it, ``feedback`` and ``feedback_full``
+    (migration 0017). Feedback that fits the first is stored there alone. Longer feedback
+    is stored whole in ``feedback_full``, which readers prefer, and ``feedback`` holds the
+    sentences of it that fit: what a Worker from before 0017 shows, and what keeps that
+    column's CHECK from ever failing the save of a mark."""
+    if feedback is None or len(feedback) <= FEEDBACK_COLUMN_MAX:
+        return feedback, None
+    return shorten(feedback, FEEDBACK_COLUMN_MAX), feedback
+
+
 #: Answers a background run may take, as SQL over ``attempt_text_marks`` (alias ``m`` or
 #: none). The literals match ``idx_attempt_text_marks_due``, so the index serves it.
 _OPEN = f"status = '{AWAITING}' AND failed_at IS NULL"
@@ -1057,13 +1075,14 @@ class D1EvaluationRepository:
             statements += [self._mark_key(key_mark), self._wake_for_key()]
         if endpoint is not None:
             statements.append(self._endpoint_ok(endpoint))
+        feedback, feedback_full = _feedback_columns(m.feedback if m.status == MARKED else None)
         statements.append(self._db.prepare(
-            "UPDATE attempt_text_marks SET status = ?, level = ?, awarded = ?, feedback = ?, reason = ?, "
-            "provider = ?, model = ?, claim = NULL, claimed_at = NULL, marked_at = ?, next_try_at = NULL "
+            "UPDATE attempt_text_marks SET status = ?, level = ?, awarded = ?, feedback = ?, feedback_full = ?, "
+            "reason = ?, provider = ?, model = ?, claim = NULL, claimed_at = NULL, marked_at = ?, next_try_at = NULL "
             "WHERE attempt_id = ? AND attempt_question_id = ? AND claim = ? AND status = ?"
         ).bind(
             m.status, m.level if m.status == MARKED else None, m.awarded if m.status == MARKED else 0,
-            m.feedback if m.status == MARKED else None, None if m.status == MARKED else m.reason,
+            feedback, feedback_full, None if m.status == MARKED else m.reason,
             m.provider, m.model, m.at, m.attempt_id, m.question_id, m.claim, AWAITING,
         ))
         statements.append(self._db.prepare(
