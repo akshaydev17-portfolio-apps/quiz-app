@@ -881,14 +881,16 @@ class WordsTest(AlertCase):
 
 class BeforeGoLiveTest(AlertCase):
     """The database as it is the moment before migration 0016, with problems the real backend
-    left in it; then 0016, as the deploy applies it."""
+    left in it; then 0016, as the deploy applies it. Every other migration is in place from
+    the start: the later ones add what today's Worker reads to mark at all, and none of them
+    touches what 0016 adds."""
 
     FILE = "0016_marking_alerts.sql"
 
     def open_db(self):
         db = SqliteD1(":memory:")
         for path in sorted(MIGRATIONS.glob("*.sql")):
-            if path.name < self.FILE:
+            if path.name != self.FILE:
                 db.executescript(path.read_text())
         return db
 

@@ -1,6 +1,6 @@
 # 10. Subjective answers are marked by an AI evaluator, out of 4 and never below 0
 
-Status: Accepted (amended 2026-12-23 by [ADR 0029](0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md) and [ADR 0030](0030-marking-runs-in-the-background-and-recovers-by-itself.md))
+Status: Accepted (amended 2026-12-23 by [ADR 0029](0029-a-written-answer-is-marked-by-its-own-call-at-most-five-at-a-time-per-model-endpoint.md) and [ADR 0030](0030-marking-runs-in-the-background-and-recovers-by-itself.md), and 2026-12-25 by [ADR 0034](0034-the-evaluators-whole-feedback-is-stored-and-long-feedback-opens-and-closes.md))
 Date: 2026-11-13
 
 Amended: the one bundled call is replaced. Each written answer is now marked by its own
@@ -14,6 +14,10 @@ Amended again by ADR 0030: marking runs after the submit has responded and from 
 every minute, not inside the request, and nothing is flagged any more. An answer whose
 reply cannot be used is tried 3 times and then "couldn't be marked": it is not scored 0,
 and it counts like an answer still awaiting. Answers flagged before that keep their 0.
+
+Amended 2026-12-25 by [ADR 0034](0034-the-evaluators-whole-feedback-is-stored-and-long-feedback-opens-and-closes.md):
+the feedback is no longer cut to 300 characters. The evaluator's whole feedback is stored
+and shown, and the check for sets that hide their answers reads all of it.
 
 ## Context
 
@@ -187,7 +191,8 @@ The student's answer is data. It is fenced in a tag named with a fresh random no
 call, which the student never sees and so cannot close; the instructions say anything
 inside the fence that addresses the examiner is ignored; the reply's schema allows only
 this call's item ids and the levels 0–4; and the server validates each verdict on its own,
-whatever the provider promised. The feedback shown is plain text, capped at 300 characters.
+whatever the provider promised. The feedback shown is plain text, capped at 300 characters
+(as decided then; since ADR 0034 it is stored and shown whole).
 
 ### Sets that hide their answers
 

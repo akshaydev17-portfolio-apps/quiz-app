@@ -10,7 +10,8 @@
 // line in its tile and the history to the phone's width, at 320 and 390 px; others hold History's
 // score cell from 320 px to desktop, a result's option tag on a phone, "Retry marking" on the
 // results page, in History and in the admin's list, a model answer that is one long unbroken
-// string, and the marking alerts' banners. The quiz API is answered from the fixtures below.
+// string, the marking alerts' banners, and the evaluator's feedback, which opens and closes when
+// it is long. The quiz API is answered from the fixtures below.
 //
 //   SITE_THEMES_DIR=/path/to/site-themes npm run test:overflow
 import assert from 'node:assert/strict';
@@ -250,6 +251,29 @@ const unbrokenResults = {
   questions: [writtenResult(written.id, written.prompt, { evaluation: 'marked', awarded_points: 3, feedback: FEEDBACK,
     text_answer: 'Each model has its own space.', model_answer: UNBROKEN })],
 };
+// The evaluator's feedback at three lengths, each on its own answer: longer than any screen shows
+// in a few lines; long on a phone only; and short. A real reply does run past the 300 characters
+// the prompt asks for, and the whole of it is stored and sent.
+const LONG_FEEDBACK = 'You are right that a new model changes the vectors, and you say so in your own words. '
+  + 'You do not explain that each model learns its own vector space, which is the reason the question asks for. '
+  + 'You also leave out that old and new vectors cannot be compared, so a query embedded by the new model would be '
+  + 'matched against stored vectors that mean something else, whatever their dimension. '
+  + 'Saying that the index is simply out of date is not the same point: nothing is stale, the numbers are in a '
+  + 'different space, and no amount of refreshing the old vectors would bring them into the new one. '
+  + 'The remark about cost is true but beside the question, and the claim that the two models must share a '
+  + 'tokenizer is wrong, which costs a level by itself. '
+  + 'To earn full marks, state both points and tie them to why every stored vector has to be embedded again.';
+const MIDDLE_FEEDBACK = 'You name the cause, that each model learns its own vector space, and you say it plainly. '
+  + 'You stop short of the consequence: old and new vectors cannot be compared, so a query from the new model '
+  + 'would be matched against stored vectors that mean something else. '
+  + 'Say that as well and the answer is complete, at any dimension the two models happen to share.';
+const SHORT_FEEDBACK = 'Complete and precise: both points, in your own words.';
+const feedbackResults = {
+  attempt: { ...unmarkedResults.attempt, id: 'a7', score: 9, max_score: 12 },
+  set: results.set,
+  questions: [[31, LONG_FEEDBACK, 2], [32, MIDDLE_FEEDBACK, 3], [33, SHORT_FEEDBACK, 4]].map(([id, feedback, awarded_points]) =>
+    writtenResult(id, written.prompt, { evaluation: 'marked', awarded_points, feedback, text_answer: 'A new model changes the vectors.' })),
+};
 // The banners a signed-in reader is shown (GET /alerts): one of each kind, the first with a long quiz name.
 const alerts = { alerts: [
   { attempt_id: 'a1', kind: 'paused',
@@ -261,6 +285,7 @@ const alerts = { alerts: [
 /** GET /quiz/api<path> → body. */
 const API = {
   '/alerts': alerts, '/attempts/a6/results': unbrokenResults, '/attempts/a6/marking': markingOf(unbrokenResults),
+  '/attempts/a7/results': feedbackResults, '/attempts/a7/marking': markingOf(feedbackResults),
   '/me': me, '/topics': topics, '/sets/2': setIntro, '/attempts/a2': attemptSession, '/attempts/a3': writtenSession, '/attempts/a1/results': results,
   '/attempts/a1/marking': markingOf(results),
   '/attempts/a4/results': unmarkedResults, '/attempts/a4/marking': markingOf(unmarkedResults),
@@ -279,6 +304,8 @@ const PAGES = {
   '/quiz/results?attempt=a4': { ready: '.answer-block.model' },
   '/quiz/results?attempt=a5': { ready: '.retry .btn' },
   '/quiz/results?attempt=a6': { ready: '.answer-block.model' },
+  // Long feedback: "Show more" is there before the page is measured, and expandAll opens it.
+  '/quiz/results?attempt=a7': { ready: '.answer-block.feedback .more' },
   '/quiz/history': { ready: '.table td' },
   '/quiz/admin': { ready: '.table td' },
   '/quiz/admin/edit?id=2': { ready: 'textarea' },
@@ -939,6 +966,112 @@ test('a marking alert shows as a banner with a link to its results, can be dismi
     assert.deepEqual([loads, posts.length], [0, 1], `@${width}: no reload and no further write`);
     await context.close();
   }
+});
+
+test('long feedback shows its first lines with Show more and opens to all of it with Show less; short feedback has no control', async (t) => {
+  const s = await session(t, [APP, SHELL]);
+  /** How one answer's feedback is drawn: its text, how much of it shows, and its control. */
+  const drawn = (page, n) => page.locator('.answer-block.feedback').nth(n).evaluate((block) => {
+    const text = block.querySelector('.typed');
+    const more = block.querySelector('.more');
+    const line = parseFloat(getComputedStyle(text).lineHeight);
+    const box = more?.getBoundingClientRect();
+    return {
+      text: text.textContent, id: text.id, lines: Math.round(text.clientHeight / line), hidden: text.scrollHeight - text.clientHeight,
+      more: more && { tag: more.tagName, type: more.type, label: more.textContent, expanded: more.getAttribute('aria-expanded'),
+        controls: more.getAttribute('aria-controls'), tabIndex: more.tabIndex, height: box.height,
+        under: box.top >= text.getBoundingClientRect().bottom - 0.5, inside: box.bottom <= block.getBoundingClientRect().bottom + 0.5,
+        focused: document.activeElement === more },
+    };
+  });
+  const SCREENS = [
+    { name: 'phone', lines: 6, context: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true } },
+    { name: 'desktop', lines: 4, context: { viewport: { width: 1280, height: 900 } } },
+  ];
+  for (const theme of THEMES) {
+    for (const screen of SCREENS) {
+      const at = `${theme} ${screen.name}`;
+      const context = await browser.newContext(screen.context);
+      await context.addInitScript((id) => { try { localStorage.setItem('site-theme', id); } catch {} }, theme);
+      await answerApi(context);
+      const page = await context.newPage();
+      const problems = [];
+      page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+      page.on('pageerror', (error) => problems.push(String(error)));
+      await page.goto(`${s.base}/quiz/results?attempt=a7`, { waitUntil: 'load' });
+      await page.waitForSelector('.answer-block.feedback .more');
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+      const { width } = screen.context.viewport;
+      const fits = async (when) => {
+        const m = await measure(page, width);
+        assert.deepEqual([m.scrollWidth, m.widest], [width, null], `${at}, ${when}: the page is as wide as the screen`);
+      };
+
+      // Long: its first lines, the rest hidden but in the page, and a real button under it that
+      // names the text it opens and says that it is closed.
+      const closed = await drawn(page, 0);
+      assert.equal(closed.text, LONG_FEEDBACK, `${at}: the whole text is in the page`);
+      assert.equal(closed.lines, screen.lines, `${at}: the first ${screen.lines} lines show`);
+      assert.ok(closed.hidden > 50, `${at}: the rest is hidden (${closed.hidden} px)`);
+      assert.deepEqual(
+        [closed.more.tag, closed.more.type, closed.more.label, closed.more.expanded, closed.more.tabIndex],
+        ['BUTTON', 'button', 'Show more', 'false', 0], at);
+      assert.ok(closed.id && closed.more.controls === closed.id, `${at}: the button names the text it opens`);
+      assert.ok(closed.more.under && closed.more.inside, `${at}: the button is under the text, inside the block`);
+      if (screen.name === 'phone') assert.ok(closed.more.height >= 44, `${at}: tall enough to tap (${closed.more.height} px)`);
+      await fits('closed');
+
+      // Opened from the keyboard: everything, "Show less", and the focus stays on the button.
+      const button = page.locator('.answer-block.feedback').first().locator('.more');
+      await button.focus();
+      await page.keyboard.press('Enter');
+      const open = await drawn(page, 0);
+      assert.deepEqual([open.text, open.hidden, open.more.label, open.more.expanded, open.more.focused],
+        [LONG_FEEDBACK, 0, 'Show less', 'true', true], `${at}: opened`);
+      assert.ok(open.lines > screen.lines + 1, `${at}: all ${open.lines} lines show`);
+      await fits('open');
+      await page.keyboard.press('Space');
+      const again = await drawn(page, 0);
+      assert.deepEqual([again.lines, again.more.label, again.more.expanded, again.more.focused],
+        [screen.lines, 'Show more', 'false', true], `${at}: closed again`);
+      // A screen reader finds it by its name and state.
+      assert.equal(await page.getByRole('button', { name: 'Show more', expanded: false }).count() >= 1, true, at);
+
+      // By a tap or a click too.
+      await button.click();
+      assert.equal((await drawn(page, 0)).more.label, 'Show less', `${at}: opened by a press`);
+      await button.click();
+      assert.equal((await drawn(page, 0)).more.label, 'Show more', `${at}: closed by a press`);
+
+      // Short: all of it, and no control. The one in between is long where a line holds little.
+      const short = await drawn(page, 2);
+      assert.deepEqual([short.text, short.hidden, short.more], [SHORT_FEEDBACK, 0, null], `${at}: short feedback`);
+      const middle = await drawn(page, 1);
+      assert.equal(middle.text, MIDDLE_FEEDBACK);
+      assert.equal(middle.more?.label ?? null, screen.name === 'phone' ? 'Show more' : null, `${at}: decided by what fits, not by a count`);
+      assert.deepEqual(problems, [], `${at}: no error in the console`);
+      await context.close();
+    }
+  }
+
+  // The same page made narrower and wider again, without a reload: the control comes and goes
+  // with what fits, and an opened text stays open.
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await answerApi(context);
+  const page = await context.newPage();
+  await page.goto(`${s.base}/quiz/results?attempt=a7`, { waitUntil: 'load' });
+  await page.waitForSelector('.answer-block.feedback .more');
+  const controls = () => page.locator('.answer-block.feedback').evaluateAll((blocks) =>
+    blocks.map((block) => block.querySelector('.more')?.textContent ?? null));
+  assert.deepEqual(await controls(), ['Show more', null, null]);
+  await page.locator('.answer-block.feedback .more').first().click();
+  await page.setViewportSize({ width: 400, height: 900 });
+  await page.waitForFunction(() => document.querySelectorAll('.answer-block.feedback .more').length === 2);
+  assert.deepEqual(await controls(), ['Show less', 'Show more', null]);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.waitForFunction(() => document.querySelectorAll('.answer-block.feedback .more').length === 1);
+  assert.deepEqual(await controls(), ['Show less', null, null]);
+  await context.close();
 });
 
 test('a page that showed a marking alert asks a few more times after an empty read, and one that never did does not', async (t) => {

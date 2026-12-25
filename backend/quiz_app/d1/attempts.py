@@ -337,7 +337,9 @@ class D1AttemptRepository(AttemptRepository):
         results = await self._db.batch([
             self._db.prepare(f"{_SELECT} WHERE id = ?").bind(attempt_id),
             self._db.prepare(
-                "SELECT attempt_question_id, status, awarded, max_marks, level, feedback, reason, "
+                # The whole feedback, from the column that holds it (migration 0017).
+                "SELECT attempt_question_id, status, awarded, max_marks, level, "
+                "COALESCE(feedback_full, feedback) AS feedback, reason, "
                 "provider, model, failed_at, next_try_at, claimed_at, retry_day, retry_count "
                 "FROM attempt_text_marks WHERE attempt_id = ?"
             ).bind(attempt_id),

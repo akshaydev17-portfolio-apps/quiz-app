@@ -23,6 +23,7 @@ import {
 import { formatScore, isMarked, NOT_MARKED, percent, scoreLabel } from '../../lib/score';
 import { clearReauthFlag, handleSessionExpired } from '../../lib/session';
 import type { ChoiceResult, Marking, Me, Results, SubjectiveResult } from '../../lib/types';
+import Feedback from '../components/Feedback';
 import Markdown from '../components/Markdown';
 import ModelAnswer from '../components/ModelAnswer';
 import MarkingAlerts from '../components/MarkingAlerts';
@@ -87,8 +88,9 @@ type Retrying = {
 
 /**
  * A written (subjective) question: its marks out of 4 from the AI evaluator, never below 0, with
- * the evaluator's short feedback once marked. The solver's text shows exactly as typed (plain, not
- * Markdown), and so does the feedback; the model answer and explanation follow reveal_answers.
+ * the evaluator's feedback once marked. The solver's text shows exactly as typed (plain, not
+ * Markdown), and so does the feedback, which opens and closes when it is long (`Feedback`); the
+ * model answer and explanation follow reveal_answers.
  *
  * One that couldn't be marked offers "Retry marking" with the tries left today, or says in its
  * place why there is none (the tries are used up and when they return; the answer is too long).
@@ -112,12 +114,7 @@ function WrittenCard({ q, index, reveal, retrying }: { q: SubjectiveResult; inde
         <span className="mc lab">Your answer</span>
         {q.text_answer ? <div className="typed">{q.text_answer}</div> : <div className="none">Left blank</div>}
       </div>
-      {q.feedback && (
-        <div className="answer-block feedback">
-          <span className="mc lab">Feedback · AI evaluator</span>
-          <div className="typed">{q.feedback}</div>
-        </div>
-      )}
+      {q.feedback && <Feedback text={q.feedback} />}
       {note && <p className="written-note">{note}</p>}
       {offer?.button && (
         <div className="retry">

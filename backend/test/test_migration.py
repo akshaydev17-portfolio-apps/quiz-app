@@ -4,7 +4,8 @@ adds the scheduled test alert's one-row table, 0013 adds what marking one answer
 keeps (tries, and a ledger row's endpoint), 0014 adds what marking in the background keeps
 (when an answer is next due, its two counts, when it "couldn't be marked", and the paused
 endpoints), 0015 adds what a retry of an answer that "couldn't be marked" keeps (its
-taker's count for the day).
+taker's count for the day), 0016 adds the alerts a quiz's taker is sent, 0017 adds the
+column that holds the evaluator's whole feedback.
 
 0003 is the one migration that touches data it did not create, so it gets its own
 test: build a pre-0003 database by hand, seed it the way the old schema would have,
@@ -1290,9 +1291,9 @@ class RetryMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
     FILE = "0015_retry_marking.sql"
     ADDED = {"attempt_text_marks": {"retry_day": None, "retry_count": 0}}
 
-    def database(self, migrated: bool = True) -> SqliteD1:
+    def database(self, migrated: bool = True, head: bool = False) -> SqliteD1:
         """The seeded database just before 0015 with marking's rows in it, then 0015 (unless
-        ``migrated`` is off)."""
+        ``migrated`` is off), then every later migration too when ``head`` is on."""
         db = _migrated_from("0003_attempt_papers.sql", SEED, stop_before="0014_marking_recovery.sql")
         db.executescript(MARKING_SEED)
         db.executescript((MIGRATIONS / "0014_marking_recovery.sql").read_text())
@@ -1300,8 +1301,10 @@ class RetryMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
         db.executescript(
             "UPDATE attempt_text_marks SET claim = NULL, claimed_at = NULL, failed_at = 7000, bad_replies = 3, "
             "reason = 'invalid reply' WHERE attempt_question_id = 902;")
+        names = sorted(path.name for path in MIGRATIONS.glob("*.sql"))
         if migrated:
-            db.executescript((MIGRATIONS / self.FILE).read_text())
+            for name in names[names.index(self.FILE):] if head else [self.FILE]:
+                db.executescript((MIGRATIONS / name).read_text())
         return db
 
     async def asyncSetUp(self):
@@ -1363,6 +1366,7 @@ class RetryMarkingMigrationTest(unittest.IsolatedAsyncioTestCase):
         # retry is the first of the day.
         from quiz_app.auth import Identity
 
+        self.db = self.database(head=True)                     # today's Worker reads the later columns too
         worker = MarkingRecoveryMigrationTest.worker
         api, stand_in = worker(self, self.db, 9_000)
         owner = Identity("a@x.com")
@@ -1430,7 +1434,7 @@ class MarkingAlertsMigrationTest(unittest.IsolatedAsyncioTestCase):
         db = _migrated_from("0003_attempt_papers.sql", SEED, stop_before="0014_marking_recovery.sql")
         db.executescript(MARKING_SEED)
         for path in sorted(MIGRATIONS.glob("*.sql")):
-            if "0014" <= path.name[:4] and (migrated or path.name < self.FILE):
+            if "0014" <= path.name[:4] and (path.name <= self.FILE if migrated else path.name < self.FILE):
                 db.executescript(path.read_text())
         return db
 
@@ -1439,9 +1443,6 @@ class MarkingAlertsMigrationTest(unittest.IsolatedAsyncioTestCase):
 
     async def rows(self, sql, *params, db=None):
         return [dict(r) for r in (await (db or self.db).prepare(sql).bind(*params).all()).results]
-
-    def test_it_is_the_last_migration_so_the_database_here_is_the_one_the_worker_runs_on(self):
-        self.assertEqual(sorted(path.name for path in MIGRATIONS.glob("*.sql"))[-1], self.FILE)
 
     async def test_it_is_two_new_tables_and_one_index_and_nothing_else(self):
         async def schema(db):
@@ -1533,6 +1534,167 @@ class MarkingAlertsMigrationTest(unittest.IsolatedAsyncioTestCase):
             await self.rows("SELECT status, awarded FROM attempt_text_marks WHERE attempt_question_id = 902"),
             [{"status": "marked", "awarded": 4.0}])
         self.assertEqual(await self.rows("SELECT * FROM marking_alerts"), [])
+
+
+class WholeFeedbackMigrationTest(unittest.IsolatedAsyncioTestCase):
+    """0017 adds one column (ADR 0034). No answer, mark, attempt or ledger row that exists is
+    changed; a mark saved before it reads as it did; the first column keeps its 400 and the
+    new one takes the whole text; and the Worker from before it keeps working."""
+
+    FILE = "0017_whole_feedback.sql"
+    ADDED = {"attempt_text_marks": {"feedback_full": None}}
+    CLAIMED_AT = 6200          # when the old Worker's run claimed answer 902, and was cut off
+    #: A reply past the first column's 400 characters, as a real model writes one.
+    LONG = ("You say that every node applies the same commands, which is half of the point. "
+            "You do not say that the order matters: two nodes that apply the same commands in a different order "
+            "can end in different states. "
+            "You also leave out why a log is the way to fix the order, which is that each entry has one position "
+            "and a node applies an entry only after every entry before it. "
+            "Naming the commands alone would earn the same mark; it is the order that earns the rest. "
+            "To earn full marks, state both the same commands and the same order.")
+
+    def database(self, migrated: bool = True) -> SqliteD1:
+        """The seeded database just before 0017 with marking's rows in it, then 0017 (unless
+        ``migrated`` is off)."""
+        db = _migrated_from("0003_attempt_papers.sql", SEED, stop_before="0014_marking_recovery.sql")
+        db.executescript(MARKING_SEED)
+        for path in sorted(MIGRATIONS.glob("*.sql")):
+            if "0014" <= path.name[:4] and (path.name <= self.FILE if migrated else path.name < self.FILE):
+                db.executescript(path.read_text())
+        return db
+
+    async def asyncSetUp(self):
+        self.db = self.database()
+
+    async def rows(self, sql, *params, db=None):
+        return [dict(r) for r in (await (db or self.db).prepare(sql).bind(*params).all()).results]
+
+    async def shown(self, api) -> dict:
+        """Each written answer's standing and feedback, as its taker's results give them."""
+        from quiz_app.auth import Identity
+
+        status, results = await api.handle("GET", "/quiz/api/attempts/written/results", None, Identity("a@x.com"))
+        self.assertEqual(status, 200, results)
+        return {q["id"]: (q["evaluation"], q["feedback"]) for q in results["questions"] if q["kind"] == "subjective"}
+
+    async def mark_902_with(self, said: str):
+        """Today's Worker marks answer 902, left awaiting under a stale claim, with a
+        STAND-IN evaluator that replies ``said``."""
+        import json
+
+        from quiz_app.evaluators import EvaluatorReply
+
+        api, stand_in = MarkingRecoveryMigrationTest.worker(self, self.db, self.CLAIMED_AT + 181_000)
+        text = json.dumps({"marks": [{"id": "Q1", "analysis": "a", "level": 2, "feedback": said}]})
+        stand_in._respond = lambda request, model: EvaluatorReply(
+            "ok", text=text, http_status=200, input_tokens=1_000, output_tokens=200)
+        self.assertEqual(await api.sweep(), 1)
+        return api
+
+    def test_it_is_the_last_migration_so_the_database_here_is_the_one_the_worker_runs_on(self):
+        self.assertEqual(sorted(path.name for path in MIGRATIONS.glob("*.sql"))[-1], self.FILE)
+
+    async def test_it_is_one_added_column_and_nothing_else(self):
+        async def schema(db):
+            objects = await self.rows("SELECT type, name, tbl_name, sql FROM sqlite_master", db=db)
+            definitions = {(o["type"], o["name"], o["tbl_name"]): o["sql"] for o in objects}
+            del definitions["table", "attempt_text_marks", "attempt_text_marks"]  # compared column by column
+            return definitions, await self.rows("PRAGMA table_info(attempt_text_marks)", db=db)
+
+        definitions_before, marks = await schema(self.database(migrated=False))
+        definitions_after, marks_after = await schema(self.db)
+        self.assertEqual(definitions_after, definitions_before)
+        self.assertEqual(marks_after, marks + [
+            {"cid": len(marks), "name": "feedback_full", "type": "TEXT", "notnull": 0, "dflt_value": None, "pk": 0},
+        ])
+
+    async def test_no_row_that_existed_is_changed(self):
+        before = self.database(migrated=False)
+        tables = [r["name"] for r in await self.rows(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            db=before)]
+        self.assertTrue({"attempts", "attempt_text_answers", "attempt_text_marks", "attempt_results",
+                         "evaluation_calls", "evaluation_endpoints", "evaluator_keys", "evaluator_entries",
+                         "marking_alerts", "marking_alert_start"} <= set(tables))
+        seen = 0
+        for table in tables:
+            was = await self.rows(f"SELECT * FROM {table} ORDER BY 1, 2", db=before)
+            now = await self.rows(f"SELECT * FROM {table} ORDER BY 1, 2")
+            added = self.ADDED.get(table, {})
+            # Every existing mark reads the new column as documented: the whole text is in `feedback`.
+            self.assertEqual([{k: row[k] for k in added} for row in now], [added] * len(was), table)
+            self.assertEqual([{k: v for k, v in row.items() if k not in added} for row in now], was, table)
+            seen += len(was)
+        self.assertGreater(seen, 30)
+        self.assertEqual(await self.rows("PRAGMA foreign_key_check"), [])
+
+    async def test_a_mark_saved_before_the_migration_reads_as_it_did(self):
+        api, stand_in = MarkingRecoveryMigrationTest.worker(self, self.db, self.CLAIMED_AT + 60_000)
+        shown = await self.shown(api)
+        self.assertEqual(shown[900], ("marked", "Right, but say why two leaders matter."))
+        self.assertEqual(shown[901], ("flagged", None))
+        self.assertEqual(len(stand_in.calls), 0)
+
+    async def test_the_first_column_keeps_its_400_and_the_new_one_takes_the_whole_text(self):
+        # Why there is a second column: the first refuses a longer text, and its CHECK cannot
+        # be lifted without rebuilding the table. The new column has no CHECK on its length,
+        # so no length can fail the save of a mark.
+        update = "UPDATE attempt_text_marks SET {} = ? WHERE attempt_question_id = 900"
+        with self.assertRaises(sqlite3.IntegrityError) as caught:
+            await self.db.prepare(update.format("feedback")).bind("x" * 401).run()
+        self.assertIn("CHECK constraint failed", str(caught.exception))
+        await self.db.prepare(update.format("feedback")).bind("x" * 400).run()
+        await self.db.prepare(update.format("feedback_full")).bind("x" * 500_000).run()
+        self.assertEqual(await self.rows("SELECT length(feedback_full) AS n FROM attempt_text_marks "
+                                         "WHERE attempt_question_id = 900"), [{"n": 500_000}])
+
+    async def test_todays_worker_stores_a_long_reply_whole_and_shows_it_whole(self):
+        self.assertGreater(len(self.LONG), 500)
+        api = await self.mark_902_with(self.LONG)
+        [mark] = await self.rows("SELECT status, awarded, feedback, feedback_full FROM attempt_text_marks "
+                                 "WHERE attempt_question_id = 902")
+        self.assertEqual((mark["status"], mark["awarded"], mark["feedback_full"]), ("marked", 2.0, self.LONG))
+        self.assertLessEqual(len(mark["feedback"]), 400)
+        self.assertTrue(self.LONG.startswith(mark["feedback"] + " "))
+        self.assertEqual((await self.shown(api))[902], ("marked", self.LONG))
+        self.assertEqual(await self.rows("SELECT score, max_score FROM attempts WHERE id = 'written'"),
+                         [{"score": 2.0 + 3.0 + 0.0 + 2.0, "max_score": 15.0}])
+
+    async def test_a_worker_from_before_the_migration_still_reads_and_writes_marks(self):
+        # If the deploy stops between the migration and the Worker, or the Worker is rolled
+        # back, the Worker of ADR 0033 runs against the new column. These are its statements
+        # on this table as they were before this change. Each names its columns and never
+        # the new one.
+        read = ("SELECT attempt_question_id, status, awarded, max_marks, level, feedback, reason, "
+                "provider, model, failed_at, next_try_at, claimed_at, retry_day, retry_count "
+                "FROM attempt_text_marks WHERE attempt_id = ?")
+        save = ("UPDATE attempt_text_marks SET status = ?, level = ?, awarded = ?, feedback = ?, reason = ?, "
+                "provider = ?, model = ?, claim = NULL, claimed_at = NULL, marked_at = ?, next_try_at = NULL "
+                "WHERE attempt_id = ? AND attempt_question_id = ? AND claim = ? AND status = ?")
+        self.assertEqual(len(await self.rows(read, "written")), 3)
+        # A mark it saves leaves the new column NULL, and today's Worker shows its feedback.
+        await self.db.prepare(save).bind(
+            "marked", 4, 4.0, "Complete.", None, "anthropic", "m", 8200, "written", 902, "old-claim", "awaiting").run()
+        self.assertEqual(
+            await self.rows("SELECT status, awarded, feedback, feedback_full FROM attempt_text_marks "
+                            "WHERE attempt_question_id = 902"),
+            [{"status": "marked", "awarded": 4.0, "feedback": "Complete.", "feedback_full": None}])
+        api, _ = MarkingRecoveryMigrationTest.worker(self, self.db, 9_000)
+        self.assertEqual((await self.shown(api))[902], ("marked", "Complete."))
+
+    async def test_a_worker_from_before_the_migration_reads_a_long_mark_as_whole_sentences(self):
+        # Rolled back after today's Worker saved a long mark: the old Worker reads `feedback`,
+        # which holds the sentences of the whole text that fit its 400 characters.
+        await self.mark_902_with(self.LONG)
+        [old] = await self.rows("SELECT feedback FROM attempt_text_marks WHERE attempt_id = ? "
+                                "AND attempt_question_id = 902", "written")
+        self.assertEqual(old["feedback"],
+                         "You say that every node applies the same commands, which is half of the point. "
+                         "You do not say that the order matters: two nodes that apply the same commands in a "
+                         "different order can end in different states. "
+                         "You also leave out why a log is the way to fix the order, which is that each entry has "
+                         "one position and a node applies an entry only after every entry before it.")
+        self.assertLessEqual(len(old["feedback"]), 400)
 
 
 if __name__ == "__main__":
