@@ -312,9 +312,12 @@ def build_server(api: Api) -> FastMCP:
     ) -> dict:
         """Uploads a quiz JSON file on this computer to the app as a new quiz set, and returns what the app
         made of it, never the file's text: its id, name, topic and subtopic (a slug the app already has keeps
-        the name the app has for it), status, visibility, reveal_answers, revision, question_count, how many
+        the name the app has for it), status, visibility, reveal_answers, revision, question_count,
+        time_limit_minutes (the limit the set now has, the file's own; null is untimed), how many
         questions are written and how many options there are, the house-style warnings validate_quiz gives,
-        and edit_url, the set's page in the admin editor. The file is checked with the app's own validator
+        and edit_url, the set's page in the admin editor. Tell the person the file's time limit, and how it
+        was reached, before calling this: unless they set the limit themselves, end your turn with that and
+        call this once they have answered. The file is checked with the app's own validator
         first: an invalid one is refused, with every error, before anything is sent. The new set is always a
         draft, which only admins see; set_status publishes it. Its visibility is the file's `visibility`, and
         'public' when the file names none: a public set, once published, is shown to visitors who are not
@@ -335,7 +338,8 @@ def build_server(api: Api) -> FastMCP:
                       **quiz.optional(made, ("revision",)),
                       "read_back": f"the set was uploaded, but reading it back failed ({said}); get_quiz shows it"}
         else:
-            result = {**quiz.after_a_write(detail), **quiz.optional(detail, ("revision",))}
+            result = {**quiz.after_a_write(detail), **quiz.optional(detail, ("revision",)),
+                      "time_limit_minutes": detail.get("time_limit_minutes")}
         return {**result, "written": checked["written"], "options": checked["options"],
                 "warnings": checked["warnings"], "edit_url": f"{api.app_url}/admin/edit?id={set_id}"}
 

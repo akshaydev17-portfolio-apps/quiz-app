@@ -135,8 +135,8 @@ def test_upload_quiz_adds_the_file_as_a_new_draft_and_says_what_the_app_made_of_
     assert result.data == {
         "id": 1, "name": "Embeddings, synthetic", "topic": "RAG", "subtopic": "Embeddings and vector space",
         "status": "draft", "visibility": "private", "reveal_answers": True, "question_count": 5,
-        "signed_out_visitors_see": "nothing", "revision": 1, "written": 1, "options": 13, "warnings": [],
-        "edit_url": f"{APP_URL}/admin/edit?id=1"}
+        "signed_out_visitors_see": "nothing", "revision": 1, "time_limit_minutes": 15, "written": 1, "options": 13,
+        "warnings": [], "edit_url": f"{APP_URL}/admin/edit?id=1"}
     assert not any(text in repr(result) for text in FULL_TEXT)  # nothing of the file's text comes back
     now = held(ready, 1)
     assert (now["status"], now["visibility"], now["revision"], now["attempt_count"]) == ("draft", "private", 1, 0)
@@ -154,6 +154,23 @@ def test_an_upload_is_the_set_the_app_would_have_made_of_the_file_itself(ready):
     assert by_tool != by_hand and {name: first[name] for name in same} == {name: second[name] for name in same}
 
 
+@pytest.mark.parametrize("in_file, held_by_the_set", [({"time_limit_minutes": 7}, 7), ({"time_limit_minutes": None}, None),
+                                                      ({}, None)])
+def test_the_files_time_limit_is_the_limit_of_the_set_the_upload_makes(ready, in_file, held_by_the_set):
+    """The guide has the model write its suggested limit to the file (its "The time limit"): what
+    the file carries is what the set gets, and a file that names none makes an untimed set."""
+    payload = {name: value for name, value in synthetic().items() if name != "time_limit_minutes"} | in_file
+    made = ready.call("upload_quiz", path=ready.file("quiz.json", payload))
+    assert ready.edge.bodies == [("POST", "/admin/sets", payload)]  # sent as the file has it
+    assert held(ready, made["id"])["time_limit_minutes"] == held_by_the_set  # and so stored by the app
+    assert made["time_limit_minutes"] == held_by_the_set  # which is what the tool says the set now has
+    # A solver's attempt on it gets that limit: the deadline is the start plus those minutes, or there is none.
+    ready.call("set_status", set_id=made["id"], status="published", revision=made["revision"])
+    ready.call("set_visibility", set_id=made["id"], visibility="public", revision=made["revision"] + 1)
+    intro = ready.edge.as_user("GET", f"/sets/{made['id']}", who=SOLVER)
+    assert intro["time_limit_minutes"] == held_by_the_set
+
+
 def test_a_file_that_names_no_visibility_uploads_as_a_public_draft_that_nobody_sees_yet(ready):
     payload = sample_import()
     assert "visibility" not in payload and "reveal_answers" not in payload
@@ -169,6 +186,8 @@ def test_upload_quiz_says_what_it_does_to_status_visibility_and_the_answer_key(a
     said = " ".join(next(tool.description for tool in listed(app) if tool.name == "upload_quiz").split())
     for claim in ("The new set is always a draft, which only admins see", "set_status publishes it",
                   "'public' when the file names none", "with its answer key when reveal_answers is on",
+                  "time_limit_minutes (the limit the set now has, the file's own; null is untimed)",
+                  "Tell the person the file's time limit, and how it was reached, before calling this",
                   "an invalid one is refused, with every error, before anything is sent",
                   "the same file uploaded twice is two sets", "the app has no way to remove one",
                   "Refused until quiz_authoring_guide has been called in this session", "never the file's text"):

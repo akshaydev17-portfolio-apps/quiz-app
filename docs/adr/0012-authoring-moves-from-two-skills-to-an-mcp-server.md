@@ -91,7 +91,7 @@ cannot do. `quiz-create`'s validator is the `validate_quiz` tool, and its craft 
 by the server in two parts:
 
 - **A guide tool, `quiz_authoring_guide`**, read-only, as graph-notes has `about_graphs`:
-  one call returns the whole guidance. It holds the seven steps, the audiences, all
+  one call returns the whole guidance. It holds the steps, the audiences, all
   thirteen rules each with its check, the critic pass by a fresh reviewer, the rules for
   code material, the justification sidecar, the shape of a quiz file and the craft of
   written questions. It is the skill's text in substance, with no rule dropped. What

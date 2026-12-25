@@ -106,8 +106,9 @@ whole set.
    - *How many written answers?* Do not ask: by default about one question in five is
      written (subjective, AI-marked), rounded, at least 1: 2 in a 10-question set, 1 in a
      5-question set. Use another share, or none, only when the request asks for it.
-   - *Time pressure?* Seconds per question: default 45 (range 30–45), or "untimed". Set
-     `time_limit_minutes = ceil(count × seconds / 60)`.
+   - *Time limit?* Do not ask: by default the set is timed, and the limit is worked out
+     from the finished set by "The time limit". Use another limit, or leave the set
+     untimed, only when the request or the person says so.
    Skip any question the request already answered; if the person says "doesn't matter",
    take the defaults.
    Completion: destination, material kind, audience, count, written share, and time limit known.
@@ -121,6 +122,9 @@ whole set.
    justification sidecar". Mix the written questions in by rule 13.
    Completion: a `.json` file exists there with the asked count and written share, and
    the sidecar has one entry per question.
+   Then set `time_limit_minutes` in the file by "The time limit". If step 4 or 5 changes
+   how many questions the set has, or how many of them are written, work it out again
+   before step 6.
 4. **Self-audit: the craft gate.** Run every rule's check in "The rules" (prose) or "Code
    material" (code) against every question; rewrite each violation. The validator in
    step 6 checks only the schema, never the craft: this step is where craft is enforced.
@@ -146,8 +150,17 @@ whole set.
    question without key points, or written questions bunched at the end with shuffle off)
    is house style, so fix it too.
 7. **Hand the file over**: report the path, the audience, the settings (difficulty, time
-   limit, scoring), and how many questions are written. Done. If the person then asks for
-   the upload, `upload_quiz` takes the file's path and adds it to the app as a draft.
+   limit, scoring), and how many questions are written. Say the time limit as "The time
+   limit" has it: the minutes, how they were reached, and that the person can change them
+   or have the set untimed. End your turn with this report, even when the request also
+   asked for the upload: a note sent on the way to a tool call may not reach the person.
+   If it did ask, say the upload follows on their word. Only when the person has already
+   set the limit themselves (named one, or asked for untimed) and has asked for the
+   upload, go straight on to step 8.
+   Completion: your turn has ended on the report, or the limit is the person's own.
+8. **Upload, only if the person asked for it**: once they have seen the limit and
+   answered, put any change they make to it in the file and validate again. Then
+   `upload_quiz` takes the file's path and adds it to the app as a draft.
 
 ## The audience
 
@@ -166,6 +179,30 @@ read this source can answer from the question text alone.
 Vocabulary is the only thing the audience widens, for prose. The source's scaffolding
 (rule 1) and exact figures (rule 2) are off-limits for every prose audience. For code
 under `drill`, the system's own structure is the answer key.
+
+## The time limit
+
+A set is timed unless the person says otherwise. The limit is a suggestion: what the
+person says wins.
+
+- **The suggested limit** is 180 seconds for each written question plus 30 seconds for
+  each choice question, rounded up to whole minutes:
+  `time_limit_minutes = ceil((180 × written + 30 × choice) / 60)`. A set of 10 questions
+  with 2 written is 2 × 180 + 8 × 30 = 600 seconds, so 10 minutes; one of 5 questions
+  with 1 written is 180 + 4 × 30 = 300 seconds, so 5 minutes; one of 3 choice questions
+  is 90 seconds, so 2 minutes.
+- **Count the questions in the finished file**, not the count that was planned: a
+  question is written when its `type` is `subjective`, and choice otherwise.
+- **Write the result to `time_limit_minutes`** in the file. `upload_quiz` sends the file
+  as it is, so the set gets the limit the file carries.
+- **Tell the person before any upload**: the minutes and how they were reached ("10
+  minutes: 2 written at 3 minutes each, 8 choice at 30 seconds each"), and that they can
+  name another limit or have the set untimed. This is part of the hand-over (step 7),
+  which ends your turn, so a suggested limit is always seen before the upload. Do not add
+  a separate round of asking for a limit.
+- **What the person says wins.** If the request or the person names a limit, write that
+  number instead; if they want the set untimed, leave `time_limit_minutes` out. Run
+  `validate_quiz` again after changing the file.
 
 ## The justification sidecar
 
@@ -270,7 +307,7 @@ for its shape on upload.
   "subtopic": {"slug": "embeddings", "name": "Embeddings and vector space"},
   "difficulty": "medium",
   "style": "standard",
-  "time_limit_minutes": 15,
+  "time_limit_minutes": 4,
   "scoring_policy": "all_or_nothing",
   "questions": [
     {"prompt": "…", "explanation": "…", "points": 1,
@@ -287,6 +324,8 @@ for its shape on upload.
 - `scoring_policy`: `all_or_nothing` (default) | `partial`. Accepted for older files but
   ignored: every attempt is marked +2 / −1 / −2 blank.
 - `time_limit_minutes`, `max_attempts`: positive whole number, or omit (untimed / unlimited).
+  Under this guide `time_limit_minutes` is set by "The time limit": the example's one
+  choice and one written question make 210 seconds, so 4.
 - `title`, `description`: optional text.
 - `shuffle_questions`, `shuffle_options`, `reveal_answers`: booleans (defaults true, true, true).
   Turn a shuffle switch off only for the reason in rule 12.

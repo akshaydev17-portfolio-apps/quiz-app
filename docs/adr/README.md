@@ -39,3 +39,4 @@ or *Open questions*).
 | 0032 | An answer that couldn't be marked can be set to be marked again: by its taker five times a day, by an admin without a limit, in one guarded write | 2026-12-23 | Accepted |
 | 0033 | A quiz's taker is told once, by email and by a banner, when marking stops or an answer couldn't be marked | 2026-12-24 | Accepted |
 | 0034 | The evaluator's whole feedback is stored, in a second column, and long feedback opens and closes on the results page | 2026-12-25 | Accepted |
+| 0035 | The guide suggests a time limit from the finished set's written and choice questions: 3 minutes and 30 seconds each | 2026-12-25 | Accepted |
