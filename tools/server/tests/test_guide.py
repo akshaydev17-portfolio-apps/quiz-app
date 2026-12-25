@@ -73,7 +73,7 @@ def test_the_guide_holds_every_one_of_the_thirteen_rules_each_with_its_check(gui
 
 def test_the_guide_holds_the_critic_pass_by_a_fresh_reviewer(guide):
     steps = part(guide, "## Steps")
-    assert len(re.findall(r"^\d\. \*\*", steps, flags=re.M)) == 7  # inputs, read, write, self-audit, critic, validate, hand over
+    assert len(re.findall(r"^\d\. \*\*", steps, flags=re.M)) == 8  # inputs, read, write, self-audit, critic, validate, hand over, upload
     critic = steps[steps.index("5. **Critic pass"):steps.index("6. **Validate**")]
     for said in ("Spawn a fresh subagent", "has not seen this conversation", "the source", "the justification sidecar",
                  "per-question verdict", "must not edit", "Rewrite only the failing questions",
@@ -159,18 +159,20 @@ def test_the_guide_has_the_limit_counted_in_the_finished_file_written_to_it_and_
                  "`upload_quiz` sends the file as it is, so the set gets the limit the file carries",
                  "**Tell the person before any upload**: the minutes and how they were reached",
                  "they can name another limit or have the set untimed",
-                 "do not add a round of asking for it",
+                 "which ends your turn, so a suggested limit is always seen before the upload",
                  "**What the person says wins.**", "if they want the set untimed, leave `time_limit_minutes` out"):
         assert said in limit, said
     steps = " ".join(part(guide, "## Steps").split())
     asked = steps[steps.index("1. **Get the inputs"):steps.index("2. **Read the source")]
     written = steps[steps.index("3. **Write the set**"):steps.index("4. **Self-audit")]
-    handed = steps[steps.index("7. **Hand the file over**"):]
+    handed = steps[steps.index("7. **Hand the file over**"):steps.index("8. **Upload")]
     assert '*Time limit?* Do not ask' in asked and 'worked out from the finished set by "The time limit"' in asked
     assert 'set `time_limit_minutes` in the file by "The time limit"' in written
     assert "work it out again before step 6" in written  # a rewrite in step 4 or 5 can change the counts
     assert "the minutes, how they were reached, and that the person can change them or have the set untimed" in handed
-    assert handed.index("how they were reached") < handed.index("`upload_quiz` takes the file's path")  # told first
+    # Told first: the turn ends on the report, so an upload asked for in the same request waits for it.
+    assert "End your turn with this report, even when the request also asked for the upload" in handed
+    assert "Only when the person has already set the limit themselves" in handed and "`upload_quiz`" not in handed
 
 
 def test_the_guides_example_file_carries_the_limit_the_rule_gives_its_own_questions(app, guide):
@@ -244,7 +246,8 @@ def test_the_instructions_say_what_the_four_writing_tools_need_and_what_publishi
 
 def test_the_guides_last_step_names_the_tool_that_uploads(guide):
     steps = " ".join(part(guide, "## Steps").split())
-    assert "If the person then asks for the upload, `upload_quiz` takes the file's path and adds it to the app as a draft." in steps
+    assert "8. **Upload, only if the person asked for it**" in steps
+    assert steps.endswith("Then `upload_quiz` takes the file's path and adds it to the app as a draft.")
     assert "Do **not** upload as part of writing" in " ".join(guide.split())
 
 

@@ -44,10 +44,13 @@ What `main` did at 138c664:
 - **The person is told before any upload**: the minutes and how they were reached, and
   that they can name another limit or have the set untimed. That is part of the
   hand-over (step 7). The description of `upload_quiz` says the same.
+- **The hand-over ends the model's turn**, even when one request asked for the quiz and
+  its upload; the upload (step 8) follows the person's answer. When the person already
+  set the limit, or asked for untimed, the upload goes straight on.
 - **What the person says wins.** A limit named in the request or afterwards is written
   instead, and "untimed" leaves the field out.
-- **The guide no longer asks about time in step 1.** There is no extra round of
-  questions for it: the suggestion is stated, not asked.
+- **The guide no longer asks about time in step 1.** The suggestion is stated once, in
+  the hand-over, not asked for separately.
 - **The guide's example file carries 4 minutes**: its one choice and one written
   question make 210 seconds. A test parses the example out of the guide and holds it to
   the rule.
@@ -89,6 +92,11 @@ is already there raises the third number). The four version files are raised tog
   limit must not become an error.
 - **Keeping the question in step 1.** Rejected: the suggestion depends on the finished
   set, and a default that is stated costs the person no round of answers.
+- **Telling the person and uploading in the same turn.** Tried with real models: a
+  message sent on the way to the `upload_quiz` call was left out, lost the limit or how
+  it was reached, or came as a thinking block, which a person may not be shown. Stronger
+  wording in the guide, in `validate_quiz`'s answer and as an `upload_quiz` argument did
+  not change that.
 - **A limit for each question.** Not asked for. The app times a whole attempt.
 
 ## Evidence
@@ -104,5 +112,10 @@ Offline, against the real API over SQLite (`tools/server/tests`, in CI):
   a file's `time_limit_minutes` (7, `null`, or absent) is what is sent, what the app
   stores, what `upload_quiz` returns and what a solver is shown for the published set.
 
-Not run: nothing was uploaded to the live app, and no model session was run to see a
-model follow the new guide text.
+With real models (headless Claude Code sessions, Sonnet and Opus, against the local app):
+in 5 of 5 sessions that asked for a quiz and its upload in one request, the model stated
+the limit and how it was reached, ended its turn, and uploaded after the answer; a limit
+changed to 12 minutes and a change to untimed were what the app stored. A sixth request
+that named 25 minutes was uploaded without a stop.
+
+Not run: nothing was uploaded to the live app.

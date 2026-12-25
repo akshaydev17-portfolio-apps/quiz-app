@@ -316,7 +316,8 @@ def build_server(api: Api) -> FastMCP:
         time_limit_minutes (the limit the set now has, the file's own; null is untimed), how many
         questions are written and how many options there are, the house-style warnings validate_quiz gives,
         and edit_url, the set's page in the admin editor. Tell the person the file's time limit, and how it
-        was reached, before calling this. The file is checked with the app's own validator
+        was reached, before calling this: unless they set the limit themselves, end your turn with that and
+        call this once they have answered. The file is checked with the app's own validator
         first: an invalid one is refused, with every error, before anything is sent. The new set is always a
         draft, which only admins see; set_status publishes it. Its visibility is the file's `visibility`, and
         'public' when the file names none: a public set, once published, is shown to visitors who are not

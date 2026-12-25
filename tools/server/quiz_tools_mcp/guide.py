@@ -152,8 +152,15 @@ whole set.
 7. **Hand the file over**: report the path, the audience, the settings (difficulty, time
    limit, scoring), and how many questions are written. Say the time limit as "The time
    limit" has it: the minutes, how they were reached, and that the person can change them
-   or have the set untimed. Done. If the person then asks for
-   the upload, `upload_quiz` takes the file's path and adds it to the app as a draft.
+   or have the set untimed. End your turn with this report, even when the request also
+   asked for the upload: a note sent on the way to a tool call may not reach the person.
+   If it did ask, say the upload follows on their word. Only when the person has already
+   set the limit themselves (named one, or asked for untimed) and has asked for the
+   upload, go straight on to step 8.
+   Completion: your turn has ended on the report, or the limit is the person's own.
+8. **Upload, only if the person asked for it**: once they have seen the limit and
+   answered, put any change they make to it in the file and validate again. Then
+   `upload_quiz` takes the file's path and adds it to the app as a draft.
 
 ## The audience
 
@@ -190,9 +197,9 @@ person says wins.
   as it is, so the set gets the limit the file carries.
 - **Tell the person before any upload**: the minutes and how they were reached ("10
   minutes: 2 written at 3 minutes each, 8 choice at 30 seconds each"), and that they can
-  name another limit or have the set untimed. This is part of the hand-over, or of the
-  reply that precedes an upload asked for in the same request. It is not a question to
-  wait on: do not add a round of asking for it.
+  name another limit or have the set untimed. This is part of the hand-over (step 7),
+  which ends your turn, so a suggested limit is always seen before the upload. Do not add
+  a separate round of asking for a limit.
 - **What the person says wins.** If the request or the person names a limit, write that
   number instead; if they want the set untimed, leave `time_limit_minutes` out. Run
   `validate_quiz` again after changing the file.

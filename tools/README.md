@@ -30,7 +30,9 @@ published to.
   app's AI evaluator marks it against, out of 4 and never below 0. It also has the model
   suggest a time limit, 3 minutes for each written question and 30 seconds for each
   choice question, rounded up to whole minutes, write it to the file and say how it was
-  reached before any upload; you can name another limit or have the set untimed.
+  reached before any upload; you can name another limit or have the set untimed. When
+  one request asks for the quiz and its upload, the upload waits for your answer to
+  that, unless you already set the limit.
 - **Checks it.** `validate_quiz` runs the *same* validator the app runs, so a file that
   passes cannot be refused on upload.
 - **Uploads it and looks after it.** `upload_quiz` adds the file as a draft; the other
