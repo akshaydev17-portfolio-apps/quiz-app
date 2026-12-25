@@ -8,6 +8,8 @@ result through a real MCP client session, never from the module's source.
 from __future__ import annotations
 
 import asyncio
+import json
+import math
 import re
 
 import pytest
@@ -121,6 +123,65 @@ def test_the_guide_holds_the_audiences_the_file_shape_and_the_written_question_c
     for said in ("**Ask for a bounded answer.**", "**The model answer is the answer a strong solver would write**",
                  "**Key points: 2 to 4 of them, the model answer's essentials.**", "on five levels"):
         assert said in written, said
+
+
+def suggested_minutes(questions: list[dict]) -> int:
+    """The guide's suggested limit for these questions: 180 seconds a written one, 30 a choice one,
+    rounded up to whole minutes (docs/adr/0035)."""
+    written = sum(question.get("type") == "subjective" for question in questions)
+    return math.ceil((180 * written + 30 * (len(questions) - written)) / 60)
+
+
+def test_the_guide_suggests_three_minutes_a_written_question_and_thirty_seconds_a_choice_one(guide):
+    limit = " ".join(part(guide, "## The time limit").split())
+    for said in ("180 seconds for each written question plus 30 seconds for each choice question, rounded up to whole "
+                 "minutes", "`time_limit_minutes = ceil((180 × written + 30 × choice) / 60)`"):
+        assert said in limit, said
+    # Each sum the guide works through is the rule applied to the counts it names.
+    worked = re.findall(r"of (\d+) (choice )?questions(?: with (\d+) written)? is [^;.]*?(\d+) seconds, so (\d+) minutes", limit)
+    assert len(worked) == 3, worked
+    for count, choice_only, written, seconds, minutes in worked:
+        written = int(written or 0)
+        assert bool(choice_only) == (written == 0)
+        questions = [{"type": "subjective"}] * written + [{}] * (int(count) - written)
+        assert int(seconds) == 180 * written + 30 * (int(count) - written), (count, written)
+        assert int(minutes) == suggested_minutes(questions), (count, written)
+    assert "2 × 180 + 8 × 30 = 600 seconds, so 10 minutes" in limit  # ten questions, two of them written
+    # The flat rate it replaces, 45 seconds a question whatever its kind, is nowhere in the guide.
+    assert "45" not in guide and "Seconds per question" not in guide and "30–45" not in guide
+
+
+def test_the_guide_has_the_limit_counted_in_the_finished_file_written_to_it_and_told_before_any_upload(guide):
+    limit = " ".join(part(guide, "## The time limit").split())
+    for said in ("**Count the questions in the finished file**, not the count that was planned",
+                 "a question is written when its `type` is `subjective`, and choice otherwise",
+                 "**Write the result to `time_limit_minutes`** in the file",
+                 "`upload_quiz` sends the file as it is, so the set gets the limit the file carries",
+                 "**Tell the person before any upload**: the minutes and how they were reached",
+                 "they can name another limit or have the set untimed",
+                 "do not add a round of asking for it",
+                 "**What the person says wins.**", "if they want the set untimed, leave `time_limit_minutes` out"):
+        assert said in limit, said
+    steps = " ".join(part(guide, "## Steps").split())
+    asked = steps[steps.index("1. **Get the inputs"):steps.index("2. **Read the source")]
+    written = steps[steps.index("3. **Write the set**"):steps.index("4. **Self-audit")]
+    handed = steps[steps.index("7. **Hand the file over**"):]
+    assert '*Time limit?* Do not ask' in asked and 'worked out from the finished set by "The time limit"' in asked
+    assert 'set `time_limit_minutes` in the file by "The time limit"' in written
+    assert "work it out again before step 6" in written  # a rewrite in step 4 or 5 can change the counts
+    assert "the minutes, how they were reached, and that the person can change them or have the set untimed" in handed
+    assert handed.index("how they were reached") < handed.index("`upload_quiz` takes the file's path")  # told first
+
+
+def test_the_guides_example_file_carries_the_limit_the_rule_gives_its_own_questions(app, guide):
+    shape = part(guide, "## The shape of a quiz file")
+    example = json.loads(shape[shape.index("```json") + len("```json"):shape.index("```", shape.index("```json") + 1)])
+    assert [question.get("type", "choice") for question in example["questions"]] == ["choice", "subjective"]
+    assert example["time_limit_minutes"] == suggested_minutes(example["questions"]) == 4
+    assert "the example's one choice and one written question make 210 seconds, so 4" in " ".join(shape.split())
+    # The example is a file the validator takes, once its elided texts are filled in.
+    filled = json.loads(json.dumps(example).replace("\\u2026", "text"))
+    assert app.call("validate_quiz", path=app.file("example.json", filled))["valid"] is True
 
 
 def test_the_guide_points_the_validator_step_at_validate_quiz_and_carries_no_skill_mechanics(guide):

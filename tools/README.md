@@ -27,7 +27,10 @@ published to.
 - **Writes a quiz set in the house style.** `quiz_authoring_guide` gives the model the
   rules: varied difficulty, plausible distractors, hidden multi-correct counts, and
   about one written question in five, each with a model answer and the key points the
-  app's AI evaluator marks it against, out of 4 and never below 0.
+  app's AI evaluator marks it against, out of 4 and never below 0. It also has the model
+  suggest a time limit, 3 minutes for each written question and 30 seconds for each
+  choice question, rounded up to whole minutes, write it to the file and say how it was
+  reached before any upload; you can name another limit or have the set untimed.
 - **Checks it.** `validate_quiz` runs the *same* validator the app runs, so a file that
   passes cannot be refused on upload.
 - **Uploads it and looks after it.** `upload_quiz` adds the file as a draft; the other
@@ -66,7 +69,7 @@ These change the app:
 
 | Tool | What it does |
 | --- | --- |
-| `upload_quiz` | uploads a quiz JSON file as a new set, after checking it with the app's own validator: an invalid file is refused before anything is sent. The new set is always a **draft**, which only admins see. Its visibility is the file's `visibility`, and **public** when the file names none. Each call makes a new set. |
+| `upload_quiz` | uploads a quiz JSON file as a new set, after checking it with the app's own validator: an invalid file is refused before anything is sent. The new set is always a **draft**, which only admins see. Its visibility is the file's `visibility`, and **public** when the file names none. Its time limit is the file's `time_limit_minutes`, untimed when the file names none, and the answer says which. Each call makes a new set. |
 | `set_status` | publishes or archives a set. Publishing an archived set brings it back; nothing makes a set a draft again. |
 | `set_visibility` | makes a set public or private, at any status. |
 | `move_quiz` | moves a set to another topic and subtopic, each named by `{slug, name}`; the subtopic may be `null` for a set that spans the whole topic. A slug the app has is that topic or subtopic, and keeps the app's name; a slug it does not have **creates one, and nothing deletes or renames it afterwards**. The set takes the next free number where it lands. Its questions, title, status and visibility do not change. |
@@ -195,8 +198,10 @@ answer key becomes public.
 
 It needs `uv` and `cloudflared` on the machine.
 
-Version 0.8.0 carries the twenty-two tools above. A copy installed at an older version
-gets them by [updating](#install-claude-code), and the version is raised with every
+Version 0.8.1 carries the twenty-two tools above and the guide's time limit by kind of
+question
+([ADR 0035](../docs/adr/0035-the-guide-suggests-a-time-limit-from-the-finished-sets-written-and-choice-questions.md)).
+A copy installed at an older version gets them by [updating](#install-claude-code), and the version is raised with every
 change to what the plugin runs
 ([ADR 0026](../docs/adr/0026-the-plugin-is-released-with-every-batch-of-tools.md)). To
 try a checkout without installing it:
@@ -313,7 +318,7 @@ you:  make me a quiz on Raft consensus, hard, 20 minutes
         and runs validate_quiz on it until it is valid with no warnings
 
 you:  upload it
-      → upload_quiz adds it as a draft, which only admins see
+      → upload_quiz adds it as a draft, which only admins see, with the file's time limit
 
 you:  publish it
       → set_status, after saying what a visitor who is not signed in will see

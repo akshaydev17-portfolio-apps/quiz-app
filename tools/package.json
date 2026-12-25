@@ -1,6 +1,6 @@
 {
   "name": "quiz-tools",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Tools for the quiz app: an MCP server (quiz) that reads, validates, uploads, publishes, moves, edits and deletes quiz sets as the signed-in admin, and serves the house rules for writing one.",
   "type": "module",
   "license": "MIT",
