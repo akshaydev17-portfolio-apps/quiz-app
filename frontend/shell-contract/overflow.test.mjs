@@ -994,9 +994,12 @@ test('long feedback shows its first lines with Show more and opens to all of it 
       const context = await browser.newContext(screen.context);
       await context.addInitScript((id) => { try { localStorage.setItem('site-theme', id); } catch {} }, theme);
       await answerApi(context);
+      // Next's prefetch of the quiz home, held open: the export writes index.txt, not quiz.txt, so it
+      // is always a 404 in the console (the hydration tests hold prefetches too).
+      await context.route((url) => url.pathname === '/quiz.txt', () => {});
       const page = await context.newPage();
       const problems = [];
-      page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+      page.on('console', (message) => { if (message.type() === 'error') problems.push(`${message.text()} (${message.location().url})`); });
       page.on('pageerror', (error) => problems.push(String(error)));
       await page.goto(`${s.base}/quiz/results?attempt=a7`, { waitUntil: 'load' });
       await page.waitForSelector('.answer-block.feedback .more');
