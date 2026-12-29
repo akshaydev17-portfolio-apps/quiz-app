@@ -1,6 +1,6 @@
 # 33. A quiz's taker is told once, by email and by a banner, when marking stops or an answer couldn't be marked
 
-Status: Accepted. Amends [ADR 0028](0028-the-test-alert-its-trigger-and-its-admin-panel-are-removed-and-the-sending-code-stays.md) (the app sends email again, and the Worker loads the email templates at start again) and [ADR 0030](0030-marking-runs-in-the-background-and-recovers-by-itself.md) (a scheduled run with nothing to do is two database reads, not one, and the worst-case run leaves 2 spare subrequests of 50, not 7)
+Status: Accepted (amended 2026-12-30 by [ADR 0036](0036-pre-prod-and-release.md): the email is sent only where the Worker's `OUTBOUND_MAIL` var says `on`). Amends [ADR 0028](0028-the-test-alert-its-trigger-and-its-admin-panel-are-removed-and-the-sending-code-stays.md) (the app sends email again, and the Worker loads the email templates at start again) and [ADR 0030](0030-marking-runs-in-the-background-and-recovers-by-itself.md) (a scheduled run with nothing to do is two database reads, not one, and the worst-case run leaves 2 spare subrequests of 50, not 7)
 Date: 2026-12-24
 
 ## Context

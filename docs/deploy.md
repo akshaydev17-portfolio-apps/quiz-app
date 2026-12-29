@@ -82,9 +82,9 @@ copy desk.
    2. Move the bare `quiz` destination: remove it from `Quiz Room` (keep
       `quiz/*` and the `Invited solvers` policy as they are), then add it to
       `Quiz Room (public)`. Between the two edits no application covers
-      `/quiz`, so a deploy started then is refused. Re-run it afterwards.
+      `/quiz`, so a release started then is refused. Re-run it afterwards.
 
-   That list is the whole public surface. The deploy check (§E) refuses any
+   That list is the whole public surface. The Access check of a release (§E) refuses any
    Bypass application that reaches `/quiz` and holds anything else, so adding a
    public page means editing `PUBLIC_DESTINATIONS` in
    `.github/scripts/access_check.py` and ADR 0009 too. Each public destination
@@ -120,8 +120,8 @@ Paste the printed `database_id` into `backend/wrangler.jsonc` (replacing
 ../frontend/node_modules/.bin/wrangler d1 migrations apply quiz-app --remote
 ```
 
-CI repeats the `migrations apply` before every backend deploy; it is idempotent,
-so later migrations ship by adding a file under `backend/migrations/`.
+Later migrations ship by adding a file under `backend/migrations/`: a merge applies
+it to the pre-prod database, and a release applies it to this one (§E).
 
 ## C. Secrets: admin emails and the evaluator key storage
 
@@ -202,7 +202,7 @@ The numbers you have not settled yet are `vars` in `backend/wrangler.jsonc`, wit
 these defaults: `EVAL_USER_DAILY_LIMIT` (20 attempts evaluated per person per day,
 each one unit however many entries it tries), `EVAL_GLOBAL_DAILY_LIMIT` (300 for the
 site) and `EVAL_DEFAULT_MONTHLY_CAP_USD` (5, the cap prefilled for a new entry).
-Change them there and deploy.
+Change them there and deploy. `env.preprod` in the same file states its own values.
 
 Once a key and an entry exist, answers that waited are marked by themselves: saving
 a key, an entry or a cap makes them due, and the Worker's scheduled job marks up to
@@ -230,6 +230,10 @@ account make it work, both already done and neither in this repo:
 - `akshayprabhakant.com` is onboarded for **Email Sending** (its DNS records are live);
 - the account is on **Workers Paid**, where Cloudflare sends to any address. On the
   Workers Free plan it sends only to a **verified destination address** on the account.
+
+The Worker sends only where its `OUTBOUND_MAIL` var in the same file reads exactly `on`.
+The live Worker's does; pre-prod's is `off`, so pre-prod raises the banner and sends no
+email ([ADR 0036](adr/0036-pre-prod-and-release.md)).
 
 The one email the app sends is the alert to a quiz's taker when marking has stopped or an
 answer couldn't be marked
@@ -461,7 +465,9 @@ Tests:
 cd backend  && for t in test/test_*.py; do uv run python $t || exit 1; done && uv run pytest -q
 # the plugin's MCP server, and its copy of the validator held to the backend's (docs/adr/0023)
 cd tools/server && uv run --frozen pytest -q
-cd frontend && npm run test:lib && npm run test:worker && npm run build:check
+cd frontend && npm run test:lib && npm run test:worker && npm run test:config && npm run build:check
+# the deploy's helpers: the Access rules, the smoke check, the workflows' rules, the pre-prod copy
+cd backend  && uv run python -B -m unittest discover -s ../.github/scripts -p 'test_*.py'
 
 # the export, then the Worker with the real site-shell (needs out/ and a checkout of akshaydev17-portfolio-apps/site-themes)
 cd frontend && NEXT_PUBLIC_API_BASE= npm run build && npm run test:export && SITE_THEMES_DIR=../../site-themes npm run test:shell

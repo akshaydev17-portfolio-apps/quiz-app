@@ -1,6 +1,6 @@
 # 9. The signed-out View is a fixed Access Bypass list; the Worker still owns refusal
 
-Status: Accepted
+Status: Accepted (amended 2026-12-30 by [ADR 0036](0036-pre-prod-and-release.md): the Access check runs in a release, not on every push to `main`)
 Date: 2026-11-12
 
 ## Context
