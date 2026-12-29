@@ -20,7 +20,7 @@ passes it. deploy.yml runs this after every pre-prod deploy.
      database. Nothing of the answer is printed;
   6. /quizfoo, which the route quiz* also catches, is not answered with a Quiz Room page.
 
-A new deployment is given --wait seconds (default 180) to start answering: until then the
+A new deployment is given 180 seconds to start answering: until then the
 first page is asked again while it is not the page, and a later request while it is
 answered 404. No other answer is asked for twice.
 
@@ -225,7 +225,6 @@ def run(client, wait=180, pause=5, log=print):
 def main(argv=None, environ=os.environ):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('base', help='https://preprod.akshayprabhakant.com')
-    parser.add_argument('--wait', type=int, default=180, help='seconds a new deployment is given to start answering')
     args = parser.parse_args(argv)
     hostname = urlparse(args.base).hostname or ''
     if not hostname.startswith(PREPROD_LABEL):
@@ -237,7 +236,7 @@ def main(argv=None, environ=os.environ):
         print('FAIL  CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are not both set: without the service token '
               'nothing behind the sign-in gate can be checked. Nothing was checked.')
         return 1
-    failed = run(Client(args.base, gate), wait=args.wait)
+    failed = run(Client(args.base, gate))
     print(f'{failed} check(s) failed' if failed else f'every check passed on {args.base}')
     return 1 if failed else 0
 
