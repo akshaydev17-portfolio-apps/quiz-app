@@ -1,0 +1,23 @@
+# docs/adr/0036-pre-prod-and-release.md says why it is this.
+# One block: Dependabot takes one github-actions block for this directory, and a block has one
+# schedule. So everything is checked daily. The portfolio-app tool's actions are outside the
+# group and get a pull request of their own; every other action's upgrade shares one.
+# Cooldown: with no cooldown block Dependabot holds every new version back until it is 3 days
+# old. The tool is excluded from that wait. `default-days: 3` keeps it for every other action,
+# and has to be written: a block with `exclude` alone was seen to end the wait for all of them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+      exclude:
+        - "akshaydev17-portfolio-apps/my-skills-package"
+    groups:
+      other-actions:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "akshaydev17-portfolio-apps/my-skills-package*"

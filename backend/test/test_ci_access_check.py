@@ -1,7 +1,7 @@
-"""The deploy jobs' Cloudflare Access check, run against a fake Cloudflare API.
+"""The live deploy's Cloudflare Access check, run against a fake Cloudflare API.
 
-Both deploy jobs in .github/workflows/ci.yml run .github/scripts/access_check.py
-before they deploy. These tests run its `main()` with `urllib.request.urlopen`
+The deploy job in .github/workflows/deploy.yml runs .github/scripts/access_check.py
+before it deploys the live Workers. These tests run its `main()` with `urllib.request.urlopen`
 answered by fixtures, and assert whether it lets the deploy through. The rules
 themselves are tested on flat records in .github/scripts/test_access_check.py;
 this file covers what `main()` does with the API: auth, pagination, policy
@@ -27,7 +27,7 @@ from urllib.parse import parse_qs, urlparse
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+WORKFLOW = ROOT / ".github" / "workflows" / "deploy.yml"
 SCRIPTS = ROOT / ".github" / "scripts"
 CHECK_RUN = "python3 .github/scripts/access_check.py"
 
@@ -104,21 +104,25 @@ def policy_requests(seen):
 
 
 class DeployJobs(unittest.TestCase):
-    def test_every_production_job_checks_access_before_running_wrangler(self):
+    def test_the_one_job_that_deploys_the_live_workers_checks_access_before_running_wrangler(self):
+        # deploy.yml's one job deploys either environment; for production it runs this check
+        # (docs/adr/0036). Everything else about the three workflows: .github/scripts/test_workflows.py.
         jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
-        production = {name: job for name, job in jobs.items() if job.get("environment") == "production"}
-        self.assertEqual(set(production), {"deploy-api", "deploy-frontend"})
-        for name, job in production.items():
-            with self.subTest(job=name):
-                runs = [step.get("run", "") for step in job["steps"]]
-                self.assertIn(CHECK_RUN, runs)
-                check = runs.index(CHECK_RUN)
-                deploys = [i for i, run in enumerate(runs) if "wrangler" in run]
-                self.assertTrue(deploys, f"{name} runs no wrangler step")
-                self.assertLess(check, min(deploys))
-                env = job["steps"][check].get("env", {})
-                self.assertEqual(env.get("CLOUDFLARE_API_TOKEN"), "${{ secrets.CLOUDFLARE_API_TOKEN }}")
-                self.assertEqual(env.get("CLOUDFLARE_ACCOUNT_ID"), "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}")
+        self.assertEqual({name: job["environment"] for name, job in jobs.items()}, {"deploy": "${{ inputs.environment }}"})
+        job = jobs["deploy"]
+        runs = [step.get("run", "") for step in job["steps"]]
+        self.assertIn(CHECK_RUN, runs)
+        check = runs.index(CHECK_RUN)
+        self.assertEqual(job["steps"][check]["if"], "inputs.environment == 'production'")
+        wrangler = [i for i, run in enumerate(runs) if "wrangler" in run]
+        self.assertTrue(wrangler, "the deploy job runs no wrangler step")
+        self.assertLess(check, min(wrangler))
+        tool_writers = [i for i, step in enumerate(job["steps"]) if step.get("uses", "").split("@")[0].endswith(("/migrate", "/seed"))]
+        self.assertTrue(tool_writers, "the deploy job migrates nothing")
+        self.assertLess(check, min(tool_writers))
+        # The deploy token reaches the script from the job's environment.
+        self.assertEqual(job["env"].get("CLOUDFLARE_API_TOKEN"), "${{ secrets.CLOUDFLARE_API_TOKEN }}")
+        self.assertEqual(job["env"].get("CLOUDFLARE_ACCOUNT_ID"), "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}")
 
 
 class Verdict(unittest.TestCase):

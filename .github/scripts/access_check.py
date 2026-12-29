@@ -1,7 +1,9 @@
 """Refuse a deploy unless Cloudflare Access guards the quiz the way it should.
 
-Both deploy jobs in .github/workflows/ci.yml run this before they deploy
-anything. Without the Access app, a deploy publishes the quiz to anyone.
+The deploy job in .github/workflows/deploy.yml runs this before it deploys
+anything to the live Workers (a release). Without the Access app, a deploy
+publishes the quiz to anyone. The pre-prod host has one Access app for the
+whole hostname, which the portfolio-app tool's check-access checks instead.
 
 It asks the Cloudflare API rather than requesting pages: Cloudflare answers
 GitHub's runners with a 403 and no redirect to the Access login, so a curl

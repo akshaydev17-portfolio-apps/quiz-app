@@ -1,0 +1,458 @@
+name: Deploy
+
+# Deploys the Quiz Room's two Workers to one environment. The steps and their order are the
+# same for both; only what they point at differs.
+#
+# - preprod: the Workers quiz-app-backend-preprod and quiz-app-frontend-preprod
+#   (env.preprod of backend/wrangler.jsonc and frontend/wrangler.jsonc), on
+#   preprod.akshayprabhakant.com/quiz/api/* and /quiz*, behind the one Cloudflare Access
+#   app that covers that whole hostname. Their database is quiz-app-preprod. Called by
+#   ci.yml for every merge to main, and by a manual run of this workflow on main, which
+#   deploys main's head again.
+# - production: the live Workers quiz-app-backend and quiz-app-frontend, on
+#   akshayprabhakant.com, with the database quiz-app. Called only by release.yml, which a
+#   person starts by hand. A merge never reaches it, and a manual run of this workflow
+#   cannot ask for it.
+#
+# Which step touches which database:
+#
+#   step                 preprod run                              production run
+#   seed                 reads quiz-app (one export),             never runs
+#                        rewrites quiz-app-preprod; only on a
+#                        manual run with `refresh`
+#   migrate              writes quiz-app-preprod; when a          writes quiz-app: the
+#                        migration is pending it first reads      pending migrations
+#                        quiz-app (one export) and rewrites
+#                        quiz-app-preprod from it
+#   deploy, smoke check  the Workers read and write               the Workers read and
+#                        quiz-app-preprod                         write quiz-app
+#
+# So the live database quiz-app is written by one thing only: the migrate step of a
+# production run, which only release.yml starts.
+#
+# Steps, in this order:
+#  1. Guard: the environment is one of the two; the run is on main; production only in a
+#     run a person started by hand; the commit is a full sha; pre-prod takes only the
+#     commit the run was started on, so it always equals one commit of main; both deploy
+#     secrets are set and, for preprod, both values of the service token step 13 needs.
+#     The commit is then checked out.
+#  2. production only, the release gate: the commit is on main, GitHub's newest preprod
+#     deployment of it succeeded, and Cloudflare says both pre-prod Workers are running it
+#     now. It runs here, in the job that deploys, before any file of the commit is run, so
+#     nothing that calls this workflow can reach the live Workers or database around it.
+#  3. check-env: refuses a config whose pre-prod environment could touch a live resource
+#     (wrangler copies the live routes into an environment that does not state its own),
+#     a pre-prod cron other than the one named here, a pre-prod send_email binding that
+#     may send to any address but the one named here, a repo whose GitHub environments
+#     take jobs from any branch but main, and a repo with a database and no entry for it
+#     in preprod/contact-columns.json.
+#  4. The sign-in checks, through the Cloudflare API, before anything is built or deployed.
+#     preprod: the tool's check-access: one Access app guards the whole pre-prod hostname
+#     with the sign-in policy and has no Bypass. production: each signed-in-only path of
+#     the quiz behind an Allow policy with no Bypass, and a Bypass under /quiz holding
+#     only the fixed public list (docs/adr/0009); checked twice, by the tool's
+#     check-access and by this repo's own .github/scripts/access_check.py, the check
+#     every deploy of the live Workers has run.
+#  5. Both database ids are committed, and the deploy token can reach D1.
+#  6. The frontend is built (the Next.js static export), then the API Worker's tools are
+#     installed and it is bundled as a dry run, so an install or a build that fails stops
+#     the run before any database or Worker is changed.
+#  7. check-workers: Cloudflare must report both Workers this run deploys. A deploy never
+#     creates a Worker: `portfolio-app bootstrap` did, and waited until Cloudflare
+#     reported them. Before anything is copied or migrated.
+#  8. preprod only, and only on a manual run with `refresh`: seed replaces
+#     quiz-app-preprod with a copy of the live database.
+#  9. migrate: applies the migrations this environment's database does not have yet: the
+#     restore point, the migration, D1's foreign-key check and which tables' row counts
+#     changed. In preprod a pending migration is first given a fresh copy of the live
+#     database to run on.
+# 10. The API Worker: pywrangler deploy, with the commit as the version's tag and message.
+# 11. The frontend Worker: wrangler deploy, tagged the same.
+# 12. verify-deploy: Cloudflare must say both Workers are running this commit.
+# 13. preprod only, the smoke check (.github/scripts/smoke.py) on the pre-prod host, with
+#     the Access service token "preprod-checks". production: nothing is requested from
+#     the live host, since the zone's bot protection answers GitHub's runners with 403;
+#     the job summary says so and gives the command to run from another machine.
+#
+# One job, not one per Worker: the job is the one that makes GitHub's deployment record,
+# and the release gate reads the newest preprod record of a commit. With one job that
+# record ends in success only when both Workers are deployed, confirmed and smoke-checked.
+#
+# Steps 2, 3, 7, 8, 9 and 12, and one check of step 4 for each environment, are the portfolio-app tool's actions
+# (akshaydev17-portfolio-apps/my-skills-package), the same for every app, each at the same
+# exact version. Dependabot proposes a newer one (.github/dependabot.yml).
+#
+# This repository is public, so this log is too. The tool's seed and migrate print no
+# figure about the data: `counts match: yes` or `counts match: no` for a copy, one yes/no
+# line per contact column, the names of the tables a migration changed, and no count.
+#
+# A copy of the live database holds nobody's email address but the owner's
+# (docs/adr/0036-pre-prod-and-release.md says which columns hold one and what becomes of
+# each). The tool replaces the column preprod/contact-columns.json declares, runs
+# preprod/after-seed.sql, which replaces the address that keys users, attempts and sets and
+# deletes the stored evaluator keys, redacts the declared free-text columns, and then scans
+# every other column of the copy: an address anywhere that is neither the owner's nor a
+# placeholder fails the step and empties the copy. The owner's address reaches the tool
+# through the `preprod-owner-email` input of its `seed` and `migrate` actions. Only steps
+# 8 and 9 for pre-prod are given it.
+#
+# Pre-prod sends no email. Its Worker's OUTBOUND_MAIL var is "off", so it is never given
+# the send_email binding's send, and that binding may name one address only, at a domain
+# that cannot exist. Its every-minute job runs, and marks written answers.
+#
+# The workflow file that runs is main's; the code it builds and deploys is the commit's.
+# For pre-prod the two are the same commit. A release of an older commit runs today's
+# steps over that commit's files.
+#
+# GitHub environments `preprod` and `production`, each with the secrets
+# CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (the same narrow deploy token); `preprod`
+# also holds CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET, the service token, and
+# PREPROD_OWNER_EMAIL, the one address a copy keeps.
+# `portfolio-app bootstrap --env preprod` created `preprod` and set all five. No job
+# outside this workflow may declare `environment: preprod`: the release gate reads
+# GitHub's newest preprod deployment record for a commit, and any job with that
+# environment makes one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      # A manual run deploys main's head to pre-prod again. The live site is deployed by
+      # release.yml and by nothing else.
+      environment:
+        description: 'Where to deploy: preprod only (preprod.akshayprabhakant.com, from main). The live site is deployed by the Release workflow'
+        type: choice
+        options: [preprod]
+        default: preprod
+      refresh:
+        description: 'First replace the pre-prod database with a copy of the live one. Anything typed into pre-prod is lost'
+        type: boolean
+        default: false
+  # Called by ci.yml after the tests pass on a push to main, with `preprod` and the merge
+  # commit, so a merge reaches pre-prod by itself; and by release.yml, with `production`
+  # and the commit to release. Neither passes `refresh`.
+  workflow_call:
+    inputs:
+      environment:
+        description: 'preprod or production'
+        type: string
+        required: true
+      sha:
+        description: 'The full commit sha to deploy'
+        type: string
+        required: true
+      refresh:
+        description: 'preprod only: first replace the pre-prod database with a copy of the live one'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    # One deploy per environment at a time, never cancelled halfway, whether this workflow
+    # was dispatched by hand or called from ci.yml or release.yml. GitHub keeps only one
+    # more run of a group pending, and a newer pending run replaces an older one, which
+    # then shows as cancelled. Re-run a cancelled or failed pre-prod deploy only if no
+    # newer merge has deployed since: the newer deploy already contains its commit, and a
+    # re-run would put the older commit back on pre-prod. A cancelled release is simply
+    # run again: the gate decides again.
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      deployments: read # the release gate reads the preprod deployment records
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      # A manual run has no sha input: it deploys the commit it was started on.
+      SHA: ${{ inputs.sha || github.sha }}
+      DOMAIN: akshayprabhakant.com
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - name: Guard
+        env:
+          # The event that started the run. In a called workflow it is the caller's: `push`
+          # for a merge (ci.yml), `workflow_dispatch` for a release (release.yml).
+          EVENT: ${{ github.event_name }}
+          CF_ACCESS_CLIENT_ID: ${{ inputs.environment == 'preprod' && secrets.CF_ACCESS_CLIENT_ID || '' }}
+          CF_ACCESS_CLIENT_SECRET: ${{ inputs.environment == 'preprod' && secrets.CF_ACCESS_CLIENT_SECRET || '' }}
+        run: |
+          case "$ENVIRONMENT" in
+            preprod | production) ;;
+            *) echo "::error title=Not deployed::environment must be preprod or production, not '$ENVIRONMENT'."; exit 1 ;;
+          esac
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error title=Not deployed::Deploys run from main only: pre-prod always equals one commit of main, and a release runs main's own workflow files. This run is on $GITHUB_REF."
+            exit 1
+          fi
+          if [ "$ENVIRONMENT" = production ] && [ "$EVENT" != workflow_dispatch ]; then
+            echo "::error title=Not deployed::The live site and its database change only in a release a person starts by hand (the Release workflow). This run was started by '$EVENT'."
+            exit 1
+          fi
+          if ! printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error title=Not deployed::'$SHA' is not a full 40-character commit sha."
+            exit 1
+          fi
+          if [ "$ENVIRONMENT" = preprod ] && [ "$SHA" != "$GITHUB_SHA" ]; then
+            echo "::error title=Not deployed::Pre-prod takes only the commit this run was started on ($GITHUB_SHA), not $SHA."
+            exit 1
+          fi
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error title=Not deployed::CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must both be set in the $ENVIRONMENT environment (docs/deploy.md §D). For preprod, 'portfolio-app bootstrap --env preprod --repo $GITHUB_REPOSITORY' creates the environment and sets both."
+            exit 1
+          fi
+          if [ "$ENVIRONMENT" = preprod ] && { [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ]; }; then
+            echo "::error title=Not deployed::CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must both be set in the preprod environment: without the service token this run could not check the pages it deploys. 'portfolio-app bootstrap --env preprod --repo $GITHUB_REPOSITORY' sets both."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SHA }}
+
+      # production only, and before any file of the commit is run: the commit must be on
+      # main, GitHub's newest preprod deployment of it must have succeeded, and Cloudflare
+      # must say both pre-prod Workers are running it now. So a commit pre-prod is not
+      # running is refused, whoever calls this workflow.
+      - name: Release gate (production)
+        if: inputs.environment == 'production'
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/release-gate@v6.0.0
+        with:
+          sha: ${{ env.SHA }}
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # wrangler is pinned as an exact devDependency in frontend/package.json; the frontend
+      # install below puts that version where the frontend deploy finds it.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: astral-sh/setup-uv@v6
+
+      # allow-cron and allowed-destination: as in ci.yml. The every-minute job runs in
+      # pre-prod, and pre-prod's send_email binding may name one address only, one nothing
+      # can be delivered to.
+      - name: Refuse a config whose pre-prod environment could touch a live resource
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-env@v6.0.0
+        with:
+          domain: ${{ env.DOMAIN }}
+          allow-cron: '* * * * *'
+          allowed-destination: nobody@preprod.invalid
+
+      - name: Refuse to deploy unless the pre-prod hostname is behind its sign-in app (preprod)
+        if: inputs.environment == 'preprod'
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-access@v6.0.0
+        with:
+          env: preprod
+          domain: ${{ env.DOMAIN }}
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # Login before exposure, on the live host: every signed-in-only path behind an Allow
+      # policy with no Bypass, and any Bypass under /quiz holding only the fixed public
+      # allowlist. Without the Access app, a deploy publishes the quiz to anyone
+      # (docs/deploy.md §E, docs/adr/0009). Asked twice, and a release must pass both:
+      # first by the tool's check-access, with this repo's own two lists of paths
+      # (.github/scripts/access_check.py holds them, and test_workflows.py holds the two
+      # steps to the same lists) ...
+      - name: Refuse to deploy unless Cloudflare Access guards the quiz (production)
+        if: inputs.environment == 'production'
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-access@v6.0.0
+        with:
+          env: production
+          domain: ${{ env.DOMAIN }}
+          path: /quiz
+          protected-path: |
+            /quiz/set
+            /quiz/play
+            /quiz/results
+            /quiz/history
+            /quiz/admin
+            /quiz/signin
+            /quiz/api/me
+            /quiz/api/topics
+            /quiz/api/attempts
+            /quiz/api/admin/sets
+          public-path: |
+            /quiz
+            /quiz/index.txt
+            /quiz/view
+            /quiz/view.txt
+            /quiz/_next/*
+            /quiz/api/public/*
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # ... then by this repo's own script, the check every deploy of the live Workers has
+      # run until now, unchanged. Its rules, sources and fixtures are in .github/scripts/.
+      # It reads the Access apps with the deploy token and changes nothing.
+      - name: Check Cloudflare Access guards the quiz, by this repo's own rules (production)
+        if: inputs.environment == 'production'
+        run: python3 .github/scripts/access_check.py
+
+      # Both ids are committed, not secrets. A marker left in either place would deploy a
+      # Worker bound to a database that does not exist.
+      - name: Check the D1 database ids are set
+        run: |
+          if grep -q 'REPLACE_AFTER' backend/wrangler.jsonc; then
+            echo "::error::backend/wrangler.jsonc still holds the REPLACE_AFTER_d1_create placeholder. Create the D1 database and commit its database_id first (docs/deploy.md §B)."
+            exit 1
+          fi
+
+      # `Workers Scripts: Edit` alone deploys the Worker but cannot touch D1, so wrangler
+      # prints "The given account is not valid or is not authorized to access this
+      # service [code: 7403]". Asking the D1 API directly says so before anything is
+      # migrated. Nothing of the answer is printed but Cloudflare's own error.
+      - name: Check the token can reach D1
+        run: |
+          body=$(curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database?per_page=1")
+          if ! printf '%s' "$body" | grep -q '"success": *true'; then
+            echo "::error::This token cannot reach D1. Add 'Account · D1 · Edit' to it (API tokens → Edit), then re-run. Cloudflare said:"
+            printf '%s' "$body" | grep -o '"errors": *\[[^]]*\]' | head -c 400
+            exit 1
+          fi
+          echo "Token can reach D1."
+
+      # Before any database or Worker is changed, so a build that fails changes nothing.
+      # `npm ci` also installs the wrangler pinned in frontend/package.json, which deploys
+      # the frontend Worker below. Empty NEXT_PUBLIC_API_BASE: same-origin /quiz/api/*
+      # calls, so one build serves either host.
+      - name: Frontend — install and static export build
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_API_BASE: ''
+        run: |
+          npm ci
+          npm run build
+          npm run test:export
+
+      # Also before any database or Worker is changed. `uv sync` resolves the dev group, which
+      # provides pywrangler; the dry run makes pywrangler fetch what it needs (the Workers
+      # Python, the vendored modules, wrangler) and uploads nothing.
+      - name: Backend — install and bundle (nothing is uploaded)
+        working-directory: backend
+        env:
+          WRANGLER_ENV: ${{ inputs.environment == 'preprod' && '--env preprod' || '' }}
+        run: |
+          uv sync
+          # shellcheck disable=SC2086
+          uv run pywrangler deploy --dry-run --outdir "$RUNNER_TEMP/backend" $WRANGLER_ENV
+
+      # A deploy never creates a Worker: wrangler asks Cloudflare about a Worker it has
+      # just made within a second, and takes "does not exist" for an error, after the
+      # database has been migrated. So Cloudflare must report both of this environment's
+      # Workers here, before anything is copied or migrated. `portfolio-app bootstrap`
+      # made them and waited. It reads the API and changes nothing.
+      - name: Cloudflare must already report both Workers this run deploys
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-workers@v6.0.0
+        with:
+          env: ${{ env.ENVIRONMENT }}
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # Pre-prod only, and only when a person asked for it on a manual run. The action
+      # takes no environment: it reads the live database (one export) and writes only its
+      # twin. preprod-owner-email: the one stored address the copy keeps; every other one
+      # is replaced by a placeholder, and the tool refuses to copy anything without it.
+      - name: Replace the pre-prod database with a copy of the live one (preprod, on request)
+        if: inputs.environment == 'preprod' && inputs.refresh
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/seed@v6.0.0
+        with:
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          preprod-owner-email: ${{ secrets.PREPROD_OWNER_EMAIL }}
+
+      # Two steps, each with its environment written out, so neither can be handed the
+      # other's database by an input. Migrations before the deploy: the new Worker may
+      # need a table the old one never made.
+      # preprod: writes quiz-app-preprod. When a migration is pending the tool first
+      # replaces quiz-app-preprod with a copy of the live database, so the migration is
+      # rehearsed on today's data at the live schema level. That copy is the reason this
+      # step is given the owner's address, as the copy on request above is. On the first
+      # run every migration is pending, so the first run makes the first copy.
+      - name: Apply pending migrations to the pre-prod database (preprod)
+        if: inputs.environment == 'preprod'
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v6.0.0
+        with:
+          env: preprod
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          preprod-owner-email: ${{ secrets.PREPROD_OWNER_EMAIL }}
+
+      # production: writes quiz-app, the live database. The only step of any workflow
+      # that does, and it runs only in a release, after the Guard and the release gate. It
+      # copies nothing, so it is not given the owner's address and the tool does not read it.
+      - name: Apply pending migrations to the live database (production)
+        if: inputs.environment == 'production' && github.event_name == 'workflow_dispatch'
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v6.0.0
+        with:
+          env: production
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # The API first, so a failed API deploy never leaves new pages live with the old API
+      # behind them. The version carries the commit as its tag, so what is running can be
+      # read back from Cloudflare.
+      - name: Deploy the API Worker
+        working-directory: backend
+        env:
+          WRANGLER_ENV: ${{ inputs.environment == 'preprod' && '--env preprod' || '' }}
+        run: |
+          # shellcheck disable=SC2086
+          uv run pywrangler deploy $WRANGLER_ENV --tag "$SHA" --message "$SHA"
+
+      - name: Deploy the frontend Worker
+        working-directory: frontend
+        env:
+          WRANGLER_ENV: ${{ inputs.environment == 'preprod' && '--env preprod' || '' }}
+        run: |
+          # shellcheck disable=SC2086
+          npx wrangler deploy $WRANGLER_ENV --tag "$SHA" --message "$SHA"
+
+      - name: Cloudflare must say both Workers are running this commit
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/verify-deploy@v6.0.0
+        with:
+          env: ${{ env.ENVIRONMENT }}
+          sha: ${{ env.SHA }}
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # The pre-prod host is behind the sign-in gate, which a runner passes with the
+      # service token the Guard step required. The script sends the token's two values to
+      # the pre-prod host and to no other, and follows no redirect. To the API the token is
+      # nobody: it carries no email, so every signed-in route must answer it 401. The
+      # API's public list must answer it, which shows the Worker reads its database.
+      # No `continue-on-error` and nothing after it: when it fails, the job fails, GitHub's
+      # preprod deployment record of this commit ends in "failure", and the release gate
+      # refuses the commit until a later pre-prod deploy of it passes.
+      - name: Smoke-check the deployment on the pre-prod host (preprod)
+        if: inputs.environment == 'preprod'
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ inputs.environment == 'preprod' && secrets.CF_ACCESS_CLIENT_ID || '' }}
+          CF_ACCESS_CLIENT_SECRET: ${{ inputs.environment == 'preprod' && secrets.CF_ACCESS_CLIENT_SECRET || '' }}
+        run: python3 .github/scripts/smoke.py "https://preprod.$DOMAIN" --host preprod
+
+      # Nothing is requested from the live host here: the zone's bot protection answers
+      # GitHub's runners with 403, so a request from this job could not tell a working
+      # page from a broken one. The summary says so, never "passed".
+      - name: Say what this run did not check (production)
+        if: inputs.environment == 'production'
+        run: |
+          {
+            echo "quiz-app-backend and quiz-app-frontend are running \`$SHA\` (read back from Cloudflare)."
+            echo
+            echo "Not checked by this run: any page or API answer on https://$DOMAIN/quiz. Cloudflare answers GitHub's runners with 403 on this zone."
+            echo "From a machine outside that, signed out: \`python3 .github/scripts/smoke.py https://$DOMAIN --host live\`"
+            echo "(a signed-in page and the API send a signed-out request to the Access login; /quiz is the list page, composed by site-shell with no PRE-PROD ribbon, or the login when the signed-out View is off)."
+            echo "Signed in, in a browser: the list shows the quizzes, and a quiz can be opened."
+          } >> "$GITHUB_STEP_SUMMARY"
