@@ -83,16 +83,18 @@ name: Deploy
 #
 # This repository is public, so this log is too. The tool's seed and migrate print no
 # figure about the data: `counts match: yes` or `counts match: no` for a copy, one yes/no
-# line per contact column, the names of the tables a migration changed, and no count.
+# line per contact column and per column declared not an address, the names of the tables a
+# migration changed, and no count.
 #
 # A copy of the live database holds nobody's email address but the owner's
-# (docs/adr/0036-pre-prod-and-release.md says which columns hold one and what becomes of
-# each). The tool replaces the column preprod/contact-columns.json declares, runs
+# (docs/adr/0036-pre-prod-and-release.md, amended by 0037, says which columns hold one and
+# what becomes of each). The tool replaces the column preprod/contact-columns.json declares, runs
 # preprod/after-seed.sql, which replaces the address that keys users, attempts and sets and
 # deletes the stored evaluator keys and replaces any text its column has no room to
 # redact. The tool then redacts the declared free-text columns and scans every other
 # column of the copy: an address anywhere that is neither the owner's nor a
-# placeholder fails the step and empties the copy. The owner's address reaches the tool
+# placeholder fails the step and empties the copy. So does a value off the declared
+# pattern in a column declared not an address. The owner's address reaches the tool
 # through the `preprod-owner-email` input of its `seed` and `migrate` actions. Only steps
 # 8 and 9 for pre-prod are given it.
 #
@@ -218,7 +220,7 @@ jobs:
       # running is refused, whoever calls this workflow.
       - name: Release gate (production)
         if: inputs.environment == 'production'
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/release-gate@v6.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/release-gate@v7.1.0
         with:
           sha: ${{ env.SHA }}
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -238,7 +240,7 @@ jobs:
       # pre-prod, and pre-prod's send_email binding may name one address only, one nothing
       # can be delivered to.
       - name: Refuse a config whose pre-prod environment could touch a live resource
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-env@v6.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-env@v7.1.0
         with:
           domain: ${{ env.DOMAIN }}
           allow-cron: '* * * * *'
@@ -246,7 +248,7 @@ jobs:
 
       - name: Refuse to deploy unless the pre-prod hostname is behind its sign-in app (preprod)
         if: inputs.environment == 'preprod'
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-access@v6.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-access@v7.1.0
         with:
           env: preprod
           domain: ${{ env.DOMAIN }}
@@ -318,7 +320,7 @@ jobs:
       # Workers here, before anything is copied or migrated. `portfolio-app bootstrap`
       # made them and waited. It reads the API and changes nothing.
       - name: Cloudflare must already report both Workers this run deploys
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-workers@v6.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-workers@v7.1.0
         with:
           env: ${{ env.ENVIRONMENT }}
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -330,7 +332,7 @@ jobs:
       # is replaced by a placeholder, and the tool refuses to copy anything without it.
       - name: Replace the pre-prod database with a copy of the live one (preprod, on request)
         if: inputs.environment == 'preprod' && inputs.refresh
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/seed@v6.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/seed@v7.1.0
         with:
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -346,7 +348,7 @@ jobs:
       # run every migration is pending, so the first run makes the first copy.
       - name: Apply pending migrations to the pre-prod database (preprod)
         if: inputs.environment == 'preprod'
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v6.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v7.1.0
         with:
           env: preprod
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -358,7 +360,7 @@ jobs:
       # copies nothing, so it is not given the owner's address and the tool does not read it.
       - name: Apply pending migrations to the live database (production)
         if: inputs.environment == 'production' && github.event_name == 'workflow_dispatch'
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v6.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v7.1.0
         with:
           env: production
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -384,7 +386,7 @@ jobs:
           npx wrangler deploy $WRANGLER_ENV --tag "$SHA" --message "$SHA"
 
       - name: Cloudflare must say both Workers are running this commit
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/verify-deploy@v6.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/verify-deploy@v7.1.0
         with:
           env: ${{ env.ENVIRONMENT }}
           sha: ${{ env.SHA }}
