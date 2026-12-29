@@ -200,7 +200,7 @@ jobs:
             exit 1
           fi
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::error title=Not deployed::CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must both be set in the $ENVIRONMENT environment (docs/deploy.md §D). For preprod, 'portfolio-app bootstrap --env preprod --repo $GITHUB_REPOSITORY' creates the environment and sets both."
+            echo "::error title=Not deployed::CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must both be set in the $ENVIRONMENT environment (docs/deploy.md §E). For preprod, 'portfolio-app bootstrap --env preprod --repo $GITHUB_REPOSITORY' creates the environment and sets both."
             exit 1
           fi
           if [ "$ENVIRONMENT" = preprod ] && { [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ]; }; then
