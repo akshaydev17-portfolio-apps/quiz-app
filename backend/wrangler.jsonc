@@ -129,15 +129,15 @@
 				{
 					"binding": "DB",
 					"database_name": "quiz-app-preprod",
-					// `portfolio-app bootstrap --env preprod --apply` creates the database
-					// and writes its id over this marker. Not a secret. check-env refuses
-					// the marker, so nothing deploys before the id is here.
-					"database_id": "REPLACE_AFTER_d1_create"
+					// Created by `portfolio-app bootstrap --env preprod --apply`. Not a
+					// secret. It is not the live database's id above, which check-env
+					// holds every run to.
+					"database_id": "8b8ba07c-313f-4607-a914-ea95cd0e7f2a"
 				},
 				{
 					"binding": "quiz_app",
 					"database_name": "quiz-app-preprod",
-					"database_id": "REPLACE_AFTER_d1_create"
+					"database_id": "8b8ba07c-313f-4607-a914-ea95cd0e7f2a"
 				}
 			],
 			// Pre-prod sends no email. The binding is restated because check-env wants
