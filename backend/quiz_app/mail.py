@@ -6,6 +6,11 @@ accepted. It raises when the message is refused. The Worker's ``send`` is
 ``worker_mail.worker_mail`` (the binding); tests pass their own, and the local server has
 none. Accepted means Cloudflare took the message, never that it reached an inbox.
 
+Whether a deployment sends at all is decided here, by ``sender_for``: only a deployment whose
+``OUTBOUND_MAIL`` var reads exactly ``on`` is given the binding's send. The live Worker says
+so in ``wrangler.jsonc``; pre-prod says ``off`` (ADR 0036), and an alert is then raised and
+shown as a banner with no email, as on the local server.
+
 What a message says is not written here: it is rendered from the Jinja templates under
 ``templates/email`` through ``mail_templates``, which is the only module that needs Jinja.
 The one email the app sends is the alert to a quiz's taker (``services.alerts``, ADR 0033).
@@ -22,6 +27,25 @@ SENDER = {"email": SENDER_EMAIL, "name": SENDER_NAME}
 
 MailSend = Callable[[dict], Awaitable[str]]
 """``send(message)``: the accepted message's id. Raises when the message is refused."""
+
+#: The Worker var that says whether this deployment sends email, and the one value that
+#: means it does. Vars are not inherited by a wrangler environment, so a deployment that
+#: does not state the var sends nothing.
+OUTBOUND_MAIL = "OUTBOUND_MAIL"
+MAIL_ON = "on"
+
+
+def sender_for(setting: str | None, binding_send: Callable[[], MailSend | None]) -> MailSend | None:
+    """The send this deployment's emails go through, or ``None`` when it sends none.
+
+    ``setting`` is the ``OUTBOUND_MAIL`` var as read; ``binding_send`` makes the send over
+    the ``send_email`` binding. It is called only when ``setting`` is exactly ``on``: a
+    missing var, ``off``, or any other spelling leaves the binding untouched, whatever
+    address a row of the database holds. Nothing stored can change the answer."""
+    if setting != MAIL_ON:
+        return None
+    return binding_send()
+
 
 #: The failure text is kept whole up to this many characters, to bound what is stored.
 FAILURE_MAX = 2000
