@@ -29,5 +29,29 @@
   // site-shell's compose() (akshaydev17-portfolio-apps/site-themes, shell/). site-shell must
   // be deployed before this binding is, or this deploy fails. worker.js fails
   // open: if site-shell is down, the page is served exactly as built.
-  "services": [{ "binding": "SHELL", "service": "site-shell" }]
+  "services": [{ "binding": "SHELL", "service": "site-shell" }],
+
+  "env": {
+    // The pre-prod twin: Worker quiz-app-frontend-preprod (wrangler appends the
+    // environment's name), deployed with `--env preprod`. It answers only at
+    // preprod.akshayprabhakant.com/quiz*, the live path on the pre-prod host, behind the
+    // one Cloudflare Access app that covers that whole hostname. No route on the live
+    // host, no site-wide path and no other app's route (docs/adr/0036).
+    //
+    // Wrangler copies routes, workers_dev, preview_urls and triggers from the top level
+    // into an environment that does not state them, and copies no binding. So each is
+    // stated here; `portfolio-app check-env` (ci.yml, deploy.yml) refuses this file if one
+    // goes missing. main, compatibility_date and assets are inherited: the twin serves the
+    // same build.
+    "preprod": {
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [
+        { "pattern": "preprod.akshayprabhakant.com/quiz*", "zone_name": "akshayprabhakant.com" }
+      ],
+      // The Worker has no cron; stated so none is ever inherited.
+      "triggers": { "crons": [] },
+      "services": [{ "binding": "SHELL", "service": "site-shell-preprod" }]
+    }
+  }
 }

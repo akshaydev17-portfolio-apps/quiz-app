@@ -1,0 +1,36 @@
+// What this app tells the portfolio-app tool about its pre-prod copy of the live database.
+//
+// A pre-prod copy holds nobody's stored email address but the owner's. The tool does the
+// part it can and proves it, preprod/after-seed.sql does the part it cannot, and the tool's
+// scan of every other column then fails the copy, and empties it, if an address is left
+// anywhere. docs/adr/0036 has the reasons and the whole list of columns.
+//
+// One contact column is declared, `evaluation_calls.user_email`: the tool keeps a row that
+// holds the owner's address and gives every other row `user-<id>@preprod.invalid`, built
+// from that row's `id`, then proves it.
+//
+// Three more columns hold the same address and are NOT declared here, on purpose:
+// `users.email`, `attempts.user_email` and `quiz_sets.created_by`. The address is the users
+// table's primary key, the other two are foreign keys to it, and the tool replaces each
+// column from its own row's id, which a key that three tables share cannot survive: D1
+// refuses the statement. preprod/after-seed.sql replaces those three together. The scan
+// covers them like any other column.
+//
+// The free-text entries are the columns that hold what a person typed, or an error text that
+// may name a recipient: an address inside the text becomes `redacted@preprod.invalid` and the
+// rest of the text stays.
+//
+// A migration that adds a column for an address, or for text a person types, adds it here in
+// the same pull request; an entry is removed only after the release that drops its column
+// from live.
+{
+  "quiz-app": [
+    { "table": "evaluation_calls", "column": "user_email", "id": "id" },
+    { "table": "users", "column": "display_name", "freeText": "the name a person typed for themselves, which may be their address" },
+    { "table": "attempt_text_answers", "column": "body", "freeText": "what a quiz's taker typed as a written answer" },
+    { "table": "attempt_text_marks", "column": "feedback", "freeText": "the evaluator's feedback on a written answer, which may quote the answer" },
+    { "table": "attempt_text_marks", "column": "feedback_full", "freeText": "the evaluator's whole feedback on a written answer, which may quote the answer" },
+    { "table": "marking_alerts", "column": "failure", "freeText": "the exact text of a refused alert email, which may name its recipient" },
+    { "table": "scheduled_test_alert", "column": "error", "freeText": "the exact text of a refused test email, which may name its recipient" }
+  ]
+}

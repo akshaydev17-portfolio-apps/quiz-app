@@ -69,10 +69,16 @@
 	// placeholder with a default in code (composition.settings_from): the daily
 	// evaluation limits (attempts evaluated, one unit each, per UTC day) and the cap
 	// prefilled for a new evaluator entry. Change them here and deploy.
+	// OUTBOUND_MAIL is not one of those numbers: it is what lets this deployment send
+	// email at all. The Worker sends only when it reads exactly "on" (quiz_app/mail.py,
+	// `sender_for`); any other value, or none, and no message is handed to the binding.
+	// The live Worker says "on" here. Vars are not inherited by an environment, so a
+	// deployment that does not say it sends nothing (docs/adr/0036).
 	"vars": {
 		"EVAL_USER_DAILY_LIMIT": "20",
 		"EVAL_GLOBAL_DAILY_LIMIT": "300",
-		"EVAL_DEFAULT_MONTHLY_CAP_USD": "5"
+		"EVAL_DEFAULT_MONTHLY_CAP_USD": "5",
+		"OUTBOUND_MAIL": "on"
 	},
 	// Lets `wrangler dev` simulate an authenticated Access identity, so
 	// CloudflareAccessIdentity can be exercised locally without a login flow.
@@ -84,6 +90,78 @@
 			"aud": "quiz-app",
 			"identity": {
 				"email": "you@example.com"
+			}
+		}
+	},
+	"env": {
+		// The pre-prod twin: Worker quiz-app-backend-preprod (wrangler appends the
+		// environment's name), deployed with `--env preprod`. It answers only at
+		// preprod.akshayprabhakant.com/quiz/api/*, behind the one Cloudflare Access app
+		// that covers that whole hostname, and reads and writes only the database
+		// quiz-app-preprod (docs/adr/0036).
+		//
+		// Wrangler copies routes, workers_dev, preview_urls and triggers from the top
+		// level into an environment that does not state them, and copies no binding and
+		// no var. So each is stated here; `portfolio-app check-env` (ci.yml, deploy.yml)
+		// refuses this file if one goes missing, if the database is not the live name
+		// plus `-preprod`, or if its id is the live one.
+		"preprod": {
+			"workers_dev": false,
+			"preview_urls": false,
+			"routes": [
+				{
+					"pattern": "preprod.akshayprabhakant.com/quiz/api/*",
+					"zone_name": "akshayprabhakant.com"
+				}
+			],
+			// The every-minute job runs in pre-prod too: marking a written answer after
+			// the first 30 seconds is this job and nothing else, so without it a written
+			// answer on pre-prod would wait for ever. What it can reach outside the
+			// system from there: no email (OUTBOUND_MAIL and the binding below), and no
+			// model call with a copied key, since a copy holds no evaluator key
+			// (preprod/after-seed.sql). check-env is told so with `allow-cron`.
+			"triggers": {
+				"crons": [
+					"* * * * *"
+				]
+			},
+			"d1_databases": [
+				{
+					"binding": "DB",
+					"database_name": "quiz-app-preprod",
+					// `portfolio-app bootstrap --env preprod --apply` creates the database
+					// and writes its id over this marker. Not a secret. check-env refuses
+					// the marker, so nothing deploys before the id is here.
+					"database_id": "REPLACE_AFTER_d1_create"
+				},
+				{
+					"binding": "quiz_app",
+					"database_name": "quiz-app-preprod",
+					"database_id": "REPLACE_AFTER_d1_create"
+				}
+			],
+			// Pre-prod sends no email. The binding is restated because check-env wants
+			// every live binding restated, and it is limited to one destination that
+			// cannot exist: `.invalid` is a reserved name (RFC 2606). Cloudflare refuses
+			// a send to any other recipient (E_RECIPIENT_NOT_ALLOWED), whatever address
+			// a row of the database holds. That is the second lock; the first is
+			// OUTBOUND_MAIL below, which stops the Worker before it reaches the binding.
+			"send_email": [
+				{
+					"name": "EMAIL",
+					"allowed_sender_addresses": [
+						"quiz-alerts@akshayprabhakant.com"
+					],
+					"allowed_destination_addresses": [
+						"nobody@preprod.invalid"
+					]
+				}
+			],
+			"vars": {
+				"EVAL_USER_DAILY_LIMIT": "20",
+				"EVAL_GLOBAL_DAILY_LIMIT": "300",
+				"EVAL_DEFAULT_MONTHLY_CAP_USD": "5",
+				"OUTBOUND_MAIL": "off"
 			}
 		}
 	}
