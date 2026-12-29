@@ -1,0 +1,47 @@
+name: Release
+
+# Releases the Quiz Room: promotes one commit from pre-prod to the live site.
+#
+#   gh workflow run release.yml --ref main -f sha=<full commit sha>
+#
+# Started by hand, and only on the owner's word for that release: nothing starts it
+# automatically, and a green pre-prod only means the commit may be released.
+#
+# The commit is the one pre-prod is running: `portfolio-app status --env preprod` prints
+# it, and so does the pre-prod deploy job of the merge (the step "Cloudflare must say both
+# Workers are running this commit"). Any other commit is refused. deploy.yml checks out
+# exactly that commit and, for `production`, runs the release gate before it runs any file
+# of it. The gate passes only when the commit is on main, GitHub's newest preprod
+# deployment of it succeeded, and Cloudflare says quiz-app-backend-preprod and
+# quiz-app-frontend-preprod are running it now. deploy.yml then checks the live sign-in
+# layout, builds the frontend, bundles the API Worker, applies the commit's pending
+# migrations to the live database quiz-app (the restore point is printed first), deploys
+# the API Worker and then the frontend Worker tagged with the sha, and requires Cloudflare
+# to read the sha back from both.
+#
+# Nothing else deploys the live Workers or writes the live database: a merge to main
+# reaches pre-prod only, and a manual run of deploy.yml offers pre-prod only
+# (docs/adr/0036-pre-prod-and-release.md).
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'The full 40-character sha of the commit to release: the one pre-prod is running'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  production:
+    # What deploy.yml's job asks for; a called workflow gets no more than this.
+    permissions:
+      contents: read
+      deployments: read
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: production
+      sha: ${{ inputs.sha }}
+    secrets: inherit

@@ -591,7 +591,8 @@ quiz-app/
 ├── frontend/       Next.js static export + worker.js + wrangler.jsonc
 ├── design/         sparks.html, mockups
 ├── docs/design.md  this file
-└── .github/workflows/ci.yml   (copy the archive's: tests, then deploy both Workers)
+├── preprod/        what the pre-prod copy of the database keeps and replaces (ADR 0036)
+└── .github/workflows/   tests, the pre-prod deploy and the release (deploy.md §E)
 ```
 
 ## 7. Deploy checklist (once built)

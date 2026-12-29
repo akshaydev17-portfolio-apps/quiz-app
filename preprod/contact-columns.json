@@ -1,0 +1,74 @@
+// What this app tells the portfolio-app tool about its pre-prod copy of the live database.
+//
+// A pre-prod copy holds nobody's stored email address but the owner's. The tool does the
+// part it can and proves it, preprod/after-seed.sql does the part it cannot, and the tool's
+// scan of every other column then fails the copy, and empties it, if an address is left
+// anywhere. docs/adr/0036 has the reasons and the whole list of columns.
+//
+// One contact column is declared, `evaluation_calls.user_email`: the tool keeps a row that
+// holds the owner's address and gives every other row `user-<id>@preprod.invalid`, built
+// from that row's `id`, then proves it.
+//
+// Three more columns hold the same address and are NOT declared here, on purpose:
+// `users.email`, `attempts.user_email` and `quiz_sets.created_by`. The address is the users
+// table's primary key, the other two are foreign keys to it, and the tool replaces each
+// column from its own row's id, which a key that three tables share cannot survive: D1
+// refuses the statement. preprod/after-seed.sql replaces those three together. The scan
+// covers them like any other column.
+//
+// The free-text entries are every column that holds running text: what a person typed, what
+// the evaluator or a provider wrote back, an error text that may name a recipient, and the
+// quiz content an admin wrote. The tool redacts them: whatever is shaped like an address
+// inside the text becomes `redacted@preprod.invalid` and the rest of the text stays. In a
+// column with a CHECK on its length, a value with no room for that is replaced whole by
+// preprod/after-seed.sql first.
+//
+// The quiz content is declared although nobody's address belongs in it, because the scan
+// cannot tell an address from text that is merely shaped like one, and an undeclared column
+// that holds such text fails the copy. `recall@10` beside `sklearn.metrics` is shaped like
+// one; so is the id Cloudflare gives an accepted email (`message_id`). Declared, such a value
+// reads `redacted@preprod.invalid` in pre-prod, and the copy is made.
+//
+// .github/scripts/test_preprod_copy.py holds every text column of the schema to one of four
+// lists: the declared contact column, the three keyed columns, the free text below, or the
+// columns that hold no running text (ids, states, dates, names of models). So a migration
+// that adds a text column fails the tests until the column is put in one of them here, in
+// the same pull request; an entry is removed only after the release that drops its column
+// from live.
+{
+  "quiz-app": [
+    { "table": "evaluation_calls", "column": "user_email", "id": "id" },
+
+    { "table": "users", "column": "display_name", "freeText": "the name a person typed for themselves, which may be their address" },
+    { "table": "attempt_text_answers", "column": "body", "freeText": "what a quiz's taker typed as a written answer" },
+    { "table": "attempt_text_marks", "column": "feedback", "freeText": "the evaluator's feedback on a written answer, which may quote the answer" },
+    { "table": "attempt_text_marks", "column": "feedback_full", "freeText": "the evaluator's whole feedback on a written answer, which may quote the answer" },
+    { "table": "attempt_text_marks", "column": "reason", "freeText": "why an answer has no mark, which may quote a provider's error" },
+    { "table": "marking_alerts", "column": "failure", "freeText": "the exact text of a refused alert email, which may name its recipient" },
+    { "table": "marking_alerts", "column": "message_id", "freeText": "the id Cloudflare gave an accepted alert email, which is shaped like an address" },
+    { "table": "scheduled_test_alert", "column": "error", "freeText": "the exact text of a refused test email, which may name its recipient" },
+    { "table": "scheduled_test_alert", "column": "message_id", "freeText": "the id Cloudflare gave the accepted test email, which is shaped like an address" },
+    { "table": "evaluation_calls", "column": "rubric", "freeText": "the rubric a marking call was made with: a copy of quiz content an admin wrote" },
+    { "table": "evaluation_calls", "column": "outcome", "freeText": "how a marking call ended, which may quote a provider's error" },
+    { "table": "evaluation_endpoints", "column": "reason", "freeText": "why a model endpoint is paused, which may quote a provider's error" },
+
+    { "table": "topics", "column": "name", "freeText": "quiz content an admin wrote: a topic's name" },
+    { "table": "topics", "column": "description", "freeText": "quiz content an admin wrote: a topic's description" },
+    { "table": "subtopics", "column": "name", "freeText": "quiz content an admin wrote: a subtopic's name" },
+    { "table": "quiz_sets", "column": "title", "freeText": "quiz content an admin wrote: a set's title" },
+    { "table": "quiz_sets", "column": "description", "freeText": "quiz content an admin wrote: a set's description" },
+    { "table": "questions", "column": "prompt", "freeText": "quiz content an admin wrote: a question" },
+    { "table": "questions", "column": "explanation", "freeText": "quiz content an admin wrote: a question's explanation" },
+    { "table": "questions", "column": "model_answer", "freeText": "quiz content an admin wrote: a written question's model answer" },
+    { "table": "questions", "column": "key_points", "freeText": "quiz content an admin wrote: a written question's key points" },
+    { "table": "options", "column": "body", "freeText": "quiz content an admin wrote: an answer option" },
+    { "table": "attempts", "column": "topic_name", "freeText": "quiz content as an attempt froze it: the topic's name" },
+    { "table": "attempts", "column": "subtopic_name", "freeText": "quiz content as an attempt froze it: the subtopic's name" },
+    { "table": "attempts", "column": "title", "freeText": "quiz content as an attempt froze it: the set's title" },
+    { "table": "attempt_questions", "column": "prompt", "freeText": "quiz content as an attempt froze it: a question" },
+    { "table": "attempt_questions", "column": "explanation", "freeText": "quiz content as an attempt froze it: a question's explanation" },
+    { "table": "attempt_questions", "column": "model_answer", "freeText": "quiz content as an attempt froze it: a written question's model answer" },
+    { "table": "attempt_questions", "column": "key_points", "freeText": "quiz content as an attempt froze it: a written question's key points" },
+    { "table": "attempt_options", "column": "body", "freeText": "quiz content as an attempt froze it: an answer option" }
+  ]
+}

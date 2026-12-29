@@ -6,14 +6,16 @@ later with the owner's approval, opens a fixed list of pages to signed-out
 visitors. Sections A to G match the order you do them in; "Verify after first
 deploy" lists what only the real platform can prove.
 
-> **Precondition: do not push to `main` before completing §A to §C** (Access, D1
-> with its `database_id` committed, and the `ADMIN_EMAILS` secret), plus the
-> GitHub `production` environment of §E. CI deploys on every push to `main`. The
-> API job refuses to run while `backend/wrangler.jsonc` still holds the
-> `REPLACE_AFTER_d1_create` placeholder, the frontend job waits for the API job,
-> and both jobs refuse to deploy unless Cloudflare Access keeps every
-> signed-in path behind an Allow policy and any Bypass under `/quiz` to the
-> fixed public list of §A.8.
+> **Precondition: §A to §C come first** (Access, D1 with its `database_id`
+> committed, and the `ADMIN_EMAILS` secret), plus the GitHub `production`
+> environment of §E. A push to `main` deploys to **pre-prod** only
+> (`preprod.akshayprabhakant.com`, behind sign-in); the live site is deployed by
+> a release, which a person starts by hand (§E,
+> [ADR 0036](adr/0036-pre-prod-and-release.md)). A deploy of either refuses to
+> run while `backend/wrangler.jsonc` still holds the `REPLACE_AFTER_d1_create`
+> placeholder, and a release refuses to deploy unless Cloudflare Access keeps
+> every signed-in path behind an Allow policy and any Bypass under `/quiz` to
+> the fixed public list of §A.8.
 
 Topology (details in [design.md](design.md) §2 and §7):
 
@@ -80,9 +82,9 @@ copy desk.
    2. Move the bare `quiz` destination: remove it from `Quiz Room` (keep
       `quiz/*` and the `Invited solvers` policy as they are), then add it to
       `Quiz Room (public)`. Between the two edits no application covers
-      `/quiz`, so a deploy started then is refused. Re-run it afterwards.
+      `/quiz`, so a release started then is refused. Re-run it afterwards.
 
-   That list is the whole public surface. The deploy check (§E) refuses any
+   That list is the whole public surface. The Access check of a release (§E) refuses any
    Bypass application that reaches `/quiz` and holds anything else, so adding a
    public page means editing `PUBLIC_DESTINATIONS` in
    `.github/scripts/access_check.py` and ADR 0009 too. Each public destination
@@ -118,8 +120,8 @@ Paste the printed `database_id` into `backend/wrangler.jsonc` (replacing
 ../frontend/node_modules/.bin/wrangler d1 migrations apply quiz-app --remote
 ```
 
-CI repeats the `migrations apply` before every backend deploy; it is idempotent,
-so later migrations ship by adding a file under `backend/migrations/`.
+Later migrations ship by adding a file under `backend/migrations/`: a merge applies
+it to the pre-prod database, and a release applies it to this one (§E).
 
 ## C. Secrets: admin emails and the evaluator key storage
 
@@ -200,7 +202,7 @@ The numbers you have not settled yet are `vars` in `backend/wrangler.jsonc`, wit
 these defaults: `EVAL_USER_DAILY_LIMIT` (20 attempts evaluated per person per day,
 each one unit however many entries it tries), `EVAL_GLOBAL_DAILY_LIMIT` (300 for the
 site) and `EVAL_DEFAULT_MONTHLY_CAP_USD` (5, the cap prefilled for a new entry).
-Change them there and deploy.
+Change them there and deploy. `env.preprod` in the same file states its own values.
 
 Once a key and an entry exist, answers that waited are marked by themselves: saving
 a key, an entry or a cap makes them due, and the Worker's scheduled job marks up to
@@ -228,6 +230,10 @@ account make it work, both already done and neither in this repo:
 - `akshayprabhakant.com` is onboarded for **Email Sending** (its DNS records are live);
 - the account is on **Workers Paid**, where Cloudflare sends to any address. On the
   Workers Free plan it sends only to a **verified destination address** on the account.
+
+The Worker sends only where its `OUTBOUND_MAIL` var in the same file reads exactly `on`.
+The live Worker's does; pre-prod's is `off`, so pre-prod raises the banner and sends no
+email ([ADR 0036](adr/0036-pre-prod-and-release.md)).
 
 The one email the app sends is the alert to a quiz's taker when marking has stopped or an
 answer couldn't be marked
@@ -257,8 +263,9 @@ cd backend  && uv run pywrangler deploy
 cd frontend && npm run build && npx wrangler deploy
 ```
 
-Do this by hand once, or skip it and let CI do it (§E) on the first push to
-`main`. Never deploy before §A is done.
+That is the deploy by hand, to the live Workers. The usual path is §E: a merge
+deploys to pre-prod, and a release deploys the same commit to live. Never deploy
+before §A is done.
 
 A missing `ADMIN_EMAILS` does not fail the deploy: the Worker treats it as an
 empty list, so it deploys fine but nobody is an admin and `/quiz/admin` shows
@@ -285,7 +292,7 @@ does not run, the slot stays empty.
 binding, or `wrangler deploy` refuses ("Worker A declares a binding to Worker B,
 which does not yet exist").
 
-## E. CI (deploy on push)
+## E. CI, pre-prod and release
 
 In github.com/akshaydev17-portfolio-apps/quiz-app → Settings → Environments, create
 `production`, then add two **environment secrets**. GitHub secrets are per-repo
@@ -301,6 +308,10 @@ and cannot be copied across or read back, so both must be entered again:
   the archive's token also works if you still have its value, but Cloudflare shows
   a token only once.
 
+The `preprod` environment and its secrets are not entered by hand:
+`portfolio-app bootstrap --env preprod` made them, with the pre-prod Workers and
+database ([ADR 0036](adr/0036-pre-prod-and-release.md)).
+
 `.github/workflows/ci.yml` runs the tests on every push and pull request,
 including the export tests (`npm run test:export`: no bundled theme, the picker
 element, tokens only in the fallback), the site-shell contract: the static export
@@ -311,19 +322,48 @@ the masthead after hydration and after a client-side navigation, and each unboun
 page in Classic Light (`npm run test:hydration`), and every page type, filled from
 fixtures, laying out at exactly the phone's width at 360, 390 and 412 px in both
 themes, with the results score on one line and History not scrolling sideways at 320
-and 390 px (`npm run test:overflow`). On
-`main`, after the tests pass, two jobs run under `environment: production`:
-**Deploy API** (Access check, secrets check, D1 reachability check,
-`d1 migrations apply`, `pywrangler deploy`, which also deploys the Worker's email
-binding and its cron trigger with the same token) and **Deploy Frontend** (Access
-check, `npm run build`, `wrangler deploy`). The Access check runs first in
-each job, right after checkout. Both jobs run the same script,
-`.github/scripts/access_check.py`; the test job runs its fixtures
-(`test_access_check.py`) on every push. It asks the Cloudflare API for the
-account's Access applications. For each path it judges the most specific
+and 390 px (`npm run test:overflow`). It also runs the portfolio-app tool's
+`check-env` (the pre-prod environment of both Worker configs shares nothing with
+the live Workers), both configs as wrangler resolves them (`npm run test:config`),
+the deploy's own helper tests (`.github/scripts/test_*.py`) and a dry-run bundle
+of both Workers for both environments.
+
+**A merge deploys to pre-prod, and only there.** On a push to `main`, after the
+tests pass, `ci.yml` calls `.github/workflows/deploy.yml` for the `preprod`
+environment: the Workers `quiz-app-backend-preprod` and
+`quiz-app-frontend-preprod` on `preprod.akshayprabhakant.com/quiz*`, with the
+database `quiz-app-preprod`, a copy of the live one in which nobody's email
+address is stored but the owner's. Pre-prod sends no email. The job checks the
+pre-prod sign-in, builds, copies and migrates the pre-prod database, deploys the
+API Worker (with its email binding and its cron trigger) and then the frontend
+Worker, has Cloudflare read the commit back from both, and smoke-checks the
+pre-prod pages (`.github/scripts/smoke.py`). The pre-prod Workers, database and
+GitHub environment were made once by `portfolio-app bootstrap --env preprod`.
+A manual run of `deploy.yml` on `main` deploys `main`'s head to pre-prod again;
+with `refresh` ticked it first replaces the pre-prod database with a fresh copy.
+
+**A release deploys to the live site**, and nothing else does:
+
+```sh
+gh workflow run release.yml --ref main -f sha=<the full sha pre-prod is running>
+```
+
+It is started by hand, on the owner's word for that release. `deploy.yml` then
+runs for `production`: the release gate first (the commit is on `main`, its
+newest pre-prod deployment succeeded, and both pre-prod Workers are running it
+now), then the Access check below, the D1 checks, the build, the commit's pending
+migrations on the live database, both deploys, and Cloudflare reading the commit
+back. Nothing is requested from the live site by the job (Cloudflare answers
+GitHub's runners with 403); its summary points at the manual checks of §F.
+[ADR 0036](adr/0036-pre-prod-and-release.md) has which job touches which database, and what only the first real run can show.
+
+**The Access check of a release.** Before anything is built or migrated, a
+release runs this repo's own script, `.github/scripts/access_check.py`; the
+test job runs the script's fixtures (`test_access_check.py`) on every push. The
+script asks the Cloudflare API for the account's Access applications. For each path it judges the most specific
 self-hosted application covering it, the one Cloudflare enforces: an exact
 destination beats a wildcard, and a longer wildcard prefix beats a shorter
-one. The job fails unless:
+one. The release fails unless:
 
 - every signed-in-only probe path (`/quiz/set`, `/quiz/play`, `/quiz/results`,
   `/quiz/history`, `/quiz/admin`, `/quiz/signin`, `/quiz/api/me`,
@@ -343,11 +383,13 @@ A token without
 permission. To add it, go to My Profile → API Tokens → **Edit** on the token →
 **+ Add more** → Account / Access: Apps and Policies / Read → **Continue to
 summary** → **Update token**. The token value, and so the GitHub secret, stay
-the same. The D1 check fails the job early if the token lacks D1
+the same. The D1 check fails a deploy early if the token lacks D1
 Edit, instead of letting the migration fail or silently do nothing behind a
 green tick.
 
 ## F. Verify
+
+After a release, on the live site, from a machine that is not a GitHub runner:
 
 - `curl -sI https://akshayprabhakant.com/quiz` and `…/quiz/api/me` both give a
   302 to Access. (After §A.8, `/quiz` gives a 200 and `/quiz/api/me` still
@@ -423,7 +465,9 @@ Tests:
 cd backend  && for t in test/test_*.py; do uv run python $t || exit 1; done && uv run pytest -q
 # the plugin's MCP server, and its copy of the validator held to the backend's (docs/adr/0023)
 cd tools/server && uv run --frozen pytest -q
-cd frontend && npm run test:lib && npm run test:worker && npm run build:check
+cd frontend && npm run test:lib && npm run test:worker && npm run test:config && npm run build:check
+# the deploy's helpers: the Access rules, the smoke check, the workflows' rules, the pre-prod copy
+cd backend  && uv run python -B -m unittest discover -s ../.github/scripts -p 'test_*.py'
 
 # the export, then the Worker with the real site-shell (needs out/ and a checkout of akshaydev17-portfolio-apps/site-themes)
 cd frontend && NEXT_PUBLIC_API_BASE= npm run build && npm run test:export && SITE_THEMES_DIR=../../site-themes npm run test:shell

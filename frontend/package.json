@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "build:check": "NEXT_DIST_DIR=.next-build next build",
+    "test:config": "node --test config.test.mjs",
     "test:lib": "node --experimental-strip-types --test lib/*.test.ts",
     "test:worker": "node --test worker.test.mjs",
     "test:export": "node --test export.test.mjs",

@@ -301,7 +301,8 @@ class BackgroundMarkingTest(unittest.IsolatedAsyncioTestCase):
         self.db = fresh_db()
         self.handed: list = []
         self.worker = entry.Default()
-        self.worker.env = types.SimpleNamespace(DB=self.db, ADMIN_EMAILS=self.ADMIN)
+        # OUTBOUND_MAIL as the live Worker's config states it: this deployment sends.
+        self.worker.env = types.SimpleNamespace(DB=self.db, ADMIN_EMAILS=self.ADMIN, OUTBOUND_MAIL="on")
         self.worker.ctx = types.SimpleNamespace(access=Access(), waitUntil=self.handed.append)
         await self.send("GET", "/me")
         clock = SystemClock()
@@ -389,7 +390,7 @@ class BackgroundMarkingTest(unittest.IsolatedAsyncioTestCase):
         from test_marking_parallel import CountingD1
 
         counted = CountingD1(self.db)
-        self.worker.env = types.SimpleNamespace(DB=counted, ADMIN_EMAILS=self.ADMIN)
+        self.worker.env = types.SimpleNamespace(DB=counted, ADMIN_EMAILS=self.ADMIN, OUTBOUND_MAIL="on")
         before = self.db._conn.total_changes
         await self.worker.scheduled(types.SimpleNamespace(cron="* * * * *"), self.worker.env, self.worker.ctx)
         # Marking's one read, and the alerts' one (ADR 0033).

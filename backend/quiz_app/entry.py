@@ -10,7 +10,9 @@ the written answers that are due for marking (ADR 0030), followed by the alerts 
 due to their takers (ADR 0033).
 https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/
 
-The Worker sends those alerts' emails itself through its ``send_email`` binding, ``EMAIL``.
+The Worker sends those alerts' emails itself through its ``send_email`` binding, ``EMAIL``,
+and only where its ``OUTBOUND_MAIL`` var says ``on`` (``mail.sender_for``): the live Worker
+does, the pre-prod one does not (ADR 0036).
 ``mail_templates`` is imported here, at start, so that loading Jinja and compiling the
 templates is not paid inside the scheduled run that sends (ADR 0027).
 
@@ -30,6 +32,7 @@ from .api import decode_body, response_headers
 from .auth import CloudflareAccessIdentity, parse_emails, request_path
 from .composition import build_api, settings_from
 from .keycipher import MASTER_KEY_SECRET, master_key
+from .mail import OUTBOUND_MAIL, sender_for
 
 
 def _response(status: int, body: dict | None, extra: dict[str, str] | None = None) -> Response:
@@ -77,7 +80,7 @@ class Default(WorkerEntrypoint):
             send=worker_send,
             settings=settings_from(lambda name: _setting(self.env, name)),
             after=after,
-            mail=worker_mail(self.env),
+            mail=sender_for(_setting(self.env, OUTBOUND_MAIL), lambda: worker_mail(self.env)),
         )
 
     def _after_response(self):

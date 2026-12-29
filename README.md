@@ -147,8 +147,9 @@ the marking sweep once a minute, as the deployed Worker's cron trigger does.
 ## Deploy
 
 Per [`docs/deploy.md`](docs/deploy.md): Cloudflare Access first, then D1, then
-`ADMIN_EMAILS`. CI deploys on every push to `main`, so **do not push to `main`
-before §A–C are complete**.
+`ADMIN_EMAILS`. A push to `main` deploys to pre-prod only
+(`preprod.akshayprabhakant.com`, behind sign-in); the live site is deployed by a
+release, started by hand ([ADR 0036](docs/adr/0036-pre-prod-and-release.md)).
 
 ## Stack
 
