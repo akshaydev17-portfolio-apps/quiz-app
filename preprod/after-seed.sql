@@ -7,6 +7,9 @@
 -- preprod.invalid fails the copy, and the tool empties the database again. So nothing here
 -- is trusted: what it leaves is checked.
 --
+-- The numbers in section 3 are the schema's own length limits and the length the tool's
+-- placeholder adds: none is a figure about the data.
+--
 -- Each statement leaves every foreign key satisfied, so the file is right whether D1 runs it
 -- as one transaction or statement by statement.
 
@@ -62,3 +65,24 @@ DELETE FROM users
 WHERE email NOT LIKE '%@preprod.invalid'
   AND lower(trim(email)) NOT IN (
     SELECT lower(trim(user_email)) FROM evaluation_calls WHERE user_email NOT LIKE '%@preprod.invalid');
+
+-- 3. No text the tool's redaction would make too long for its column.
+--
+-- After this file the tool puts redacted@preprod.invalid, 24 characters, in the place of
+-- whatever is shaped like an address inside a free-text column. The shortest thing it
+-- replaces is a@b, and it may keep one character of an escape before it, so a value grows by
+-- at most 22 characters for each @ in it. Three of those columns have a CHECK on their length,
+-- and a value that would outgrow it fails the whole copy.
+--
+-- Such a value becomes the placeholder whole, which is what the tool itself writes when it
+-- cannot redact a part. It is not cut to fit: a cut could end inside an address and leave a
+-- piece of it that the scan no longer knows for one. A value with no @ is never touched.
+
+UPDATE users SET display_name = 'redacted@preprod.invalid'
+WHERE length(trim(display_name)) + 22 * (length(display_name) - length(replace(display_name, '@', ''))) > 60;
+
+UPDATE attempt_text_answers SET body = 'redacted@preprod.invalid'
+WHERE length(body) + 22 * (length(body) - length(replace(body, '@', ''))) > 10000;
+
+UPDATE attempt_text_marks SET feedback = 'redacted@preprod.invalid'
+WHERE length(feedback) + 22 * (length(feedback) - length(replace(feedback, '@', ''))) > 400;

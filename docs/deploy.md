@@ -350,13 +350,11 @@ newest pre-prod deployment succeeded, and both pre-prod Workers are running it
 now), then the Access check below, the D1 checks, the build, the commit's pending
 migrations on the live database, both deploys, and Cloudflare reading the commit
 back. Nothing is requested from the live site by the job (Cloudflare answers
-GitHub's runners with 403); its summary gives the command to run from another
-machine. [ADR 0036](adr/0036-pre-prod-and-release.md) has which job touches
-which database, and what only the first real run can show.
+GitHub's runners with 403); its summary points at the manual checks of §F.
+[ADR 0036](adr/0036-pre-prod-and-release.md) has which job touches which database, and what only the first real run can show.
 
 **The Access check of a release.** Before anything is built or migrated, a
-release runs the tool's `check-access` and then this repo's own script,
-`.github/scripts/access_check.py`, on the same paths, and must pass both; the
+release runs this repo's own script, `.github/scripts/access_check.py`; the
 test job runs the script's fixtures (`test_access_check.py`) on every push. The
 script asks the Cloudflare API for the account's Access applications. For each path it judges the most specific
 self-hosted application covering it, the one Cloudflare enforces: an exact
@@ -387,9 +385,7 @@ green tick.
 
 ## F. Verify
 
-After a release, on the live site (or `python3 .github/scripts/smoke.py
-https://akshayprabhakant.com --host live` from a machine that is not a GitHub
-runner):
+After a release, on the live site, from a machine that is not a GitHub runner:
 
 - `curl -sI https://akshayprabhakant.com/quiz` and `…/quiz/api/me` both give a
   302 to Access. (After §A.8, `/quiz` gives a 200 and `/quiz/api/me` still

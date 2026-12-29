@@ -114,7 +114,7 @@ Every check the old workflow made is still made, in `deploy.yml`:
 | the old `ci.yml` | now |
 |---|---|
 | `test_access_check.py` in the test job | the same file, run with the other deploy helper tests in the test job |
-| `access_check.py` before each of the two production deploy jobs | the same script, unchanged, before anything is built or migrated in a production run; and before it the tool's `check-access --env production`, given the same two lists of paths (a test holds the step to the script's lists). A release must pass both |
+| `access_check.py` before each of the two production deploy jobs | the same script, unchanged, before anything is built or migrated in a production run |
 | "Check the D1 database_id is set" | the same grep, in every run; `check-env` also refuses the tool's marker in `env.preprod` |
 | "Check the deployment secrets exist" | the Guard, which also requires the service token for pre-prod |
 | "Check the token can reach D1" | the same request, in every run, before anything is copied or migrated |
@@ -123,11 +123,6 @@ Every check the old workflow made is still made, in `deploy.yml`:
 For pre-prod the sign-in check is the tool's `check-access --env preprod`: one Access app
 guards the whole pre-prod hostname with the sign-in policy and has no Bypass. This repo's
 own script is about the live host's layout and is not run for pre-prod.
-
-The tool's production rules were run on the three layouts this repo's fixtures hold (today's,
-and the two steps of ADR 0009's change): all three pass, and a layout with a site-wide
-Bypass, or with no app on `/quiz`, is refused. That shows the two checks agree on those five
-layouts, not that they are the same check; both run.
 
 ### Pre-prod sends no email
 
@@ -152,7 +147,8 @@ Why off and not "to the owner": the owner's address would have to be written int
 `backend/wrangler.jsonc`, in a public repository, and the binding alone would not make it
 safe: a binding limited to the owner refuses the other recipients, but each refusal is
 still an attempt to send to a person in the copy, recorded as that person's failed alert.
-Turning pre-prod email on for the owner later needs three things, none of
+So an alert's email cannot be rehearsed on pre-prod: a change to it is first sent for real
+after a release. Turning pre-prod email on for the owner later needs three things, none of
 which is in this change: the owner's address in the committed config (or a change to the
 tool), a rule in the Worker that sends to that address only, and the results link in the
 email following the host (`mail_templates.RESULTS_URL` names the live host; no pre-prod
@@ -263,6 +259,13 @@ an address from text that is merely shaped like one, and an undeclared column th
 such text fails the copy: `recall@10` beside `sklearn.metrics` is shaped like one. Declared,
 such a value reads `redacted@preprod.invalid` on pre-prod and the copy is made. So a question
 on pre-prod can show that placeholder where live shows `recall@10`; live is not touched.
+
+Three of the free-text columns have a CHECK on their length: `users.display_name` (60),
+`attempt_text_answers.body` (10,000) and `attempt_text_marks.feedback` (400). The redaction
+adds at most 22 characters for each `@`, and a value that outgrew its CHECK would fail the
+whole copy. So `after-seed.sql` first replaces a value with no room for that by
+`redacted@preprod.invalid` whole, as the tool does with a value it cannot redact in part. It
+is not cut to fit: a cut inside an address would leave a piece the scan does not recognise.
 
 Every other text column holds an id, a state from a fixed list, a date, a provider's or
 model's name, or an endpoint's URL. `test_preprod_copy.py` holds every text column of the
@@ -381,7 +384,9 @@ No real email was sent, to anyone, by any test; every address in a test is made 
   sets: every other person's address is gone from all four columns, a person's attempts and
   sets follow one placeholder, every row is still there, the owner's rows keep the owner's
   address, an owner with no marking call is replaced too, the keys are gone, a second run
-  changes nothing, and the SQL names no address and no number. It stands in for the tool's
+  changes nothing, and the result is the same for
+  another owner's address and other row ids. In each length-limited column, a value at or near
+  the limit that holds an address passes and leaves no part of it. It stands in for the tool's
   step before the hook with the tool's own statement, and says so.
 - **The tool's real `seed` and `migrate --env preprod`** (v6.0.0, wrangler 4.152.0) were run
   on this branch's config, migrations and `preprod/` files against a **local** D1 database of
@@ -391,15 +396,16 @@ No real email was sent, to anyone, by any test; every address in a test is made 
   the SQL (the scan names the three columns, the twin is emptied); with the three declared as
   Time Track declared its column (`UNIQUE constraint failed: users.email`); and with the quiz
   content and message ids undeclared (the scan names them). The script and its output are
-  kept with the task's records, outside the repo.
+  kept with the task's records, outside the repo. That run was before `after-seed.sql`
+  replaced text with no room for its redaction.
 - **`.github/scripts/test_workflows.py`** parses the three workflows and runs the Guard as
   bash: which trigger starts what; that no merge event passes the Guard for `production`;
   that the one step that writes the live database is `migrate` with `env: production` in a
   run started by hand, after the gate; one version of the tool on every line; the owner's
   address handed to the two copying steps and nothing else; `check-workers` before anything
-  is copied or migrated; both production sign-in checks on the script's own lists; no step
+  is copied or migrated; the sign-in check of each environment before anything is built; no step
   that sets a Worker var or secret.
-- **`.github/scripts/test_smoke.py`** runs the smoke check against a stand-in of each host
+- **`.github/scripts/test_smoke.py`** runs the smoke check against a stand-in of the pre-prod host
   with one thing broken at a time: it fails on each, never sends the token to another host,
   follows no redirect, prints no body.
 - `wrangler deploy --dry-run` and `pywrangler deploy --dry-run`, for the live Workers and
@@ -426,7 +432,6 @@ The tests show what the files say and what the code does with them. They do not 
   `"mail": "none"`.
 - That the service token passes the gate from a runner and is nobody to the API; that the
   pages are composed by `site-shell-preprod`.
-- **The first release**: the release gate on a real deployment record, the tool's
-  `check-access --env production` on the live layout as it is today, `migrate` on the live
+- **The first release**: the release gate on a real deployment record, `migrate` on the live
   database, and Cloudflare reading the sha back from the live Workers. Nothing is requested
-  from the live host by the job; its summary gives the command for a machine outside.
+  from the live host by the job; its summary points at the manual checks of docs/deploy.md §F.

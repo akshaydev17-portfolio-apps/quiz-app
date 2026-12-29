@@ -41,6 +41,9 @@ ADA, BOB, CAROL = 'ada@example.com', 'bob@example.com', 'carol@example.org'
 OTHERS = (ADA, BOB, CAROL)
 PLACEHOLDER = re.compile(r'^(user|taker)-\d+@preprod\.invalid$')
 ADDRESS = re.compile(r'[^\s@<>"\'(),;:]+@[^\s@<>"\'(),;:]+\.[^\s@<>"\'(),;:]+')
+# The declared free-text columns with a CHECK on their length, and that limit (migrations 0001, 0005, 0009).
+LIMITED = {('users', 'display_name'): 60, ('attempt_text_answers', 'body'): 10000, ('attempt_text_marks', 'feedback'): 400}
+REDACTED = 'redacted@preprod.invalid'
 # The three columns one address keys, parent first.
 KEYED = (('users', 'email'), ('attempts', 'user_email'), ('quiz_sets', 'created_by'))
 
@@ -51,42 +54,40 @@ def jsonc(path):
     return json.loads(re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', lambda found: found.group(0) if found.group(0).startswith('"') else '', text, flags=re.S))
 
 
-def sql_without_comments(path):
-    return '\n'.join(line.split('--', 1)[0] for line in path.read_text(encoding='utf-8').splitlines())
-
-
 class Copy:
     """A database at the live schema with made-up rows, as a copy holds them right after the import."""
 
-    def __init__(self, owner_has_a_call=True):
+    def __init__(self, owner_has_a_call=True, owner=OWNER, ids_from=0):
+        self.owner = owner
         self.db = sqlite3.connect(':memory:')
         self.db.row_factory = sqlite3.Row
         for migration in sorted(MIGRATIONS.glob('*.sql')):
             self.db.executescript(migration.read_text(encoding='utf-8'))
         self.db.execute('PRAGMA foreign_keys = ON')
         run = self.db.execute
-        for at, (email, name) in enumerate(((OWNER, 'Owner'), (ADA, 'Ada'), (BOB, BOB), (CAROL, None)), start=1):
-            run('INSERT INTO users (email, display_name, role, created_at) VALUES (?, ?, ?, ?)', (email, name, 'solver', at))
+        for at, (email, name) in enumerate(((owner, 'Owner'), (ADA, 'Ada'), (BOB, BOB), (CAROL, None)), start=1):
+            run('INSERT INTO users (rowid, email, display_name, role, created_at) VALUES (?, ?, ?, ?, ?)', (ids_from + at, email, name, 'solver', at))
         run("INSERT INTO topics (id, slug, name, created_at) VALUES (1, 'rag', 'RAG', 1)")
-        for sid, author in ((1, OWNER), (2, ADA), (3, CAROL)):
-            run('INSERT INTO quiz_sets (id, topic_id, seq, created_by, created_at, updated_at) VALUES (?, 1, ?, ?, 1, 1)', (sid, sid, author))
-        for aid, sid, taker, finished in (('att-owner', 1, OWNER, 20), ('att-owner-2', 2, OWNER, None), ('att-ada', 1, ADA, 20),
+        for sid, author in ((1, owner), (2, ADA), (3, CAROL)):
+            run('INSERT INTO quiz_sets (id, topic_id, seq, created_by, created_at, updated_at) VALUES (?, 1, ?, ?, 1, 1)', (ids_from + sid, sid, author))
+        for aid, sid, taker, finished in (('att-owner', 1, owner, 20), ('att-owner-2', 2, owner, None), ('att-ada', 1, ADA, 20),
                                           ('att-ada-2', 2, ADA, None), ('att-bob', 2, BOB, 20), ('att-carol', 3, CAROL, 20)):
             run("INSERT INTO attempts (id, set_id, user_email, topic_name, started_at, finished_at, status, subjective_marks) "
-                "VALUES (?, ?, ?, 'RAG', 10, ?, ?, 4)", (aid, sid, taker, finished, 'submitted' if finished else 'in_progress'))
+                "VALUES (?, ?, ?, 'RAG', 10, ?, ?, 4)", (aid, ids_from + sid, taker, finished, 'submitted' if finished else 'in_progress'))
         run("INSERT INTO attempt_questions (id, attempt_id, position, prompt, points, kind) VALUES (1, 'att-ada', 0, 'Explain', 4, 'subjective')")
         run("INSERT INTO attempt_text_answers (attempt_id, attempt_question_id, body, saved_at) VALUES ('att-ada', 1, ?, 15)", (f'ask {ADA} about it',))
+        run("INSERT INTO attempt_text_marks (attempt_id, attempt_question_id, status, max_marks, feedback) VALUES ('att-ada', 1, 'marked', 4, 'Good')")
         run("INSERT INTO marking_alerts (attempt_id, kind, noticed_at, seen_at, raised_at, mail, mail_at, message_id) "
             "VALUES ('att-owner', 'paused', 20, 21, 22, 'accepted', 23, '<0100018f-abc@akshayprabhakant.com>')")
-        run("INSERT INTO questions (id, set_id, position, prompt, kind) VALUES (1, 1, 0, 'What does recall@10 measure? See sklearn.metrics.', 'subjective')")
+        run("INSERT INTO questions (id, set_id, position, prompt, kind) VALUES (1, ?, 0, 'What does recall@10 measure? See sklearn.metrics.', 'subjective')", (ids_from + 1,))
         run("INSERT INTO evaluator_keys (id, provider, label, sealed_key, hint, created_at, updated_at) VALUES (1, 'p', 'main', 'SEALED', 'abcd', 1, 1)")
         run("INSERT INTO evaluator_entries (id, key_id, model, position, input_price_per_mtok, output_price_per_mtok, created_at, updated_at) "
             "VALUES (1, 1, 'm', 0, 1, 1, 1, 1)")
-        calls = [(2, ADA), (3, ADA), (4, BOB)] + ([(1, OWNER)] if owner_has_a_call else [])
+        calls = [(2, ADA), (3, ADA), (4, BOB)] + ([(1, owner)] if owner_has_a_call else [])
         for cid, who in calls:
             run("INSERT INTO evaluation_calls (id, token, entry_id, key_id, provider, model, attempt_id, user_email, trigger, day, month, "
                 "reserved_micros, rubric, created_at) VALUES (?, ?, 1, 1, 'p', 'm', NULL, ?, 'check', '2026-12-01', '2026-12', 0, '{}', 1)",
-                (cid, f't{cid}', who))
+                (ids_from + cid, f't{cid}', who))
         self.db.commit()
 
     def close(self):
@@ -98,7 +99,7 @@ class Copy:
         table, column, key = entry['table'], entry['column'], entry['id']
         placeholder = f"'user-' || \"{key}\" || '@preprod.invalid'"
         self.db.execute(f'UPDATE "{table}" SET "{column}" = {placeholder} WHERE "{column}" IS NOT NULL '
-                        f'AND lower(trim("{column}")) <> ? AND "{column}" IS NOT {placeholder}', (OWNER,))
+                        f'AND lower(trim("{column}")) <> ? AND "{column}" IS NOT {placeholder}', (self.owner,))
         self.db.commit()
 
     def after_seed(self):
@@ -110,6 +111,17 @@ class Copy:
         self.tool_replaces_the_declared_column()
         self.after_seed()
         return self
+
+    def write(self, table, column, value):
+        self.db.execute(f'UPDATE "{table}" SET "{column}" = ?', (value,))
+        self.db.commit()
+
+    def tool_redacts(self, table, column):
+        """STAND-IN for the tool's redaction after after-seed.sql: whatever has the parts of an address becomes the
+        placeholder, and an escape's letter before it stays. The column's CHECK decides whether the result may be stored."""
+        self.db.create_function('redacted', 1, lambda text: text and re.sub(r'(?<![\w.%+-])((?<=\\)[a-z])?[\w.%+-]*(?<=[\w.%+-])@[A-Za-z0-9][A-Za-z0-9.-]*', rf'\g<1>{REDACTED}', text))
+        self.db.execute(f'UPDATE "{table}" SET "{column}" = redacted("{column}")')
+        self.db.commit()
 
     def column(self, table, column):
         return [row[0] for row in self.db.execute(f'SELECT "{column}" FROM "{table}" ORDER BY rowid')]
@@ -241,19 +253,63 @@ class TheStoredKeys(Case):
         self.assertEqual(copy.count('evaluation_calls'), before.count('evaluation_calls'))
 
 
-class TheSqlItself(Case):
-    def test_it_names_no_address_and_no_row(self):
-        sql = sql_without_comments(AFTER_SEED)
-        # The one thing shaped like an address is the placeholder's ending, which the SQL writes and looks for.
-        self.assertEqual({address.lstrip('%') for address in ADDRESS.findall(sql)}, {'@preprod.invalid'})
-        self.assertNotIn('example', sql)
-        self.assertEqual(re.findall(r'\d', sql), [], 'after-seed.sql holds a number: a row id or a figure about the data')
-        self.assertEqual(set(re.findall(r"'([^']*)'", sql)), {'taker-', '@preprod.invalid', '%@preprod.invalid'})
+class TextAtItsColumnsLimit(Case):
+    """The redaction makes text longer, and a CHECK that refuses the longer text would fail the whole copy."""
 
-    def test_it_switches_no_check_off(self):
-        sql = sql_without_comments(AFTER_SEED).lower()
-        for word in ('pragma', 'defer', 'foreign_keys', 'ignore', 'replace into', 'drop ', 'alter '):
-            self.assertNotIn(word, sql)
+    def setUp(self):
+        self.one = self.copy()
+
+    def redacted(self, table, column, value):
+        copy = self.one
+        copy.write(table, column, value)  # the schema takes the value as it is: the live database may hold it
+        copy.seeded().tool_redacts(table, column)
+        (stored,) = set(copy.column(table, column))
+        return stored
+
+    def test_an_address_in_a_value_at_the_limit_neither_fails_the_copy_nor_stays_in_part(self):
+        for (table, column), limit in LIMITED.items():
+            for address in ('ada@example.com', 'a@b.co', 'recall@10 or sklearn.metrics', 'a@b.co ' * 3):
+                for length in range(limit - 30, limit + 1):
+                    room = length - len(address) - 1
+                    for value in (f'{"x" * room} {address}', f'{address} {"x" * room}', f'{"x" * (room // 2)} {address}{"y" * (room - room // 2)}'):
+                        with self.subTest(column=column, length=length, address=address):
+                            stored = self.redacted(table, column, value.strip())
+                            self.assertEqual(stored.replace(REDACTED, '').count('@'), 0, stored[-80:])
+                            self.assertNotIn('example', stored)
+
+    def test_text_with_room_for_its_redaction_is_kept(self):
+        for (table, column), limit in LIMITED.items():
+            value = 'x' * (limit - 22 - 5) + r' \n@b'  # the most one address can grow, to exactly the limit
+            stored = self.redacted(table, column, value)
+            self.assertEqual((len(stored), stored), (limit, 'x' * (limit - 27) + rf' \n{REDACTED}'), column)
+
+    def test_text_at_the_limit_with_no_address_is_kept(self):
+        for (table, column), limit in LIMITED.items():
+            self.assertEqual(self.redacted(table, column, 'x' * limit), 'x' * limit, column)
+
+
+class TheSqlItself(Case):
+    def test_it_does_the_same_whoever_the_owner_is_and_whatever_the_row_ids_are(self):
+        for owner in (OWNER, 'someone.else@example.net'):
+            for ids_from in (0, 7000):
+                with self.subTest(owner=owner, ids_from=ids_from):
+                    copy = self.copy(owner=owner, ids_from=ids_from).seeded()
+                    takers = dict(copy.db.execute('SELECT id, user_email FROM attempts').fetchall())
+                    authors = dict(copy.db.execute('SELECT seq, created_by FROM quiz_sets').fetchall())
+                    self.assertEqual((takers['att-owner'], takers['att-owner-2'], authors[1]), (owner,) * 3)
+                    self.assertEqual((takers['att-ada'], takers['att-carol']), (takers['att-ada-2'], authors[3]))
+                    self.assertEqual(takers['att-ada'], authors[2])
+                    self.assertEqual(len({takers['att-ada'], takers['att-bob'], takers['att-carol']}), 3)
+                    for table, column in KEYED:
+                        for value in copy.column(table, column):
+                            self.assertTrue(value == owner or PLACEHOLDER.match(value), f'{table}.{column} holds {value}')
+                    self.assertEqual((copy.count('evaluator_keys'), copy.count('evaluator_entries')), (0, 0))
+                    self.assertEqual(copy.db.execute('PRAGMA foreign_key_check').fetchall(), [])
+
+    def test_the_database_still_enforces_its_checks_afterwards(self):
+        copy = self.copy().seeded()
+        self.assertEqual(copy.db.execute('PRAGMA foreign_keys').fetchone()[0], 1)
+        self.assertEqual(copy.db.execute('PRAGMA ignore_check_constraints').fetchone()[0], 0)
 
     def test_running_it_again_changes_nothing(self):
         copy = self.copy().seeded()
@@ -293,10 +349,6 @@ class TheDeclaration(Case):
         named_so = {(table, column) for table, columns in self.schema().items() for column in columns if re.search(r'e?mail|address|created_by', column, re.I)}
         holds_no_address = {('marking_alerts', 'mail'), ('marking_alerts', 'mail_at')}  # what became of an alert's email, and when
         self.assertEqual(named_so - holds_no_address, declared | set(KEYED))
-        sql = sql_without_comments(AFTER_SEED)
-        for table, column in KEYED:
-            self.assertRegex(sql, rf'\b{table}\b')
-            self.assertRegex(sql, rf'\b{column}\b')
 
     # Text columns that hold no running text: ids, states and kinds from a fixed list, dates,
     # the names of providers and models, a model endpoint's URL, tokens the app made.
@@ -335,7 +387,10 @@ class TheDeclaration(Case):
         for one, other in ((a, b) for i, a in enumerate(lists) for b in lists[i + 1:]):
             self.assertEqual(one & other, set(), 'a column in two lists')
         for table in self.EMPTIED:
-            self.assertRegex(sql_without_comments(AFTER_SEED), rf'DELETE FROM {table};')
+            self.assertGreater(copy.count(table), 0, table)
+        copy.seeded()
+        for table in self.EMPTIED:
+            self.assertEqual(copy.count(table), 0, table)
 
     def test_no_free_text_column_is_one_the_tool_cannot_redact(self):
         # The tool refuses a free-text entry on a column under a UNIQUE constraint or a generated one.

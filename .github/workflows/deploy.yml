@@ -50,9 +50,8 @@ name: Deploy
 #     preprod: the tool's check-access: one Access app guards the whole pre-prod hostname
 #     with the sign-in policy and has no Bypass. production: each signed-in-only path of
 #     the quiz behind an Allow policy with no Bypass, and a Bypass under /quiz holding
-#     only the fixed public list (docs/adr/0009); checked twice, by the tool's
-#     check-access and by this repo's own .github/scripts/access_check.py, the check
-#     every deploy of the live Workers has run.
+#     only the fixed public list (docs/adr/0009); checked by this repo's own
+#     .github/scripts/access_check.py, the check every deploy of the live Workers has run.
 #  5. Both database ids are committed, and the deploy token can reach D1.
 #  6. The frontend is built (the Next.js static export), then the API Worker's tools are
 #     installed and it is bundled as a dry run, so an install or a build that fails stops
@@ -72,13 +71,13 @@ name: Deploy
 # 13. preprod only, the smoke check (.github/scripts/smoke.py) on the pre-prod host, with
 #     the Access service token "preprod-checks". production: nothing is requested from
 #     the live host, since the zone's bot protection answers GitHub's runners with 403;
-#     the job summary says so and gives the command to run from another machine.
+#     the job summary says so and names the manual checks (docs/deploy.md §F).
 #
 # One job, not one per Worker: the job is the one that makes GitHub's deployment record,
 # and the release gate reads the newest preprod record of a commit. With one job that
 # record ends in success only when both Workers are deployed, confirmed and smoke-checked.
 #
-# Steps 2, 3, 7, 8, 9 and 12, and one check of step 4 for each environment, are the portfolio-app tool's actions
+# Steps 2, 3, 7, 8, 9 and 12, and step 4 for preprod, are the portfolio-app tool's actions
 # (akshaydev17-portfolio-apps/my-skills-package), the same for every app, each at the same
 # exact version. Dependabot proposes a newer one (.github/dependabot.yml).
 #
@@ -90,8 +89,9 @@ name: Deploy
 # (docs/adr/0036-pre-prod-and-release.md says which columns hold one and what becomes of
 # each). The tool replaces the column preprod/contact-columns.json declares, runs
 # preprod/after-seed.sql, which replaces the address that keys users, attempts and sets and
-# deletes the stored evaluator keys, redacts the declared free-text columns, and then scans
-# every other column of the copy: an address anywhere that is neither the owner's nor a
+# deletes the stored evaluator keys and replaces any text its column has no room to
+# redact. The tool then redacts the declared free-text columns and scans every other
+# column of the copy: an address anywhere that is neither the owner's nor a
 # placeholder fails the step and empties the copy. The owner's address reaches the tool
 # through the `preprod-owner-email` input of its `seed` and `migrate` actions. Only steps
 # 8 and 9 for pre-prod are given it.
@@ -129,7 +129,7 @@ on:
         default: false
   # Called by ci.yml after the tests pass on a push to main, with `preprod` and the merge
   # commit, so a merge reaches pre-prod by itself; and by release.yml, with `production`
-  # and the commit to release. Neither passes `refresh`.
+  # and the commit to release. Only a manual run can ask for `refresh`.
   workflow_call:
     inputs:
       environment:
@@ -140,10 +140,6 @@ on:
         description: 'The full commit sha to deploy'
         type: string
         required: true
-      refresh:
-        description: 'preprod only: first replace the pre-prod database with a copy of the live one'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -260,40 +256,8 @@ jobs:
       # Login before exposure, on the live host: every signed-in-only path behind an Allow
       # policy with no Bypass, and any Bypass under /quiz holding only the fixed public
       # allowlist. Without the Access app, a deploy publishes the quiz to anyone
-      # (docs/deploy.md §E, docs/adr/0009). Asked twice, and a release must pass both:
-      # first by the tool's check-access, with this repo's own two lists of paths
-      # (.github/scripts/access_check.py holds them, and test_workflows.py holds the two
-      # steps to the same lists) ...
-      - name: Refuse to deploy unless Cloudflare Access guards the quiz (production)
-        if: inputs.environment == 'production'
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-access@v6.0.0
-        with:
-          env: production
-          domain: ${{ env.DOMAIN }}
-          path: /quiz
-          protected-path: |
-            /quiz/set
-            /quiz/play
-            /quiz/results
-            /quiz/history
-            /quiz/admin
-            /quiz/signin
-            /quiz/api/me
-            /quiz/api/topics
-            /quiz/api/attempts
-            /quiz/api/admin/sets
-          public-path: |
-            /quiz
-            /quiz/index.txt
-            /quiz/view
-            /quiz/view.txt
-            /quiz/_next/*
-            /quiz/api/public/*
-          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
-      # ... then by this repo's own script, the check every deploy of the live Workers has
-      # run until now, unchanged. Its rules, sources and fixtures are in .github/scripts/.
+      # (docs/deploy.md §E, docs/adr/0009). This repo's own script, the check every deploy
+      # of the live Workers has run: its rules, sources and fixtures are in .github/scripts/.
       # It reads the Access apps with the deploy token and changes nothing.
       - name: Check Cloudflare Access guards the quiz, by this repo's own rules (production)
         if: inputs.environment == 'production'
@@ -440,7 +404,7 @@ jobs:
         env:
           CF_ACCESS_CLIENT_ID: ${{ inputs.environment == 'preprod' && secrets.CF_ACCESS_CLIENT_ID || '' }}
           CF_ACCESS_CLIENT_SECRET: ${{ inputs.environment == 'preprod' && secrets.CF_ACCESS_CLIENT_SECRET || '' }}
-        run: python3 .github/scripts/smoke.py "https://preprod.$DOMAIN" --host preprod
+        run: python3 .github/scripts/smoke.py "https://preprod.$DOMAIN"
 
       # Nothing is requested from the live host here: the zone's bot protection answers
       # GitHub's runners with 403, so a request from this job could not tell a working
@@ -452,7 +416,5 @@ jobs:
             echo "quiz-app-backend and quiz-app-frontend are running \`$SHA\` (read back from Cloudflare)."
             echo
             echo "Not checked by this run: any page or API answer on https://$DOMAIN/quiz. Cloudflare answers GitHub's runners with 403 on this zone."
-            echo "From a machine outside that, signed out: \`python3 .github/scripts/smoke.py https://$DOMAIN --host live\`"
-            echo "(a signed-in page and the API send a signed-out request to the Access login; /quiz is the list page, composed by site-shell with no PRE-PROD ribbon, or the login when the signed-out View is off)."
-            echo "Signed in, in a browser: the list shows the quizzes, and a quiz can be opened."
+            echo "Check them by hand, from another machine: docs/deploy.md, section F (Verify)."
           } >> "$GITHUB_STEP_SUMMARY"

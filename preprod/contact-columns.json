@@ -19,7 +19,9 @@
 // The free-text entries are every column that holds running text: what a person typed, what
 // the evaluator or a provider wrote back, an error text that may name a recipient, and the
 // quiz content an admin wrote. The tool redacts them: whatever is shaped like an address
-// inside the text becomes `redacted@preprod.invalid` and the rest of the text stays.
+// inside the text becomes `redacted@preprod.invalid` and the rest of the text stays. In a
+// column with a CHECK on its length, a value with no room for that is replaced whole by
+// preprod/after-seed.sql first.
 //
 // The quiz content is declared although nobody's address belongs in it, because the scan
 // cannot tell an address from text that is merely shaped like one, and an undeclared column

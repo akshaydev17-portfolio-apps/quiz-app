@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
-"""Smoke-check a deployed Quiz Room at a base URL.
+"""Smoke-check the Quiz Room deployed on the pre-prod host.
 
-    python3 .github/scripts/smoke.py https://preprod.akshayprabhakant.com --host preprod
-    python3 .github/scripts/smoke.py https://akshayprabhakant.com --host live
+    python3 .github/scripts/smoke.py https://preprod.akshayprabhakant.com
 
-The two hosts sit behind different sign-in layouts, so the same requests have different
-right answers:
-
---host preprod: the whole hostname is behind one Cloudflare Access app, and the requests
-carry the service token "preprod-checks" (CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET),
-which passes it. deploy.yml runs this after every pre-prod deploy.
+The whole pre-prod hostname is behind one Cloudflare Access app, and the requests carry
+the service token "preprod-checks" (CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET), which
+passes it. deploy.yml runs this after every pre-prod deploy.
 
   1. /quiz answers 200 with the Quiz Room page, composed by site-shell-preprod (the
      x-site-shell header names this app, and the page carries the PRE-PROD ribbon);
@@ -23,19 +19,6 @@ which passes it. deploy.yml runs this after every pre-prod deploy.
      answers 200 with a JSON object holding a "topics" list: the API Worker read its
      database. Nothing of the answer is printed;
   6. /quizfoo, which the route quiz* also catches, is not answered with a Quiz Room page.
-
---host live: signed out, with no token (none is ever sent to the live host). GitHub's
-runners are answered 403 by the zone's bot protection, so this is for a machine outside
-it, after a release.
-
-  1. /quiz answers with the Quiz Room page, composed by the live site-shell (no PRE-PROD
-     ribbon), or sends the request to the Access login: which of the two depends on
-     whether the signed-out View is switched on in Access (docs/adr/0009), so both pass
-     and the line says which it was. When it is the page, the first script it links
-     must answer 200;
-  2. /quiz/play and /quiz/api/me send a signed-out request to the Access login, a
-     redirect to <team>.cloudflareaccess.com;
-  3. /quizfoo is not answered with a Quiz Room page.
 
 A new deployment is given --wait seconds (default 180) to start answering: until then the
 first page is asked again while it is not the page, and a later request while it is
@@ -153,19 +136,16 @@ def describe(res):
 TOKEN_NOT_ADMITTED = 'sent to the Access login: the service token is not set, is wrong, or is not admitted by the gate'
 
 
-def page_problem(res, host):
-    """Why an answer is not the composed Quiz Room page for this host, or None."""
+def page_problem(res):
+    """Why an answer is not the composed Quiz Room page of pre-prod, or None."""
     if at_login(res):
-        return TOKEN_NOT_ADMITTED if host == 'preprod' else 'sent to the Access login'
+        return TOKEN_NOT_ADMITTED
     if not is_page(res):
         return f'not the Quiz Room page ({describe(res)})'
     if SHELL_APP not in res.header('x-site-shell'):
         return f'not composed by site-shell (x-site-shell: {res.header("x-site-shell") or "none"})'
-    ribbon = bool(RIBBON.search(res.text))
-    if host == 'preprod' and not ribbon:
+    if not RIBBON.search(res.text):
         return 'composed without the PRE-PROD ribbon, so not by site-shell-preprod'
-    if host == 'live' and ribbon:
-        return 'carries the PRE-PROD ribbon, so the live page is composed by the pre-prod shell'
     return None
 
 
@@ -197,7 +177,7 @@ def public_list_problem(res):
     return None
 
 
-def run(client, host, wait=180, pause=5, log=print):
+def run(client, wait=180, pause=5, log=print):
     """Every check, in order. Returns the number that failed."""
     failed = 0
 
@@ -219,33 +199,21 @@ def run(client, host, wait=180, pause=5, log=print):
             res = client.get(path)
         return res
 
-    home = settled(APP, lambda res: page_problem(res, host) is not None and not at_login(res))
-    shell = 'site-shell-preprod' if host == 'preprod' else 'the live site-shell'
-    behind_sign_in = host == 'live' and at_login(home)
-    if behind_sign_in:
-        # The signed-out View is not switched on in Access: /quiz asks for sign-in, as every other page does.
-        check(f'{APP} sends a signed-out request to the Access login (the signed-out View is off)', None)
+    home = settled(APP, lambda res: page_problem(res) is not None and not at_login(res))
+    check(f'{APP} is the Quiz Room page, composed by site-shell-preprod', page_problem(home))
+    chunk = CHUNK.search(home.text) if is_page(home) else None
+    if chunk is None:
+        check(f'the page links a script under {APP}/_next/', 'no such link in the page')
     else:
-        check(f'{APP} is the Quiz Room page, composed by {shell}', page_problem(home, host))
-        chunk = CHUNK.search(home.text) if is_page(home) else None
-        if chunk is None:
-            check(f'the page links a script under {APP}/_next/', 'no such link in the page')
-        else:
-            res = settled(chunk.group(1))
-            ok = res.status == 200 and 'javascript' in res.header('content-type')
-            check(f'{chunk.group(1)} answers', None if ok else describe(res))
+        res = settled(chunk.group(1))
+        ok = res.status == 200 and 'javascript' in res.header('content-type')
+        check(f'{chunk.group(1)} answers', None if ok else describe(res))
 
-    play = settled(f'{APP}/play')
-    if host == 'preprod':
-        check(f'{APP}/play is its page, composed by {shell}', page_problem(play, host))
-        for path in (f'{APP}/api/me', f'{APP}/api/attempts'):
-            check(f'{path} answers the service token 401, as nobody', api_refuses_nobody(settled(path)))
-        check(f'{APP}/api/public/topics answers with the public list, read from the database',
-              public_list_problem(settled(f'{APP}/api/public/topics')))
-    else:
-        check(f'{APP}/play sends a signed-out request to the Access login', None if at_login(play) else describe(play))
-        me = settled(f'{APP}/api/me')
-        check(f'{APP}/api/me sends a signed-out request to the Access login', None if at_login(me) else describe(me))
+    check(f'{APP}/play is its page, composed by site-shell-preprod', page_problem(settled(f'{APP}/play')))
+    for path in (f'{APP}/api/me', f'{APP}/api/attempts'):
+        check(f'{path} answers the service token 401, as nobody', api_refuses_nobody(settled(path)))
+    check(f'{APP}/api/public/topics answers with the public list, read from the database',
+          public_list_problem(settled(f'{APP}/api/public/topics')))
 
     outside = client.get(f'{APP}foo')
     check(f'{APP}foo is outside the app and is not answered with its page',
@@ -256,21 +224,20 @@ def run(client, host, wait=180, pause=5, log=print):
 
 def main(argv=None, environ=os.environ):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('base', help='https://preprod.akshayprabhakant.com or https://akshayprabhakant.com')
-    parser.add_argument('--host', choices=['preprod', 'live'], required=True)
+    parser.add_argument('base', help='https://preprod.akshayprabhakant.com')
     parser.add_argument('--wait', type=int, default=180, help='seconds a new deployment is given to start answering')
     args = parser.parse_args(argv)
     hostname = urlparse(args.base).hostname or ''
-    if (args.host == 'preprod') != hostname.startswith(PREPROD_LABEL):
-        print(f'FAIL  {args.base} is not the {args.host} host: the pre-prod hostname starts with "{PREPROD_LABEL}", '
+    if not hostname.startswith(PREPROD_LABEL):
+        print(f'FAIL  {args.base} is not the pre-prod host: the pre-prod hostname starts with "{PREPROD_LABEL}", '
               'and the service token goes to no other')
         return 1
-    gate = access_headers(environ) if args.host == 'preprod' else {}
-    if args.host == 'preprod' and not gate:
+    gate = access_headers(environ)
+    if not gate:
         print('FAIL  CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are not both set: without the service token '
               'nothing behind the sign-in gate can be checked. Nothing was checked.')
         return 1
-    failed = run(Client(args.base, gate), args.host, wait=args.wait)
+    failed = run(Client(args.base, gate), wait=args.wait)
     print(f'{failed} check(s) failed' if failed else f'every check passed on {args.base}')
     return 1 if failed else 0
 

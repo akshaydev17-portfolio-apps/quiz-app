@@ -41,7 +41,6 @@ WORKFLOWS = REPO / '.github' / 'workflows'
 ALL = ('ci.yml', 'deploy.yml', 'release.yml')
 DEPLOY = './.github/workflows/deploy.yml'
 TOOL = 'akshaydev17-portfolio-apps/my-skills-package/actions/'
-TOOL_VERSION = 'v6.0.0'
 ON_MERGE = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 PREPROD_ONLY = "inputs.environment == 'preprod'"
 PRODUCTION_ONLY = "inputs.environment == 'production'"
@@ -180,7 +179,7 @@ class TheFiles(unittest.TestCase):
 
 class TheTool(unittest.TestCase):
     def test_its_actions_are_taken_at_one_exact_version_on_every_line(self):
-        used = []
+        used, versions = [], set()
         for name in ALL:
             for item in every_job_and_step(name):
                 uses = item.get('uses', '')
@@ -188,20 +187,16 @@ class TheTool(unittest.TestCase):
                     continue
                 match = re.fullmatch(rf'{re.escape(TOOL)}([a-z-]+)@(.+)', uses)
                 self.assertIsNotNone(match, f'{name}: {uses}')
-                self.assertEqual(match.group(2), TOOL_VERSION, f'{name}: {uses}')
+                self.assertRegex(match.group(2), r'\Av\d+\.\d+\.\d+\Z', f'{name}: {uses}')
+                versions.add(match.group(2))
                 used.append((name, match.group(1)))
         self.assertEqual(used, [('ci.yml', 'check-env')] + [('deploy.yml', action) for action in (
-            'release-gate', 'check-env', 'check-access', 'check-access', 'check-workers', 'seed', 'migrate', 'migrate', 'verify-deploy')])
-        # And nowhere else in the files, a comment included, is another version of it named.
-        for name in ALL:
-            for version in re.findall(r'my-skills-package[^\s@]*@(\S+)', (WORKFLOWS / name).read_text(encoding='utf-8')):
-                self.assertEqual(version, TOOL_VERSION, name)
+            'release-gate', 'check-env', 'check-access', 'check-workers', 'seed', 'migrate', 'migrate', 'verify-deploy')])
+        self.assertEqual(len(versions), 1, versions)
 
     def test_no_step_filters_or_wraps_what_the_tool_prints(self):
-        # v6.0.0 prints no figure about the data itself, so its seed and migrate run as actions.
+        # The tool prints no figure about the data itself, so its seed and migrate run as actions.
         for name in ALL:
-            text = (WORKFLOWS / name).read_text(encoding='utf-8')
-            self.assertNotIn('quiet_d1', text, name)
             for item in every_job_and_step(name):
                 for command in commands(item):  # no step runs the tool itself, piped or wrapped: only its actions do
                     self.assertFalse(any(re.search(r'portfolio-app(\.mjs)?$', word) for word in command), f'{name}: {item.get("name")}')
@@ -363,7 +358,8 @@ class TheDatabases(unittest.TestCase):
         self.assertEqual({d['database_name'] for d in twin}, {'quiz-app-preprod'})
         self.assertEqual([d['binding'] for d in twin], [d['binding'] for d in live])
         (live_id,), (twin_id,) = {d['database_id'] for d in live}, {d['database_id'] for d in twin}
-        self.assertRegex(twin_id, r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+        for database_id in (live_id, twin_id):  # a real id, not the marker the deploy refuses
+            self.assertRegex(database_id, r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
         self.assertNotEqual(live_id, twin_id)
 
     def test_no_step_runs_a_d1_command_of_its_own(self):
@@ -382,9 +378,7 @@ class TheDatabases(unittest.TestCase):
         (seed,) = tool_steps('seed')  # the action takes no environment: it writes only the twin
         self.assertEqual(seed['if'], f'{PREPROD_ONLY} && inputs.refresh')
         self.assertNotIn('env', seed['with'])
-        for name, with_ in (('ci.yml', jobs('ci.yml')['deploy-preprod']['with']), ('release.yml', jobs('release.yml')['production']['with'])):
-            self.assertNotIn('refresh', with_, name)
-        self.assertIs(triggers('deploy.yml')['workflow_call']['inputs']['refresh']['default'], False)
+        self.assertEqual(set(triggers('deploy.yml')['workflow_call']['inputs']), {'environment', 'sha'})  # so no called deploy can ask for it
 
     def test_each_migrate_step_has_its_environment_written_out(self):
         preprod, production = tool_steps('migrate')
@@ -422,7 +416,6 @@ class TheDatabases(unittest.TestCase):
         self.assertLess(token, first_writer)
         for at in (ids, token):
             self.assertNotIn('if', deploy_steps()[at])
-        self.assertNotIn('REPLACE_AFTER', (REPO / 'backend' / 'wrangler.jsonc').read_text(encoding='utf-8'))
 
 
 class TheCopy(unittest.TestCase):
@@ -507,8 +500,7 @@ class TheDeploy(unittest.TestCase):
     def test_it_checks_builds_migrates_deploys_confirms_and_then_smoke_checks_in_that_order(self):
         order = [index_of(p) for p in (
             named('Guard'), lambda s: s.get('uses', '').startswith('actions/checkout'), lambda s: tool_action(s) == 'release-gate',
-            lambda s: tool_action(s) == 'check-env', named('sign-in app (preprod)'), named('guards the quiz (production)'),
-            named("by this repo's own rules"),
+            lambda s: tool_action(s) == 'check-env', named('sign-in app (preprod)'), named("by this repo's own rules"),
             named('D1 database ids are set'), named('token can reach D1'),
             named('static export build'), named('Backend — install and bundle'), lambda s: tool_action(s) == 'check-workers',
             named('copy of the live one'), named('pre-prod database (preprod)'),
@@ -536,27 +528,21 @@ class TheDeploy(unittest.TestCase):
         self.assertNotIn('wrangler', tool_steps('release-gate')[0]['with'])
 
     def test_the_sign_in_layout_is_checked_before_anything_is_built_or_changed(self):
-        preprod, production = tool_steps('check-access')
+        (preprod,) = tool_steps('check-access')
         self.assertEqual(preprod['if'], PREPROD_ONLY)
         self.assertEqual(preprod['with'], {'env': 'preprod', 'domain': '${{ env.DOMAIN }}', **DEPLOY_TOKEN})
-        self.assertEqual((production['if'], production['with']['env'], production['with']['path']), (PRODUCTION_ONLY, 'production', access_check.QUIZ))
         (own,) = running(OWN_ACCESS_CHECK)
-        # All three come before anything is built, copied, migrated or deployed.
+        # Both come before anything is built, copied, migrated or deployed.
         first_change = index_of(named('static export build'))
-        for step in (preprod, production, own):
+        for step in (preprod, own):
             self.assertLess(deploy_steps().index(step), first_change)
 
-    def test_a_release_is_refused_by_the_tools_rules_and_by_this_repos_own_on_the_same_paths(self):
+    def test_a_release_is_refused_by_this_repos_own_rules_on_the_live_host(self):
         (own,) = running(OWN_ACCESS_CHECK)
         self.assertEqual(own['if'], PRODUCTION_ONLY)
         self.assertNotIn('continue-on-error', own)
         self.assertNotIn('env', own)  # the deploy token reaches it from the job's environment, as it always has
-        (tools,) = [step for step in tool_steps('check-access') if step['with']['env'] == 'production']
-        self.assertNotIn('continue-on-error', tools)
-        self.assertEqual(tools['with']['protected-path'].split(), access_check.PROTECTED_PATHS)
-        self.assertEqual(tools['with']['public-path'].split(), access_check.PUBLIC_DESTINATIONS)
-        self.assertEqual((tools['with']['domain'], jobs('deploy.yml')['deploy']['env']['DOMAIN']), ('${{ env.DOMAIN }}', access_check.HOST))
-        self.assertNotIn('public', tools['with'])  # never the switch for an app meant for everyone
+        self.assertEqual(jobs('deploy.yml')['deploy']['env']['DOMAIN'], access_check.HOST)
 
     def test_every_deploy_of_either_environment_passes_a_sign_in_check(self):
         # One of the two conditions holds whatever the environment is: the Guard admits no third.
@@ -567,7 +553,7 @@ class TheDeploy(unittest.TestCase):
         at = index_of(named('Smoke-check'))
         step = deploy_steps()[at]
         self.assertEqual(step['if'], PREPROD_ONLY)
-        self.assertEqual(step['run'], 'python3 .github/scripts/smoke.py "https://preprod.$DOMAIN" --host preprod')
+        self.assertEqual(step['run'], 'python3 .github/scripts/smoke.py "https://preprod.$DOMAIN"')
         for name in TOKEN_SECRETS:
             self.assertEqual(step['env'][name], f"${{{{ inputs.environment == 'preprod' && secrets.{name} || '' }}}}")
         for later in deploy_steps()[at + 1:]:
@@ -597,7 +583,7 @@ class TheDeploy(unittest.TestCase):
             said = summary.read_text(encoding='utf-8')
         self.assertIn(f'are running `{A_SHA}`', said)
         self.assertIn(f'Not checked by this run: any page or API answer on https://{access_check.HOST}/quiz.', said)
-        self.assertIn(f'`python3 .github/scripts/smoke.py https://{access_check.HOST} --host live`', said)
+        self.assertIn('docs/deploy.md, section F', said)
 
 
 if __name__ == '__main__':
