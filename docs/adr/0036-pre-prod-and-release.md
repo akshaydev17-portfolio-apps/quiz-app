@@ -1,6 +1,6 @@
 # 36. A merge deploys to pre-prod only; a release, started by hand, promotes the commit to the live site; pre-prod sends no email
 
-Status: Accepted. Amends [ADR 0033](0033-a-quizs-taker-is-told-once-by-email-and-banner-when-marking-stops-or-an-answer-couldnt-be-marked.md) (the Worker sends an alert's email only where its `OUTBOUND_MAIL` var says `on`) and [ADR 0009](0009-signed-out-view-via-access-bypass.md) (the Access check runs in a release, not on every push to `main`).
+Status: Accepted (amended 2026-12-30 by [ADR 0037](0037-the-model-endpoints-label-is-declared-not-an-address.md): a model endpoint's label holds an `@` and is declared as not an address, three more columns are free text, and the tool's actions are at `v7.1.0`). Amends [ADR 0033](0033-a-quizs-taker-is-told-once-by-email-and-banner-when-marking-stops-or-an-answer-couldnt-be-marked.md) (the Worker sends an alert's email only where its `OUTBOUND_MAIL` var says `on`) and [ADR 0009](0009-signed-out-view-via-access-bypass.md) (the Access check runs in a release, not on every push to `main`).
 Date: 2026-12-30
 
 ## Context

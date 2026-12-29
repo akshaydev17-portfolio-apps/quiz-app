@@ -16,8 +16,9 @@ this repo's own migrations with foreign keys enforced, as D1 enforces them.
 
 WHAT STANDS IN FOR THE TOOL HERE: `tool_replaces_the_declared_column` runs the one
 statement the tool runs for the declared column before it runs after-seed.sql (its
-`rewriteSql`, v6.0.0), and `addresses_outside_free_text` asks what the tool's scan asks,
-of every column that is not declared free text. The tool itself is not run here. It was
+`rewriteSql`), `addresses_outside_free_text` asks what the tool's scan asks of every
+column that is not declared free text or not an address, and `off_their_shape` asks what
+it asks of a column declared not an address. The tool itself is not run here. It was
 run, whole, on these same files against a local D1 database; the ADR records that run.
 What only the first real pre-prod deploy shows is that it does the same on the live data.
 
@@ -27,10 +28,16 @@ Every address is made up: `example.com`, `example.org`, or a placeholder.
 import json
 import re
 import sqlite3
+import sys
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'backend'))
+
+from quiz_app.evaluators import PROVIDERS, model_endpoint  # noqa: E402
+from quiz_app.services.evaluator_admin import PRICE_PRESETS  # noqa: E402
+
 MIGRATIONS = REPO / 'backend' / 'migrations'
 AFTER_SEED = REPO / 'preprod' / 'after-seed.sql'
 DECLARATION = REPO / 'preprod' / 'contact-columns.json'
@@ -44,6 +51,8 @@ ADDRESS = re.compile(r'[^\s@<>"\'(),;:]+@[^\s@<>"\'(),;:]+\.[^\s@<>"\'(),;:]+')
 # The declared free-text columns with a CHECK on their length, and that limit (migrations 0001, 0005, 0009).
 LIMITED = {('users', 'display_name'): 60, ('attempt_text_answers', 'body'): 10000, ('attempt_text_marks', 'feedback'): 400}
 REDACTED = 'redacted@preprod.invalid'
+# A model endpoint's label as the Worker writes it, and the one the fixture's ledger rows carry.
+ENDPOINT = model_endpoint('anthropic', {}, 'claude-haiku-5-5')
 # The three columns one address keys, parent first.
 KEYED = (('users', 'email'), ('attempts', 'user_email'), ('quiz_sets', 'created_by'))
 
@@ -86,8 +95,9 @@ class Copy:
         calls = [(2, ADA), (3, ADA), (4, BOB)] + ([(1, owner)] if owner_has_a_call else [])
         for cid, who in calls:
             run("INSERT INTO evaluation_calls (id, token, entry_id, key_id, provider, model, attempt_id, user_email, trigger, day, month, "
-                "reserved_micros, rubric, created_at) VALUES (?, ?, 1, 1, 'p', 'm', NULL, ?, 'check', '2026-12-01', '2026-12', 0, '{}', 1)",
-                (ids_from + cid, f't{cid}', who))
+                "reserved_micros, rubric, created_at, endpoint) VALUES (?, ?, 1, 1, 'p', 'm', NULL, ?, 'check', '2026-12-01', '2026-12', 0, '{}', 1, ?)",
+                (ids_from + cid, f't{cid}', who, None if cid == 4 else ENDPOINT))  # a row from before the column keeps NULL
+        run("INSERT INTO evaluation_endpoints (endpoint, paused_until, reason, streak, failing_since, updated_at) VALUES (?, 99, 'rate_limited', 1, 5, 6)", (ENDPOINT,))
         self.db.commit()
 
     def close(self):
@@ -132,9 +142,23 @@ class Copy:
     def tables(self):
         return [row[0] for row in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
 
+    def off_their_shape(self):
+        """STAND-IN for what the tool asks of a column declared not an address: every value that is not NULL and is not text,
+        does not match the declared pattern in full, or holds another number of @ than the pattern spells. The tool's two
+        rules against a mailbox are its own and are not repeated here."""
+        found = []
+        for entry in jsonc(DECLARATION)[LIVE_DATABASE]:
+            if 'notAddress' in entry:
+                table, column, pattern = entry['table'], entry['column'], entry['pattern']
+                found += [(table, column, value) for (value,) in self.db.execute(
+                    f'SELECT "{column}" FROM "{table}" WHERE "{column}" IS NOT NULL AND NOT (typeof("{column}") = \'text\' AND "{column}" GLOB ? '
+                    f'AND length("{column}") - length(replace("{column}", \'@\', \'\')) = ?)', (pattern, pattern.count('@')))]
+        return found
+
     def addresses_outside_free_text(self):
-        """What the tool's scan asks: every address-shaped value, in any column that is not declared free text, with where it is."""
-        free_text = {(e['table'], e['column']) for e in jsonc(DECLARATION)[LIVE_DATABASE] if 'freeText' in e}
+        """What the tool's scan asks: every address-shaped value, in any column that is declared neither free text nor not an
+        address, with where it is."""
+        free_text = {(e['table'], e['column']) for e in jsonc(DECLARATION)[LIVE_DATABASE] if 'freeText' in e or 'notAddress' in e}
         found = []
         for table in self.tables():
             for info in self.db.execute(f'PRAGMA table_xinfo("{table}")').fetchall():
@@ -340,7 +364,7 @@ class TheDeclaration(Case):
         schema = self.schema()
         for entry in declaration[LIVE_DATABASE]:
             self.assertIn(entry['column'], schema[entry['table']], entry)
-            self.assertEqual(len({'id', 'freeText'} & set(entry)), 1, entry)
+            self.assertEqual(len({'id', 'freeText', 'notAddress'} & set(entry)), 1, entry)
 
     def test_every_column_named_after_an_address_is_the_declared_one_or_one_the_sql_replaces(self):
         # By name only: a column that stores an address under another name is not seen here; the tool's scan is what finds it.
@@ -350,15 +374,15 @@ class TheDeclaration(Case):
         holds_no_address = {('marking_alerts', 'mail'), ('marking_alerts', 'mail_at')}  # what became of an alert's email, and when
         self.assertEqual(named_so - holds_no_address, declared | set(KEYED))
 
-    # Text columns that hold no running text: ids, states and kinds from a fixed list, dates,
-    # the names of providers and models, a model endpoint's URL, tokens the app made.
+    # Text columns that hold no running text and cannot hold an @: ids and tokens the app made,
+    # states and kinds from a fixed list, dates, a provider's name from the code's own list, a
+    # slug the API holds to lower-case letters, digits and hyphens.
     NO_RUNNING_TEXT = {
         'attempt_questions': {'attempt_id', 'kind'}, 'attempt_results': {'attempt_id'}, 'attempt_selections': {'attempt_id'},
         'attempt_text_answers': {'attempt_id'},
-        'attempt_text_marks': {'attempt_id', 'status', 'provider', 'model', 'claim', 'retry_day'},
+        'attempt_text_marks': {'attempt_id', 'status', 'provider', 'claim', 'retry_day'},
         'attempts': {'id', 'difficulty', 'style', 'scoring_policy', 'status'},
-        'evaluation_calls': {'token', 'provider', 'model', 'attempt_id', 'trigger', 'day', 'month', 'request_id', 'endpoint'},
-        'evaluation_endpoints': {'endpoint'},
+        'evaluation_calls': {'token', 'provider', 'attempt_id', 'trigger', 'day', 'month'},
         'marking_alerts': {'attempt_id', 'kind', 'claim', 'mail'},
         'questions': {'kind'}, 'quiz_sets': {'difficulty', 'style', 'scoring_policy', 'status', 'visibility'},
         'scheduled_test_alert': {'send_id', 'outcome'}, 'subtopics': {'slug'}, 'topics': {'slug'}, 'users': {'role'},
@@ -366,15 +390,16 @@ class TheDeclaration(Case):
     # Tables after-seed.sql empties: no row of them is in a copy, whatever their columns hold.
     EMPTIED = {'evaluator_keys', 'evaluator_entries'}
 
-    def test_every_text_column_of_the_schema_is_in_one_of_four_lists(self):
+    def test_every_text_column_of_the_schema_is_in_one_of_five_lists(self):
         # A migration that adds a text column fails here until its author says which it is:
         # the copy of a column nobody classified is what leaks, or what fails a seed on live data.
         copy = self.copy()
         entries = jsonc(DECLARATION)[LIVE_DATABASE]
         contact = {(e['table'], e['column']) for e in entries if 'id' in e}
         free_text = {(e['table'], e['column']) for e in entries if 'freeText' in e}
+        not_address = {(e['table'], e['column']) for e in entries if 'notAddress' in e}
         no_running_text = {(table, column) for table, columns in self.NO_RUNNING_TEXT.items() for column in columns}
-        lists = (contact, set(KEYED), free_text, no_running_text)
+        lists = (contact, set(KEYED), not_address, free_text, no_running_text)
         text_columns = set()
         for table in copy.tables():
             if table in self.EMPTIED:
@@ -382,7 +407,7 @@ class TheDeclaration(Case):
             for info in copy.db.execute(f'PRAGMA table_xinfo("{table}")').fetchall():
                 if (info['type'] or '').upper() in ('TEXT', ''):
                     text_columns.add((table, info['name']))
-        self.assertEqual(text_columns - set().union(*lists), set(), 'a text column in none of the four lists')
+        self.assertEqual(text_columns - set().union(*lists), set(), 'a text column in none of the five lists')
         self.assertEqual(set().union(*lists) - text_columns, set(), 'a listed column the schema does not have')
         for one, other in ((a, b) for i, a in enumerate(lists) for b in lists[i + 1:]):
             self.assertEqual(one & other, set(), 'a column in two lists')
@@ -407,6 +432,65 @@ class TheDeclaration(Case):
         for entry in jsonc(DECLARATION)[LIVE_DATABASE]:
             if 'freeText' in entry:
                 self.assertGreater(len(entry['freeText'].split()), 3, entry)
+
+
+class TheEndpointLabels(Case):
+    """The two columns declared not an address hold the label of a model endpoint. The tool changes nothing in them and
+    fails the copy on a value that is off the declared shape, so the shape has to fit what the Worker writes."""
+
+    # What an admin may store for each provider the Worker registers (evaluators.PROVIDERS): its settings, as the form takes them.
+    SETTINGS = {
+        'anthropic': ({},),
+        'bedrock': ({'region': 'us-east-1'}, {'region': 'ap-southeast-2'}),
+        'azure': ({'endpoint': 'https://My-Resource.services.ai.azure.com/anthropic'},
+                  {'endpoint': 'https://my-resource.services.ai.azure.com:443/anthropic/v1/messages/'}),
+    }
+
+    def labels(self, models=None):
+        self.assertEqual(set(self.SETTINGS), set(PROVIDERS), 'a provider the Worker registers has no settings here')
+        for provider, every in self.SETTINGS.items():
+            for settings in every:
+                for model in models or [preset.model for preset in PRICE_PRESETS if preset.provider == provider]:
+                    yield model_endpoint(provider, settings, model)
+
+    def stored(self, labels):
+        """The labels in both columns of a copy after after-seed.sql, and those the declared shape refuses."""
+        copy = self.copy()
+        copy.db.execute('DELETE FROM evaluation_endpoints')
+        for at, label in enumerate(labels):
+            copy.db.execute('INSERT INTO evaluation_endpoints (endpoint, updated_at) VALUES (?, 1)', (label,))
+            copy.db.execute("INSERT INTO evaluation_calls (token, key_id, provider, model, user_email, trigger, day, month, reserved_micros, rubric, created_at, endpoint) "
+                            "VALUES (?, 1, 'p', 'm', ?, 'check', '2026-12-01', '2026-12', 0, '{}', 1, ?)", (f'label-{at}', OWNER, label))
+        copy.db.commit()
+        copy.seeded()
+        return copy, {value for _, _, value in copy.off_their_shape()}
+
+    def test_every_label_the_worker_writes_for_its_providers_has_the_declared_shape(self):
+        labels = sorted(set(self.labels()))
+        self.assertGreater(len(labels), len(self.SETTINGS))
+        copy, refused = self.stored(labels)
+        self.assertEqual(refused, set())
+        # And the copy keeps them as they were: nothing replaces or redacts a label.
+        self.assertEqual(sorted(copy.column('evaluation_endpoints', 'endpoint')), labels)
+        self.assertEqual(sorted(set(copy.column('evaluation_calls', 'endpoint')) - {None, ENDPOINT}), sorted(set(labels) - {ENDPOINT}))
+
+    def test_a_ledger_row_from_before_the_column_keeps_null_and_is_no_finding(self):
+        copy = self.copy().seeded()
+        self.assertIn(None, copy.column('evaluation_calls', 'endpoint'))
+        self.assertEqual(copy.off_their_shape(), [])
+
+    def test_a_value_of_another_shape_is_refused(self):
+        # An address, an address before a label, a URL that holds an @, the label of a provider with no URL, and no text at all.
+        others = [ADA, f'{ADA}@https://api.anthropic.com/v1/messages', 'm@https://someone@host.example/v1/messages', 'fake:fake-overlap', '']
+        _, refused = self.stored(others)
+        self.assertEqual(refused, set(others))
+
+    def test_a_model_id_with_an_at_sign_of_its_own_is_not_admitted(self):
+        # The app's rule for a model id allows an @ (services/evaluator_admin._MODEL_ID). Such a label holds two, and the
+        # declared pattern spells one: that copy stops, and names the column (docs/adr/0037).
+        labels = sorted(set(self.labels(models=['claude-haiku@20261001'])))
+        _, refused = self.stored(labels)
+        self.assertEqual(refused, set(labels))
 
 
 if __name__ == '__main__':

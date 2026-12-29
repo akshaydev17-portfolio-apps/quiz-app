@@ -40,4 +40,5 @@ or *Open questions*).
 | 0033 | A quiz's taker is told once, by email and by a banner, when marking stops or an answer couldn't be marked | 2026-12-24 | Accepted (amended 2026-12-30 by 0036: the email is sent only where the Worker's `OUTBOUND_MAIL` var says `on`, which pre-prod's does not) |
 | 0034 | The evaluator's whole feedback is stored, in a second column, and long feedback opens and closes on the results page | 2026-12-25 | Accepted |
 | 0035 | The guide suggests a time limit from the finished set's written and choice questions: 3 minutes and 30 seconds each | 2026-12-25 | Accepted |
-| 0036 | A merge deploys to pre-prod only; a release, started by hand, promotes the commit to the live site; pre-prod sends no email | 2026-12-30 | Accepted |
+| 0036 | A merge deploys to pre-prod only; a release, started by hand, promotes the commit to the live site; pre-prod sends no email | 2026-12-30 | Accepted (amended 2026-12-30 by 0037: a model endpoint's label is declared as not an address, and the tool's actions are at `v7.1.0`) |
+| 0037 | In the pre-prod copy a model endpoint's label is declared as not an address; the tool's actions move to v7.1.0 | 2026-12-30 | Accepted |

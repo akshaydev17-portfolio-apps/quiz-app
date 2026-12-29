@@ -29,15 +29,28 @@
 // one; so is the id Cloudflare gives an accepted email (`message_id`). Declared, such a value
 // reads `redacted@preprod.invalid` in pre-prod, and the copy is made.
 //
-// .github/scripts/test_preprod_copy.py holds every text column of the schema to one of four
-// lists: the declared contact column, the three keyed columns, the free text below, or the
-// columns that hold no running text (ids, states, dates, names of models). So a migration
+// Two columns hold an `@` and no address, and are declared for what they are (`notAddress`):
+// `evaluation_calls.endpoint` and `evaluation_endpoints.endpoint`. The Worker labels a model
+// endpoint as the model's id, an `@` and the URL its marking calls go to
+// (`evaluators.model_endpoint`), and counts calls in flight and keeps an endpoint's pause by
+// that label. The tool changes nothing in such a column and holds every value of it to the
+// pattern: one `@`, with `https://` directly after it. A value of another shape fails the
+// copy, as an address in an undeclared column does. A model id with an `@` of its own gives
+// a label with two, which this pattern does not admit: docs/adr/0037 says why that is left
+// to stop the copy.
+//
+// .github/scripts/test_preprod_copy.py holds every text column of the schema to one of five
+// lists: the declared contact column, the three keyed columns, the two labels, the free text
+// below, or the columns that hold no running text (ids, states, dates). So a migration
 // that adds a text column fails the tests until the column is put in one of them here, in
 // the same pull request; an entry is removed only after the release that drops its column
 // from live.
 {
   "quiz-app": [
     { "table": "evaluation_calls", "column": "user_email", "id": "id" },
+
+    { "table": "evaluation_calls", "column": "endpoint", "notAddress": "a model's id, an @ and the URL its marking calls go to: a label the Worker counts calls by, not an address", "pattern": "*@https://*/v1/messages" },
+    { "table": "evaluation_endpoints", "column": "endpoint", "notAddress": "the same label, as the key of a model endpoint that has failed", "pattern": "*@https://*/v1/messages" },
 
     { "table": "users", "column": "display_name", "freeText": "the name a person typed for themselves, which may be their address" },
     { "table": "attempt_text_answers", "column": "body", "freeText": "what a quiz's taker typed as a written answer" },
@@ -49,6 +62,9 @@
     { "table": "scheduled_test_alert", "column": "error", "freeText": "the exact text of a refused test email, which may name its recipient" },
     { "table": "scheduled_test_alert", "column": "message_id", "freeText": "the id Cloudflare gave the accepted test email, which is shaped like an address" },
     { "table": "evaluation_calls", "column": "rubric", "freeText": "the rubric a marking call was made with: a copy of quiz content an admin wrote" },
+    { "table": "evaluation_calls", "column": "model", "freeText": "the model id an admin typed, which may hold an @ and dots" },
+    { "table": "attempt_text_marks", "column": "model", "freeText": "the model id an admin typed, as a mark kept it" },
+    { "table": "evaluation_calls", "column": "request_id", "freeText": "the id a model provider gave a call: text from outside" },
     { "table": "evaluation_calls", "column": "outcome", "freeText": "how a marking call ended, which may quote a provider's error" },
     { "table": "evaluation_endpoints", "column": "reason", "freeText": "why a model endpoint is paused, which may quote a provider's error" },
 
