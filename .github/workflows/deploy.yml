@@ -83,16 +83,18 @@ name: Deploy
 #
 # This repository is public, so this log is too. The tool's seed and migrate print no
 # figure about the data: `counts match: yes` or `counts match: no` for a copy, one yes/no
-# line per contact column, the names of the tables a migration changed, and no count.
+# line per contact column and per column declared not an address, the names of the tables a
+# migration changed, and no count.
 #
 # A copy of the live database holds nobody's email address but the owner's
-# (docs/adr/0036-pre-prod-and-release.md says which columns hold one and what becomes of
-# each). The tool replaces the column preprod/contact-columns.json declares, runs
+# (docs/adr/0036-pre-prod-and-release.md, amended by 0037, says which columns hold one and
+# what becomes of each). The tool replaces the column preprod/contact-columns.json declares, runs
 # preprod/after-seed.sql, which replaces the address that keys users, attempts and sets and
 # deletes the stored evaluator keys and replaces any text its column has no room to
 # redact. The tool then redacts the declared free-text columns and scans every other
 # column of the copy: an address anywhere that is neither the owner's nor a
-# placeholder fails the step and empties the copy. The owner's address reaches the tool
+# placeholder fails the step and empties the copy. So does a value off the declared
+# pattern in a column declared not an address. The owner's address reaches the tool
 # through the `preprod-owner-email` input of its `seed` and `migrate` actions. Only steps
 # 8 and 9 for pre-prod are given it.
 #

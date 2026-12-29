@@ -19,8 +19,8 @@ statement the tool runs for the declared column before it runs after-seed.sql (i
 `rewriteSql`), `addresses_outside_free_text` asks what the tool's scan asks of every
 column that is not declared free text or not an address, and `off_their_shape` asks what
 it asks of a column declared not an address. The tool itself is not run here. It was
-run, whole, on these same files against a local D1 database; the ADR records that run.
-What only the first real pre-prod deploy shows is that it does the same on the live data.
+run, whole, on these same files against a local D1 database; docs/adr/0037 records that run.
+What only a real pre-prod deploy shows is that it does the same on the live data.
 
 Every address is made up: `example.com`, `example.org`, or a placeholder.
 """
