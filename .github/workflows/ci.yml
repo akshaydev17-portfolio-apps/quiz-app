@@ -51,7 +51,7 @@ jobs:
       # allowed-destination: the only address pre-prod's send_email binding may name, and
       # it is one nothing can be delivered to.
       - name: The pre-prod environment shares nothing with the live Workers (portfolio-app check-env)
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-env@v7.1.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-env@v9.0.0
         with:
           domain: akshayprabhakant.com
           allow-cron: '* * * * *'
