@@ -339,24 +339,6 @@ pre code, pre code.hljs { display: block; overflow: visible; background: none; p
 /* The quiz home's foot: one quiet link row under the catalogue. 44px to tap. */
 .pagefoot { margin-top: var(--s7); padding-top: var(--s3); border-top: 1px solid var(--rule); display: flex; flex-wrap: wrap; gap: var(--s4); }
 .pagefoot .linkbtn { display: inline-flex; align-items: center; min-height: 2.75rem; }
-/* Release notes (/quiz/release-notes). worker.js writes the blocks into .relnotes as the page is
-   served: an <ol class="notes"> with one <li> for each version, the highest first, and one last for
-   what came before versions; each is its heading (<h3>, the tool's words) and its lines. On a wide
-   screen a heading stands beside its lines, in a column that holds "v10.20.30 · 30 September 2027"
-   on one line; on a phone it stands above them. A long unbroken word in a line breaks instead of
-   widening the page. */
-.relnotes .notes { list-style: none; }
-.relnotes .notes > li { display: grid; grid-template-columns: 17rem minmax(0, 1fr); column-gap: var(--s5); row-gap: var(--s2);
-                        align-items: baseline; padding: var(--s4) 0; border-top: 1px solid var(--rule); }
-.relnotes .notes h3 { font-family: var(--mono); font-size: .8125rem; font-weight: 500; letter-spacing: .04em; line-height: 1.7; color: var(--accent); }
-.relnotes .notes ul { list-style: none; display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
-.relnotes .notes ul li { border-left: 2px solid var(--rule); padding-left: var(--s4); color: var(--body); overflow-wrap: anywhere; }
-.relnotes .none { color: var(--muted); padding: var(--s4) 0; border-top: 1px solid var(--rule); }
-.relnotes .asof { font-family: var(--mono); font-size: .6875rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted);
-                  padding-top: var(--s3); border-top: 1px solid var(--rule); }
-@media (max-width: 40rem) {
-  .relnotes .notes > li { grid-template-columns: minmax(0, 1fr); }
-}
 .banner { font-family: var(--mono); font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--danger);
           border-left: 2px solid var(--danger); padding: var(--s1) var(--s3); margin-bottom: var(--s4); }
 /* marking alerts (ADR 0033): under the masthead, one per quiz and kind of problem. The words on

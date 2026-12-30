@@ -19,8 +19,8 @@ passes it. deploy.yml runs this after every pre-prod deploy.
      answers 200 with a JSON object holding a "topics" list: the API Worker read its
      database. Nothing of the answer is printed;
   6. /quiz/release-notes answers 200 with its page, composed, holding exactly one place
-     for the release notes: either the Worker's list of them, read from pre-prod's switch
-     store, or the line the page is built with while nothing is recorded. Which of the two
+     for the release notes: either the list of them, read from pre-prod's switch store,
+     or the line that says nothing is recorded. site-shell draws the page. Which of the two
      is printed; no line of the notes is;
   7. /quizfoo, which the route quiz* also catches, is not answered with a Quiz Room page.
 
@@ -49,9 +49,11 @@ SHELL_APP = 'app=quiz'
 # What site-shell-preprod adds to every page it composes (site-themes, shell/preprod.ts).
 RIBBON = re.compile(r'<style data-site-shell>[^<]*PRE-PROD')
 CHUNK = re.compile(r'"(/quiz/_next/static/[^"]+\.js)"')
-# The one place a release-notes page has for its notes (frontend/release-notes.js): the
-# list the Worker writes from the switch store, or the line the page is built with.
-NOTES_PLACE = re.compile(r'<(ol|p) class="(?:notes|none)" data-release-notes>')
+# The release-notes page is drawn by site-shell (site-themes, shell/releaseNotes.ts) under
+# its own title, with one place for the notes: the list it draws from pre-prod's switch
+# store, or the line that says there are none.
+NOTES_TITLE = '<title>Release notes: Quiz Room</title>'
+NOTES_PLACE = re.compile(r'<(main|p class="none") data-release-notes>')
 SIGN_IN_REQUIRED = {'error': 'sign-in required'}
 ACCESS_HEADERS = {'CF_ACCESS_CLIENT_ID': 'CF-Access-Client-Id', 'CF_ACCESS_CLIENT_SECRET': 'CF-Access-Client-Secret'}
 USER_AGENT = 'quiz-app-smoke/1'
@@ -121,9 +123,9 @@ def at_login(res):
     return 300 <= res.status < 400 and host.endswith('.cloudflareaccess.com')
 
 
-def is_page(res):
-    """Whether the answer is a Quiz Room page, as built."""
-    return res.status == 200 and res.header('content-type').startswith('text/html') and TITLE in res.text
+def is_page(res, title=TITLE):
+    """Whether the answer is a Quiz Room page: by default one of the export's, as built."""
+    return res.status == 200 and res.header('content-type').startswith('text/html') and title in res.text
 
 
 def describe(res):
@@ -143,11 +145,11 @@ def describe(res):
 TOKEN_NOT_ADMITTED = 'sent to the Access login: the service token is not set, is wrong, or is not admitted by the gate'
 
 
-def page_problem(res):
+def page_problem(res, title=TITLE):
     """Why an answer is not the composed Quiz Room page of pre-prod, or None."""
     if at_login(res):
         return TOKEN_NOT_ADMITTED
-    if not is_page(res):
+    if not is_page(res, title):
         return f'not the Quiz Room page ({describe(res)})'
     if SHELL_APP not in res.header('x-site-shell'):
         return f'not composed by site-shell (x-site-shell: {res.header("x-site-shell") or "none"})'
@@ -158,7 +160,7 @@ def page_problem(res):
 
 def notes_problem(res):
     """Why an answer is not the composed release-notes page with one place for its notes, or None."""
-    problem = page_problem(res)
+    problem = page_problem(res, NOTES_TITLE)
     if problem:
         return problem
     places = NOTES_PLACE.findall(res.text)
@@ -172,7 +174,7 @@ def notes_state(res):
     places = NOTES_PLACE.findall(res.text)
     if len(places) != 1:
         return 'not read'
-    return 'the notes of pre-prod\'s store' if places[0] == 'ol' else 'no notes: nothing is recorded in pre-prod\'s store, or it could not be read'
+    return 'the notes of pre-prod\'s store' if places[0] == 'main' else 'no notes: nothing is recorded in pre-prod\'s store, or it could not be read'
 
 
 def api_refuses_nobody(res):

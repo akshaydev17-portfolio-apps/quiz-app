@@ -5,5 +5,7 @@
   "name": "quiz-app-frontend",
   "main": "../worker.js",
   "compatibility_date": "2026-10-10",
-  "assets": { "directory": "../out", "binding": "ASSETS", "run_worker_first": true }
+  "assets": { "directory": "../out", "binding": "ASSETS", "run_worker_first": true },
+  // The live store's id, so a local session reads what a test wrote there (notes-page.test.mjs).
+  "kv_namespaces": [{ "binding": "FLAGS", "id": "903a5e76841a4fee8c42ef86e92c38cd" }]
 }

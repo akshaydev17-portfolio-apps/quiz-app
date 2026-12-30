@@ -1,6 +1,6 @@
 # 38. A release has a version, a public release-notes page and a tag; the tool's actions move to v9.0.0
 
-Status: Accepted. Amends [ADR 0036](0036-pre-prod-and-release.md) (a release is started with a version as well as a commit, the gate asks pre-prod's release record about it, and a second job tags the commit), [ADR 0037](0037-the-model-endpoints-label-is-declared-not-an-address.md) (the tool's actions are at `v9.0.0`) and [ADR 0009](0009-signed-out-view-via-access-bypass.md) (the public list gains one destination, `/quiz/release-notes`).
+Status: Accepted. Amends [ADR 0036](0036-pre-prod-and-release.md) (a release is started with a version as well as a commit, the gate asks pre-prod's release record about it, and a second job tags the commit), [ADR 0037](0037-the-model-endpoints-label-is-declared-not-an-address.md) (the tool's actions are at `v9.0.0`) and [ADR 0009](0009-signed-out-view-via-access-bypass.md) (the public list gains one destination, `/quiz/release-notes`). Amended by [ADR 0039](0039-site-shell-draws-the-release-notes-page.md): site-shell draws the page, so the section "The page" below no longer describes it.
 Date: 2026-12-30
 
 ## Context

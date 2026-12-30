@@ -165,11 +165,14 @@ did before it had versions. The quiz home links it at its foot.
   `quiz-app-flags-preprod` for pre-prod. Each line is approved by the owner before it is
   recorded. The frontend Worker binds its environment's store as `FLAGS`
   (`frontend/wrangler.jsonc`) and only ever reads it.
-- **The page is built saying "No release notes yet."**, and the Worker writes the notes in
-  place of that line as it serves the page (`frontend/release-notes.js`). The blocks, their
-  order and their headings come from the tool's provider file, copied byte for byte
+- **The page is site-shell's.** The Worker reads the notes and hands them to
+  `env.SHELL.releaseNotes()`, which draws the whole page with the template every app of the
+  site shares ([site-themes](https://github.com/akshaydev17-portfolio-apps/site-themes), "Release
+  notes"); its look is changed there, not here (`frontend/release-notes.js`). The blocks,
+  their order and their headings come from the tool's provider file, copied byte for byte
   (`frontend/flags-provider.mjs`). With nothing recorded, or a store that cannot be read,
-  the page is served as built. A line recorded now can take about a minute to show.
+  the page says "No release notes yet.". If site-shell cannot draw it, the Worker answers
+  the same notes as a bare list. A line recorded now can take about a minute to show.
 - **`flags.json` declares the app's feature switches: none yet.** The Worker
   hands it to the tool's provider. CI does not run the tool's `flags check` yet: that
   check arrives with the first switch.
@@ -181,7 +184,8 @@ did before it had versions. The quiz home links it at its foot.
   ([deploy §A.9](docs/deploy.md)).
 
 [ADR 0038](docs/adr/0038-a-release-has-a-version-a-public-release-notes-page-and-a-tag.md)
-has the reasons, and what the tests show against what only pre-prod and the first release
+and [ADR 0039](docs/adr/0039-site-shell-draws-the-release-notes-page.md)
+have the reasons, and what the tests show against what only pre-prod and the first release
 can.
 
 ## Releases

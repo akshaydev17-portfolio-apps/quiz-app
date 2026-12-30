@@ -450,9 +450,10 @@ After a release, on the live site, from a machine that is not a GitHub runner:
   versioned release"): in a browser that is not signed in,
   `https://akshayprabhakant.com/quiz` has "Release notes" at its foot, and
   following it shows `/quiz/release-notes` with a block for each version, the
-  newest first, then "Before v1.0.0", under a masthead that offers "Sign in".
-  That needs §A.9; before it the link leads to the sign-in. Signed in, the same
-  page shows History and Sign out. `/quiz/set` and `/quiz/api/me` still give a
+  newest first, then "Before v1.0.0", on the page site-shell draws (a bare
+  unstyled list there means site-shell could not draw it).
+  That needs §A.9; before it the link leads to the sign-in. Signed in, it is the
+  same page. `/quiz/set` and `/quiz/api/me` still give a
   302 to Access signed out.
 
 Then work through "Verify after first deploy" below.

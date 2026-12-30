@@ -1,56 +1,29 @@
 // The Quiz Room's release-notes page, /quiz/release-notes.
 //
-// The page is built once (app/release-notes/page.tsx) and says there are no notes yet.
-// When this environment's switch store holds notes for visitors, worker.js writes them in
-// place of that line as it serves the page. What it writes is what the portfolio-app
-// tool's provider returns from releaseNotes() and nothing else: each approved line of a
-// release, and the line of each feature whose switch is on in this environment. A switch
-// that is off, or not released, is not in what the provider returns, and the name of a
-// switch never is.
+// The page is not in the export. site-shell draws it, the same template for every app
+// (akshaydev17-portfolio-apps/site-themes, README "Release notes"): this Worker reads the
+// notes from its environment's switch store and hands them to env.SHELL.releaseNotes(),
+// which answers the whole page. Its layout, type and colours are not this repository's.
 //
-// The grouping and the headings are the tool's too, from the provider file's
-// releaseNoteBlocks(): one block for each version, the highest first, headed
-// "v1.0.0 · 30 December 2026" (the version and the day this environment recorded it),
-// then one block for everything from before versions, headed "Before v1.0.0". A store
-// that has recorded no version yet gives one block for each day instead. This file works
-// out no heading and no order: it writes each block's heading and its lines as they come.
+// The notes are what the portfolio-app tool's provider returns from releaseNotes() and
+// nothing else: each approved line of a release, and the line of each feature whose switch
+// is on in this environment. A switch that is off, or not released, is not in what the
+// provider returns, and the name of a switch never is. The grouping and the headings are
+// the tool's too, from the provider file's releaseNoteBlocks(). This file works out no
+// heading and no order.
 //
-// Every value is written as text: a note is stored text, and the store can be changed
-// outside the tool.
-import { createFlagsProvider, longDate, releaseNoteBlocks } from './flags-provider.mjs';
-import { NO_NOTES } from './release-notes-slot.mjs';
+// No `live` option is passed, so no version is marked as the running one.
+import { createFlagsProvider, releaseNoteBlocks } from './flags-provider.mjs';
+import { ICON } from './icon.mjs';
 
-export { NO_NOTES };
 /** The page's path as worker.js sees it, with the /quiz prefix already taken off. */
 export const NOTES_PATH = '/release-notes';
+/** The same path on the site: the page's one address. */
+const PAGE_PATH = `/quiz${NOTES_PATH}`;
+/** The other forms of the address, which are sent to the one above. */
+export const OTHER_FORMS = [`${NOTES_PATH}/`, `${NOTES_PATH}.html`];
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-
-/** The line under the notes that says when they last changed; empty when `updated` is not a time. */
-function asOf(updated) {
-  const day = typeof updated === 'string' ? updated.slice(0, 10) : '';
-  const text = longDate(day);
-  // longDate gives a day it cannot read back as it is: that is not a day to show
-  return text === day ? '' : `\n<p class="asof">Last updated <time datetime="${day}">${text}</time>.</p>`;
-}
-
-/**
- * The notes as markup: the provider's blocks in the order it gives them, each its heading
- * and then its lines. Empty when there are none. `notes` is what the provider's
- * releaseNotes() returned.
- */
-export function notesHtml(notes) {
-  const blocks = releaseNoteBlocks(notes);
-  if (blocks.length === 0) return '';
-  const items = blocks.map(({ heading, notes: lines }) => `<li><h3>${esc(heading)}</h3><ul>${lines.map((line) => `<li>${esc(line)}</li>`).join('')}</ul></li>`).join('\n');
-  return `<ol class="notes" data-release-notes>\n${items}\n</ol>${asOf(notes.updated)}`;
-}
-
-/** The page with `notes` written into it; as built when there are none, or when it has no place for them. */
-export function withNotes(html, notes) {
-  const list = notesHtml(notes);
-  return list ? html.replace(NO_NOTES, () => list) : html;
-}
 
 let bound = null; // { store, declared, provider }
 
@@ -67,23 +40,51 @@ export function notesProvider(store, declared) {
 }
 
 /**
- * The release-notes page with this environment's notes written into it. `asset` fetches
- * the page as built. The page is one file and the notes change without a deploy, so the
- * answer carries no validator: a browser must never revalidate it into a 304 on the
- * file's own etag. When the notes cannot be read, or the store is not bound, the page is
- * served as built, which says there are none.
+ * The notes as site-shell takes them: the tool's blocks in its order, and when they last
+ * changed. No block when nothing is recorded, or the store is unbound or cannot be read.
  */
-export async function notesPage(asset, store, declared) {
-  const res = await asset();
-  const type = res.headers.get('content-type') || '';
-  if (res.status !== 200 || !type.startsWith('text/html')) return res;
+async function read(store, declared) {
   let notes = null;
   try {
     notes = await notesProvider(store, declared).releaseNotes();
   } catch (err) {
-    console.error('release notes: could not be read, serving the page as built:', String(err));
+    console.error('release notes: could not be read:', String(err));
   }
-  const headers = new Headers(res.headers);
-  for (const name of ['content-length', 'etag', 'last-modified']) headers.delete(name);
-  return new Response(withNotes(await res.text(), notes), { status: res.status, statusText: res.statusText, headers });
+  const blocks = releaseNoteBlocks(notes).map(({ heading, notes: lines }) => ({ heading, notes: lines }));
+  return { blocks, updated: typeof notes?.updated === 'string' ? notes.updated : null };
+}
+
+/**
+ * The same notes as a bare list, with no styling: what is answered when site-shell cannot
+ * draw the page. Every value is written as text: a note is stored text, and the store can
+ * be changed outside the tool.
+ */
+function barePage({ blocks }) {
+  const list = blocks.map(({ heading, notes }) => `<h2>${esc(heading)}</h2><ul>${notes.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>`).join('\n');
+  const main = list ? `<main data-release-notes>\n${list}\n</main>` : '<p class="none" data-release-notes>No release notes yet.</p>';
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Release notes: Quiz Room</title></head><body>\n<h1>Release notes</h1>\n${main}\n<p><a href="/quiz">Quiz Room</a></p>\n</body></html>\n`;
+  return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+}
+
+/**
+ * The answer for the page. `shell` is env.SHELL. It fails open: unbound, without the
+ * method, unreachable or throwing, the visitor gets the bare list.
+ */
+export async function notesPage(shell, store, declared) {
+  const data = await read(store, declared);
+  if (shell) {
+    try {
+      return await shell.releaseNotes(data, { app: 'quiz', path: PAGE_PATH, icon: ICON });
+    } catch (err) {
+      console.error('site-shell: releaseNotes failed, serving the bare list:', String(err));
+    }
+  }
+  return barePage(data);
+}
+
+/** The page for GET and HEAD; its other forms are sent to its one address, keeping the query. */
+export function notesAnswer(req, url, env, declared) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Method Not Allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
+  if (url.pathname !== NOTES_PATH) return new Response(null, { status: 307, headers: { location: `${PAGE_PATH}${url.search}` } });
+  return notesPage(env.SHELL, env.FLAGS, declared);
 }

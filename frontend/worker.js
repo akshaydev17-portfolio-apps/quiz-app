@@ -29,17 +29,15 @@
  * site-shell directly, so this Worker sees a bare `/_site/*` only under
  * `wrangler dev`, where it stands in for that route.
  *
- * One page is not served as built: /quiz/release-notes. Its notes are not in the export.
- * They are in this environment's switch store (the `FLAGS` key-value binding: quiz-app-flags
+ * One page is not in the export: /quiz/release-notes. site-shell draws it whole, from the
+ * notes in this environment's switch store (the `FLAGS` key-value binding: quiz-app-flags
  * for the live Worker, quiz-app-flags-preprod for the pre-prod twin), written there by the
- * portfolio-app tool's `flags` commands and by nothing in this repository. For each request
- * the notes are read through the tool's provider and written into the page before it goes
- * to site-shell (release-notes.js). The Worker only ever reads the store. With no binding,
- * a store that cannot be read, or nothing recorded, the page is served as built: "No
- * release notes yet.".
+ * portfolio-app tool's `flags` commands and by nothing in this repository. The Worker only
+ * ever reads the store. When site-shell cannot draw the page, the Worker answers a bare
+ * list of the same notes (release-notes.js).
  */
 import declared from '../flags.json' with { type: 'json' };
-import { NOTES_PATH, notesPage } from './release-notes.js';
+import { NOTES_PATH, OTHER_FORMS, notesAnswer } from './release-notes.js';
 
 const PREFIX = /^\/quiz(?=\/|$)/;
 
@@ -50,9 +48,9 @@ export default {
     u.pathname = u.pathname.replace(PREFIX, '') || '/';
     if (u.pathname.startsWith('/_site/') && env.SHELL) return env.SHELL.fetch(new Request(u, req));
     if (!ours) return fetch(req);
+    if (u.pathname === NOTES_PATH || OTHER_FORMS.includes(u.pathname)) return notesAnswer(req, u, env, declared);
     const asset = async () => reprefixRedirect(await env.ASSETS.fetch(new Request(u, req)), u);
-    const page = u.pathname === NOTES_PATH ? () => notesPage(asset, env.FLAGS, declared) : asset;
-    return withShell(await page(), env, page, 'quiz', '/quiz/_site/');
+    return withShell(await asset(), env, asset, 'quiz', '/quiz/_site/');
   },
 };
 

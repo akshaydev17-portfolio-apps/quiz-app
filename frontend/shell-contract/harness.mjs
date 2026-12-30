@@ -35,7 +35,6 @@ export const PAGES = {
   '/quiz/admin/evaluators': 'admin/evaluators.html',
   '/quiz/view?id=x': 'view.html',
   '/quiz/signin': 'signin.html',
-  '/quiz/release-notes': 'release-notes.html',
 };
 
 // Each exported page's crumbs after "Quiz Room" in the site path (Masthead's `tail`).
@@ -50,7 +49,6 @@ export const TAILS = {
   'admin/evaluators.html': [{ label: 'Admin', href: '/quiz/admin' }, { label: 'AI evaluators' }],
   'view.html': [{ label: 'View' }],
   'signin.html': [{ label: 'Sign in' }],
-  'release-notes.html': [{ label: 'Release notes' }],
 };
 
 before(() => {
