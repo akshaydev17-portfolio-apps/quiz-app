@@ -119,9 +119,11 @@ step to `ci.yml`; nothing here is in its way.
   (`releaseNoteBlocks`); this repo words nothing and escapes every value. The notes change
   without a deploy, so the answer carries no `ETag`, `Last-Modified` or `Content-Length`
   of the file's. The page then goes through site-shell like every other.
-- **It fails open.** With no store bound, nothing recorded, or a store that cannot be read
-  (logged as `release notes: could not be read, serving the page as built:`), the page is
-  served as built and says "No release notes yet.". The Worker only ever reads the store:
+- **It fails open.** With no store bound, nothing recorded, or a store that cannot be
+  read, the page is served as built and says "No release notes yet.". Only a store that
+  cannot be read is logged, by the tool's provider, as
+  `flags: the release notes could not be read (<reason>)`: once for each running copy of
+  the Worker, until that copy next reads the switch states. The Worker only ever reads the store:
   two keys, `release-notes` and `state`.
 - **React leaves the Worker's markup where it is.** The place for the notes is filled
   through `dangerouslySetInnerHTML` with `suppressHydrationWarning`, and its first value in

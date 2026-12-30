@@ -165,14 +165,17 @@ test('nothing recorded, no store bound, or a store that cannot be read: the page
   down.down = true;
   const cases = { 'an empty store': fakeStore(), 'no binding': undefined, 'a store that is down': down,
     'a store holding something else': fakeStore({ 'release-notes': 'not json at all' }) };
+  const unreadable = ['a store that is down', 'a store holding something else'];
   for (const [name, FLAGS] of Object.entries(cases)) {
+    errors.mock.resetCalls();
     const res = await get({ ASSETS: assets(), FLAGS });
     assert.equal(res.status, 200, name);
     assert.equal(await res.text(), BUILT, name);
+    const logged = errors.mock.calls.map((call) => String(call.arguments[0]));
+    assert.equal(logged.length, unreadable.includes(name) ? 1 : 0, `${name}: only a store that could not be read is logged`);
+    for (const line of logged) assert.match(line, /^flags: the release notes could not be read \(.+\)$/, name);
     assert.equal(res.headers.get('etag'), null, `${name}: still no validator, so the notes show as soon as they exist`);
   }
-  assert.ok(errors.mock.callCount() >= 1, 'a store that could not be read is logged');
-  for (const call of errors.mock.calls) assert.match(String(call.arguments[0]), /^(flags|release notes): /);
 });
 
 test('the notes go through site-shell like every page, and its fallback fetches them again', async (t) => {
