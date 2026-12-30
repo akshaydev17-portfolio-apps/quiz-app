@@ -28,6 +28,14 @@ function splitGroups(groups: Group[]) {
   return { free, singles };
 }
 
+/**
+ * The release notes, linked at the foot of this page. A full navigation, not a client-side
+ * one: the notes are written into that page by the Worker as it is served
+ * (worker.js), and a plain link asks for no page data of it, so a signed-out visitor's
+ * browser requests nothing but the page itself.
+ */
+const RELEASE_NOTES_HREF = '/quiz/release-notes';
+
 /** Today's card for a signed-in reader; for a signed-out visitor, the card with Sign up and View. */
 function CardFor({ card, kicker }: { card: AnyCard; kicker?: string }) {
   return 'open_attempt' in card ? <SetCard card={card} kicker={kicker} /> : <PublicSetCard card={card} kicker={kicker} />;
@@ -175,6 +183,9 @@ export default function Home() {
           </section>
         );
       })}
+      <footer className="pagefoot">
+        <a className="linkbtn" href={RELEASE_NOTES_HREF}>Release notes</a>
+      </footer>
       {me && me.display_name === null && <NamePrompt email={me.email} onSaved={setMe} />}
     </div>
   );

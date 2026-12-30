@@ -8,11 +8,12 @@
     "build:check": "NEXT_DIST_DIR=.next-build next build",
     "test:config": "node --test config.test.mjs",
     "test:lib": "node --experimental-strip-types --test lib/*.test.ts",
-    "test:worker": "node --test worker.test.mjs",
+    "test:worker": "node --test worker.test.mjs release-notes.test.mjs",
     "test:export": "node --test export.test.mjs",
     "test:shell": "node --test shell-contract/contract.test.mjs",
     "test:hydration": "node --test shell-contract/hydration.test.mjs",
-    "test:overflow": "node --test shell-contract/overflow.test.mjs"
+    "test:overflow": "node --test shell-contract/overflow.test.mjs",
+    "test:notes": "node --test shell-contract/notes-page.test.mjs"
   },
   "dependencies": {
     "highlight.js": "^11.12.0",

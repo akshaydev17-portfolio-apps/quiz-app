@@ -1,8 +1,9 @@
 name: Release
 
-# Releases the Quiz Room: promotes one commit from pre-prod to the live site.
+# Releases the Quiz Room: promotes one commit from pre-prod to the live site, under a
+# version, and tags that commit with the version.
 #
-#   gh workflow run release.yml --ref main -f sha=<full commit sha>
+#   gh workflow run release.yml --ref main -f sha=<full commit sha> -f version=vX.Y.Z
 #
 # Started by hand, and only on the owner's word for that release: nothing starts it
 # automatically, and a green pre-prod only means the commit may be released.
@@ -12,22 +13,70 @@ name: Release
 # Workers are running this commit"). Any other commit is refused. deploy.yml checks out
 # exactly that commit and, for `production`, runs the release gate before it runs any file
 # of it. The gate passes only when the commit is on main, GitHub's newest preprod
-# deployment of it succeeded, and Cloudflare says quiz-app-backend-preprod and
-# quiz-app-frontend-preprod are running it now. deploy.yml then checks the live sign-in
+# deployment of it succeeded, Cloudflare says quiz-app-backend-preprod and
+# quiz-app-frontend-preprod are running it now, and pre-prod's release record holds the
+# commit under exactly the version given here. deploy.yml then checks the live sign-in
 # layout, builds the frontend, bundles the API Worker, applies the commit's pending
 # migrations to the live database quiz-app (the restore point is printed first), deploys
 # the API Worker and then the frontend Worker tagged with the sha, and requires Cloudflare
 # to read the sha back from both.
 #
+# The version is the one the owner's word for this release names, and the one pre-prod's
+# release record holds this commit under (`portfolio-app flags release --env preprod --sha
+# <sha> --version vX.Y.Z`, recorded before the release so the owner reads the notes on
+# pre-prod first). It is `v`, three plain numbers and two dots, as in v1.0.0: no leading
+# zero, nothing before or after. The owner releases what he read: before anything is built,
+# migrated or deployed, the gate refuses a version that is not of that form, a version
+# pre-prod's record does not hold this commit under (never recorded there, or recorded as
+# another number), and one live's record cannot take (the commit is recorded there under
+# another, or the version is not higher than every one live recorded). The refusal prints
+# the command that records the version on pre-prod first. A release started with no version
+# is refused by GitHub, and one given an empty version by deploy.yml's Guard.
+#
+# Two jobs, the second needing the first:
+#
+#   production  the deploy above, the gate first.
+#   tag         only after that job succeeded: the tool's release-tag step makes the
+#               annotated tag vX.Y.Z at the released commit and pushes that one ref,
+#               without force. It refuses, and makes no tag, unless every live Worker runs
+#               the commit, the commit is on main, pre-prod's release record holds it under
+#               that version now, live's record holds it under that version or could take
+#               it (not under another, and the version is higher than every one live
+#               recorded), and the repository has no tag of that name on another commit. A
+#               tag that already names this commit is left as it is and the step passes,
+#               so the job can be run again.
+#
+# The tag job is the only job of any workflow here whose token may write. It has
+# `contents: write`, which a push of a tag needs, and nothing else. The step uses it to
+# create one tag. It never moves or deletes a tag and never forces a push: a tag of that
+# name on another commit is refused before anything is pushed, and git itself refuses a
+# plain push over an existing tag. The job checks out the released commit and runs no file
+# of it: its only steps are the checkout, Node, and the tool's action, which reads the
+# Worker configs and runs git.
+#
+# The tag step asks the gate's version rule again, since the gate read the records before
+# the deploy: if pre-prod's record was changed in between, it refuses. The release has then
+# still run: the live site is on the new commit, with no tag. The README ("Releases") gives
+# what to do.
+#
+# A release records no release note: the notes are recorded by hand with the tool's `flags`
+# commands, on pre-prod before the release and on live after it (README, "Releases"). No
+# workflow writes a switch store.
+#
 # Nothing else deploys the live Workers or writes the live database: a merge to main
 # reaches pre-prod only, and a manual run of deploy.yml offers pre-prod only
-# (docs/adr/0036-pre-prod-and-release.md).
+# (docs/adr/0036-pre-prod-and-release.md,
+# docs/adr/0038-a-release-has-a-version-a-public-release-notes-page-and-a-tag.md).
 
 on:
   workflow_dispatch:
     inputs:
       sha:
         description: 'The full 40-character sha of the commit to release: the one pre-prod is running'
+        required: true
+        type: string
+      version:
+        description: "The release's version, as vX.Y.Z (v1.0.0): the one the owner's word names, and the one pre-prod's release record holds this commit under"
         required: true
         type: string
 
@@ -44,4 +93,40 @@ jobs:
     with:
       environment: production
       sha: ${{ inputs.sha }}
+      # to the release gate, which asks pre-prod's release record about it before anything
+      # is built, migrated or deployed
+      version: ${{ inputs.version }}
     secrets: inherit
+
+  tag:
+    name: Tag the release
+    # Only after the deploy job succeeded: Cloudflare has read the commit back from both
+    # live Workers. A release that failed, or was cancelled, is not tagged.
+    needs: production
+    runs-on: ubuntu-latest
+    # The deploy token is a secret of the environment, and the step asks Cloudflare which
+    # commit the live Workers run and reads both release records with it. It writes nothing
+    # on Cloudflare. This is the one job outside deploy.yml that names an environment, and
+    # it names `production`, never `preprod`: the release gate reads GitHub's preprod
+    # deployment records, and this job makes none of those.
+    environment: production
+    permissions:
+      contents: write # to push the one tag; no other job of any workflow may write
+    steps:
+      # The released commit, with main and every tag: the step checks that the commit is on
+      # origin/main and that no such tag exists. The job needed the deploy job, whose Guard
+      # refused any sha that is not 40 hex characters.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tag the released commit with its version
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/release-tag@v9.0.0
+        with:
+          sha: ${{ inputs.sha }}
+          version: ${{ inputs.version }}
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

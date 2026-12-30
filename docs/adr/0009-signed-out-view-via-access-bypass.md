@@ -1,6 +1,6 @@
 # 9. The signed-out View is a fixed Access Bypass list; the Worker still owns refusal
 
-Status: Accepted (amended 2026-12-30 by [ADR 0036](0036-pre-prod-and-release.md): the Access check runs in a release, not on every push to `main`)
+Status: Accepted (amended 2026-12-30 by [ADR 0036](0036-pre-prod-and-release.md): the Access check runs in a release, not on every push to `main`; and by [ADR 0038](0038-a-release-has-a-version-a-public-release-notes-page-and-a-tag.md): the list gains a seventh destination, `akshayprabhakant.com/quiz/release-notes`, the release-notes page, with no page data of its own)
 Date: 2026-11-12
 
 ## Context

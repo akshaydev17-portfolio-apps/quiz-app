@@ -3,7 +3,7 @@
 // build`, which writes out/) and a checkout of akshaydev17-portfolio-apps/site-themes in
 // SITE_THEMES_DIR.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -35,6 +35,7 @@ export const PAGES = {
   '/quiz/admin/evaluators': 'admin/evaluators.html',
   '/quiz/view?id=x': 'view.html',
   '/quiz/signin': 'signin.html',
+  '/quiz/release-notes': 'release-notes.html',
 };
 
 // Each exported page's crumbs after "Quiz Room" in the site path (Masthead's `tail`).
@@ -49,6 +50,7 @@ export const TAILS = {
   'admin/evaluators.html': [{ label: 'Admin', href: '/quiz/admin' }, { label: 'AI evaluators' }],
   'view.html': [{ label: 'View' }],
   'signin.html': [{ label: 'Sign in' }],
+  'release-notes.html': [{ label: 'Release notes' }],
 };
 
 before(() => {
@@ -59,6 +61,26 @@ before(() => {
 
 const scratch = mkdtempSync(join(tmpdir(), 'quiz-shell-contract-'));
 after(() => rmSync(scratch, { recursive: true, force: true }));
+
+/** `wrangler dev` arguments that run every config's pre-prod environment (env.preprod). */
+export const PREPROD = ['--env', 'preprod'];
+
+// Where every session of this run keeps its local resources.
+const STATE = join(scratch, 'state');
+
+/**
+ * Writes `values` (key to JSON value) into the local switch store the frontend Worker binds
+ * as FLAGS, in the environment `extra` selects (PREPROD for the twin's own store), for the
+ * sessions of this run. Local workerd only: the wrangler command is given --local, and no
+ * test here holds a token.
+ */
+export function storeLocally(values, extra = []) {
+  for (const [key, value] of Object.entries(values)) {
+    const run = spawnSync(wrangler, ['kv', 'key', 'put', key, JSON.stringify(value), '--binding', 'FLAGS', '--local', '--persist-to', STATE, '-c', APP, ...extra],
+      { cwd: frontend, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' }, encoding: 'utf8' });
+    if (run.status !== 0) throw new Error(`could not write ${key} to the local switch store:\n${run.stdout}${run.stderr}`);
+  }
+}
 
 /** A port nothing is listening on right now (the OS picks it). */
 function freePort() {
@@ -76,11 +98,12 @@ function freePort() {
  * Starts one wrangler dev session and stops it when the test ends. The dev
  * registry is private to this run: a site-shell left running by any other
  * `wrangler dev` on the machine would otherwise answer this session's binding.
+ * `extra` is more arguments for it (PREPROD).
  */
-export async function session(t, configs) {
+export async function session(t, configs, extra = []) {
   const port = await freePort();
-  const args = ['dev', ...configs.flatMap((c) => ['-c', c]), '--ip', '127.0.0.1', '--port', String(port),
-    '--inspector-port', String(await freePort()), '--persist-to', join(scratch, 'state'), '--log-level', 'info'];
+  const args = ['dev', ...configs.flatMap((c) => ['-c', c]), ...extra, '--ip', '127.0.0.1', '--port', String(port),
+    '--inspector-port', String(await freePort()), '--persist-to', STATE, '--log-level', 'info'];
   const env = { ...process.env, WRANGLER_SEND_METRICS: 'false', WRANGLER_REGISTRY_PATH: join(scratch, 'registry') };
   const child = spawn(wrangler, args, { cwd: frontend, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';

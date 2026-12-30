@@ -51,7 +51,7 @@ jobs:
       # allowed-destination: the only address pre-prod's send_email binding may name, and
       # it is one nothing can be delivered to.
       - name: The pre-prod environment shares nothing with the live Workers (portfolio-app check-env)
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-env@v7.1.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-env@v9.0.0
         with:
           domain: akshayprabhakant.com
           allow-cron: '* * * * *'
@@ -147,7 +147,9 @@ jobs:
 
       # worker.js strips the /quiz prefix and re-prefixes redirects; a regression
       # there sends a reader out of the app to GitHub Pages. It also passes HTML
-      # through site-shell and must fail open when site-shell is down.
+      # through site-shell and must fail open when site-shell is down. And it writes
+      # the release notes into /quiz/release-notes from the switch store, which it
+      # only ever reads; the tool's provider file must be the tool's, byte for byte.
       - name: Frontend — static-assets Worker tests
         working-directory: frontend
         run: npm run test:worker
@@ -197,6 +199,20 @@ jobs:
         env:
           SITE_THEMES_DIR: ${{ github.workspace }}/site-themes
         run: npm run test:overflow
+
+      # The release-notes page read from the screen, in the same Chrome through the same
+      # local workerd and site-shell, with the Worker's local switch store holding the
+      # document the tool writes for a first version and the lines from before versions:
+      # the two blocks, their headings and every line, after React has taken the page over,
+      # on a wide screen and on a phone; a store with nothing recorded; the live Worker
+      # showing nothing of pre-prod's store; the link at the foot of the quiz home. No
+      # Cloudflare store is read: only the first recording on pre-prod shows that.
+      # Reuses the export and checkout above.
+      - name: Frontend — the release-notes page
+        working-directory: frontend
+        env:
+          SITE_THEMES_DIR: ${{ github.workspace }}/site-themes
+        run: npm run test:notes
 
       # With the commands the deploy uses. A dry run needs no account and uploads nothing;
       # it prints each environment's bindings. Last, since pywrangler writes its vendored

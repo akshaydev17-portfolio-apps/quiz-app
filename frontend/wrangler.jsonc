@@ -31,6 +31,15 @@
   // open: if site-shell is down, the page is served exactly as built.
   "services": [{ "binding": "SHELL", "service": "site-shell" }],
 
+  // The Quiz Room's switch store, a Workers KV namespace: the release notes the page at
+  // /quiz/release-notes shows, and which feature switches are on (the app declares none
+  // yet: flags.json). This id is the live store, quiz-app-flags. worker.js reads it
+  // through the portfolio-app tool's provider (flags-provider.mjs) and never writes it;
+  // the tool's `flags` commands, run by hand, are the only things that do. The id is not
+  // a secret. `portfolio-app bootstrap --flags-only --apply` created the store and wrote
+  // its id here.
+  "kv_namespaces": [{ "binding": "FLAGS", "id": "903a5e76841a4fee8c42ef86e92c38cd" }],
+
   "env": {
     // The pre-prod twin: Worker quiz-app-frontend-preprod (wrangler appends the
     // environment's name), deployed with `--env preprod`. It answers only at
@@ -51,7 +60,11 @@
       ],
       // The Worker has no cron; stated so none is ever inherited.
       "triggers": { "crons": [] },
-      "services": [{ "binding": "SHELL", "service": "site-shell-preprod" }]
+      "services": [{ "binding": "SHELL", "service": "site-shell-preprod" }],
+      // The twin's own switch store, quiz-app-flags-preprod: never the live one. What is
+      // recorded here shows on pre-prod's page only. `portfolio-app bootstrap --env preprod
+      // --flags-only --apply` created it and wrote its id here.
+      "kv_namespaces": [{ "binding": "FLAGS", "id": "0e45608aaa55430fba048cf0ad736f1a" }]
     }
   }
 }

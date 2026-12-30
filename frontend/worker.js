@@ -28,7 +28,19 @@
  * script). In production the zone routes akshayprabhakant.com/_site/* to
  * site-shell directly, so this Worker sees a bare `/_site/*` only under
  * `wrangler dev`, where it stands in for that route.
+ *
+ * One page is not served as built: /quiz/release-notes. Its notes are not in the export.
+ * They are in this environment's switch store (the `FLAGS` key-value binding: quiz-app-flags
+ * for the live Worker, quiz-app-flags-preprod for the pre-prod twin), written there by the
+ * portfolio-app tool's `flags` commands and by nothing in this repository. For each request
+ * the notes are read through the tool's provider and written into the page before it goes
+ * to site-shell (release-notes.js). The Worker only ever reads the store. With no binding,
+ * a store that cannot be read, or nothing recorded, the page is served as built: "No
+ * release notes yet.".
  */
+import declared from '../flags.json' with { type: 'json' };
+import { NOTES_PATH, notesPage } from './release-notes.js';
+
 const PREFIX = /^\/quiz(?=\/|$)/;
 
 export default {
@@ -38,7 +50,8 @@ export default {
     u.pathname = u.pathname.replace(PREFIX, '') || '/';
     if (u.pathname.startsWith('/_site/') && env.SHELL) return env.SHELL.fetch(new Request(u, req));
     if (!ours) return fetch(req);
-    const page = async () => reprefixRedirect(await env.ASSETS.fetch(new Request(u, req)), u);
+    const asset = async () => reprefixRedirect(await env.ASSETS.fetch(new Request(u, req)), u);
+    const page = u.pathname === NOTES_PATH ? () => notesPage(asset, env.FLAGS, declared) : asset;
     return withShell(await page(), env, page, 'quiz', '/quiz/_site/');
   },
 };

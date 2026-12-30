@@ -1,6 +1,6 @@
 # 37. In the pre-prod copy a model endpoint's label is declared as not an address; the tool's actions move to v7.1.0
 
-Status: Accepted. Amends [ADR 0036](0036-pre-prod-and-release.md) (two columns it listed as holding no running text hold an `@`; three more are declared free text; the tool's actions are at `v7.1.0`).
+Status: Accepted (amended 2026-12-30 by [ADR 0038](0038-a-release-has-a-version-a-public-release-notes-page-and-a-tag.md): the tool's actions are at `v9.0.0`, and release notes by version, which this ADR left out, are taken up). Amends [ADR 0036](0036-pre-prod-and-release.md) (two columns it listed as holding no running text hold an `@`; three more are declared free text; the tool's actions are at `v7.1.0`).
 Date: 2026-12-30
 
 ## Context
