@@ -28,7 +28,8 @@
   // The shared site parts (the theme and the site path): every HTML page goes through
   // site-shell's compose() (akshaydev17-portfolio-apps/site-themes, shell/). site-shell must
   // be deployed before this binding is, or this deploy fails. worker.js fails
-  // open: if site-shell is down, the page is served exactly as built.
+  // open: if site-shell is down, a page is served exactly as built, and the release notes,
+  // which site-shell draws whole (releaseNotes()), as a bare list.
   "services": [{ "binding": "SHELL", "service": "site-shell" }],
 
   // The Quiz Room's switch store, a Workers KV namespace: the release notes the page at
