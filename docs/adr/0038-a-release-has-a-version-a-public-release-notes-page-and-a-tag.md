@@ -52,15 +52,16 @@ major versions, and each one's upgrade notes were applied:
   alone and can write a stale copy back over a newer one. No job of this repository writes
   a store (no workflow uses `flags-record-check` or `rollback`, and none runs a `flags`
   command), so the writers are the commands run by hand, from a checkout of the tool at
-  `v9.0.0` or later. `test_workflows.py` refuses any line of a workflow that names an
-  older version, and any step that would write a store.
+  `v9.0.0` or later. `test_workflows.py` refuses any step that uses an older
+  version, and any step that would write a store.
 
   The gate and the tag step make one more request for each record, may list a record's
   copies for up to three minutes for each store, and have two new refusals (an incomplete
   list of copies; two writes that did not see each other). The README, "Releases", says what
   to do for each. Neither has been seen on a real store.
 
-`ci.yml` also runs the tool's `flags-check`, which needs no token.
+CI does not run the tool's `flags-check` yet: `flags.json` declares no switch, so there is
+nothing for it to check. It arrives with the first switch.
 
 ### The stores, and who makes them
 
@@ -95,15 +96,14 @@ deploy a Worker that binds one and to record notes. The plan names the token tha
 ### `flags.json` declares no switch, and the app has no OpenFeature SDK
 
 `flags.json` is `{ "version": 1, "flags": {}, "retired": [] }`. It is there because the
-tool's provider takes the declared switches, and so that the first switch arrives into a
-repository that already checks it (`flags-check`, in every run of the tests).
+tool's provider takes the declared switches, and the Worker passes it to the provider.
 
 `frontend/flags-provider.mjs` is the tool's provider file, copied byte for byte;
 `release-notes.test.mjs` holds its SHA-256, so an edit here fails. The Worker uses it for
 one thing, `releaseNotes()`. **The OpenFeature SDK is not installed**: it is how an app
-reads a switch, and this app has none. The first change that adds a switch adds the SDK
-and reads the switch through it, as the tool's README describes; nothing here is in its
-way.
+reads a switch, and this app has none. The first change that adds a switch adds the SDK,
+reads the switch through it, as the tool's README describes, and adds the `flags-check`
+step to `ci.yml`; nothing here is in its way.
 
 ### The page: `/quiz/release-notes`
 
@@ -126,9 +126,11 @@ way.
 - **React leaves the Worker's markup where it is.** The place for the notes is filled
   through `dangerouslySetInnerHTML` with `suppressHydrationWarning`, and its first value in
   the browser is read from the served document before React takes the page over, so the
-  server's HTML and the first render agree and React 19 does not rewrite it. When the page
-  is reached by a client-side move instead (Back from History, say), nothing was served for
-  it: the page then fetches `/quiz/release-notes` and takes the notes from that answer.
+  server's HTML and the first render agree and React 19 does not rewrite it. Back from
+  another page of the app in the same page load shows the notes already read. When the page
+  is reached by a client-side move in a page load that never served it (History, a reload
+  there, then Back), the page fetches `/quiz/release-notes` and takes the notes from that
+  answer.
 - **The quiz home links it at its foot** ("Release notes"), with a plain `<a>`, not a Next
   `<Link>`: following it loads the page from the Worker, which is what writes the notes in,
   and asks for no page data (`/quiz/release-notes.txt`).
@@ -168,7 +170,8 @@ for a signed-out visitor at once.
   (`/quiz/release-notes.txt`, `/quiz/release-notes/*`, a glob) is refused.
 - The page's data file, `/quiz/release-notes.txt`, is not made public and is never asked
   for by the app's own link. A client-side move to the page from another page of the app
-  (only Back and Forward do that) fetches the page itself.
+  (only Back and Forward do that) fetches the page itself, unless this page load already
+  has the notes.
 
 The slash form on the live host, once the destination is added, is expected to be public
 and to answer `307` to the bare form, as `/quiz/view/` does today with only `quiz/view` on
@@ -222,14 +225,16 @@ Shown here, with no Cloudflare account:
   412 px, with no console error or hydration warning; "No release notes yet." for a store
   with nothing recorded, or with only the lines from before versions; the live Worker
   showing nothing of pre-prod's store and the reverse; a signed-out reader; the link at the
-  foot of the quiz home; the slash form; Back from another page.
+  foot of the quiz home; the slash form; Back from another page after a
+  reload there, which fetches the notes.
 - `.github/scripts/test_workflows.py`: the version reaches the Guard, the gate and the tag
   step and nothing else; a release with no version is refused by the Guard before the gate;
   the tag job is the only one that may write, needs the deploy, and has exactly its three
-  steps; no line is below `v9.0.0`; no step writes a store.
+  steps; no step uses the tool below `v9.0.0`; no step writes a store.
 - `test_access_check.py` and `test_smoke.py`: the Access rules with and without the new
   destination; the smoke check of the page against a stand-in host.
-- The tool's own `check-env` and `flags check` at `v9.0.0`, run over this branch.
+- The tool's own `check-env` and `flags check` at `v9.0.0`, run by hand over this
+  branch; of the two, CI runs `check-env` only.
 
 Not shown by any of it, and seen only on the real thing:
 

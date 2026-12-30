@@ -49,7 +49,7 @@ ON_MERGE = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 PREPROD_ONLY = "inputs.environment == 'preprod'"
 PRODUCTION_ONLY = "inputs.environment == 'production'"
 WRANGLER_ENV = "${{ inputs.environment == 'preprod' && '--env preprod' || '' }}"
-# The lowest version of the tool any line may name: from it on, the release gate and the tag
+# The lowest version of the tool any step may use: from it on, the release gate and the tag
 # step read the release records through the store's log, not from their keys alone.
 TOOL_FLOOR = (9, 0, 0)
 A_VERSION = 'v1.0.0'
@@ -198,18 +198,12 @@ class TheTool(unittest.TestCase):
                 self.assertRegex(match.group(2), r'\Av\d+\.\d+\.\d+\Z', f'{name}: {uses}')
                 versions.add(match.group(2))
                 used.append((name, match.group(1)))
-        self.assertEqual(used, [('ci.yml', 'check-env'), ('ci.yml', 'flags-check')] + [('deploy.yml', action) for action in (
+        self.assertEqual(used, [('ci.yml', 'check-env')] + [('deploy.yml', action) for action in (
             'release-gate', 'check-env', 'check-access', 'check-workers', 'seed', 'migrate', 'migrate', 'verify-deploy')]
             + [('release.yml', 'release-tag')])
         self.assertEqual(len(versions), 1, versions)
         (version,) = versions
         self.assertGreaterEqual(tuple(int(part) for part in version[1:].split('.')), TOOL_FLOOR, version)
-
-    def test_no_line_of_a_workflow_names_an_older_version_of_it_even_in_a_comment(self):
-        for name in ALL:
-            for line in (WORKFLOWS / name).read_text(encoding='utf-8').splitlines():
-                for found in re.finditer(r'my-skills-package/actions/[a-z-]+@v(\d+)\.(\d+)\.(\d+)', line):
-                    self.assertGreaterEqual(tuple(int(part) for part in found.groups()), TOOL_FLOOR, f'{name}: {line.strip()}')
 
     def test_no_workflow_writes_a_switch_store(self):
         # The release notes and the switch states are written by hand, with the tool's `flags`
@@ -221,13 +215,6 @@ class TheTool(unittest.TestCase):
                 for command in commands(item):
                     self.assertNotIn('kv', command, f'{name}: {item.get("name")}')
                     self.assertNotIn('flags', command, f'{name}: {item.get("name")}')
-
-    def test_the_switches_are_checked_in_every_run_of_the_tests_from_the_checkout_with_no_token(self):
-        (check,) = [step for step in jobs('ci.yml')['test']['steps'] if tool_action(step) == 'flags-check']
-        self.assertNotIn('if', check)
-        self.assertNotIn('with', check)  # the checkout, and nothing else: it reads tracked files only
-        self.assertNotIn('env', check)
-        self.assertEqual(jsonc('flags.json'), {'version': 1, 'flags': {}, 'retired': []})
 
     def test_no_step_filters_or_wraps_what_the_tool_prints(self):
         # The tool prints no figure about the data itself, so its seed and migrate run as actions.

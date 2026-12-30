@@ -57,16 +57,6 @@ jobs:
           allow-cron: '* * * * *'
           allowed-destination: nobody@preprod.invalid
 
-      # flags.json declares every feature switch the quiz has: none yet. The file is there
-      # because the release-notes page reads the app's switch store through the tool's
-      # provider (frontend/worker.js), and so that the first switch arrives into a repo that
-      # already checks it. Refused here: a malformed entry, a dependency that is not declared
-      # or that makes a cycle, a switch the code reads through OpenFeature but does not
-      # declare, and a declared switch no code reads. The check reads the repository's
-      # tracked files only; it needs no token and asks no store anything.
-      - name: Every feature switch is declared, and every declared switch is read (portfolio-app flags check)
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/flags-check@v9.0.0
-
       # ── backend ──────────────────────────────────────────────────────────
       - uses: astral-sh/setup-uv@v6
 

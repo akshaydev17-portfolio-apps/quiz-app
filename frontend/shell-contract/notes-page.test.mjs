@@ -279,16 +279,21 @@ test('the quiz home links the page at its foot, with a plain link: following it 
   }
 });
 
-test('leaving the page by a link of the app and coming back keeps the notes: the page is fetched again for them', async (t) => {
+test('Back to the page after a reload on another page of the app: the page is fetched again for its notes', async (t) => {
   storeLocally({ 'release-notes': V1 }, PREPROD);
   const s = await session(t, [APP, SHELL], PREPROD);
   const { page, problems, close } = await open(s.base, NOTES, { navigableTo: ['/quiz/history', NOTES] });
   assert.deepEqual(said(await read(page)), V1_BLOCKS);
-  const started = await page.evaluate(() => performance.timeOrigin);
-  // History is a client-side move (a <Link> of the masthead); Back then renders this page in the browser.
+  // History is a client-side move (a <Link> of the masthead). The reload there starts a document
+  // that was never served the notes; Back then renders this page in the browser.
   await page.click('header.masthead .who a[href="/quiz/history"]');
   await page.waitForFunction(() => location.pathname === '/quiz/history');
   await page.waitForFunction(() => document.querySelector('.relnotes') === null);
+  await page.reload({ waitUntil: 'load' });
+  await settled(page);
+  const started = await page.evaluate(() => performance.timeOrigin);
+  const asked = [];
+  page.on('request', (r) => asked.push([new URL(r.url()).pathname, r.resourceType()]));
   await page.goBack();
   await page.waitForFunction((want) => location.pathname === want, NOTES);
   await page.waitForFunction(() => document.querySelectorAll('.relnotes ol.notes > li').length === 2, null, { timeout: 10_000 });
@@ -296,6 +301,7 @@ test('leaving the page by a link of the app and coming back keeps the notes: the
   const seen = await read(page);
   const sameLoad = (await page.evaluate(() => performance.timeOrigin)) === started;
   await close();
+  assert.deepEqual(asked.filter(([path]) => path === NOTES), [[NOTES, 'fetch']], 'the page was asked for once, by the page itself');
   assert.deepEqual(said(seen), V1_BLOCKS, 'the notes are back, not the line the page was built with');
   assert.equal(seen.text.includes(NONE), false);
   assert.equal(sameLoad, true, 'and this was a move inside the app, not a page load');

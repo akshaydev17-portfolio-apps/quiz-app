@@ -170,8 +170,9 @@ did before it had versions. The quiz home links it at its foot.
   order and their headings come from the tool's provider file, copied byte for byte
   (`frontend/flags-provider.mjs`). With nothing recorded, or a store that cannot be read,
   the page is served as built. A line recorded now can take about a minute to show.
-- **`flags.json` declares the app's feature switches: none yet.** CI checks it with the
-  tool's `flags check`.
+- **`flags.json` declares the app's feature switches: none yet.** The Worker
+  hands it to the tool's provider. CI does not run the tool's `flags check` yet: that
+  check arrives with the first switch.
 - **Who can read it.** On pre-prod, anyone signed in to pre-prod. On the live site it is
   public, like the quiz list: `akshayprabhakant.com/quiz/release-notes` is added as a
   destination of the Access application `Quiz Room (public)` after the change that adds the

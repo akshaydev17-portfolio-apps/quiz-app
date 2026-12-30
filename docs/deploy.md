@@ -354,8 +354,8 @@ screen with a local store holding a first version and the lines from before
 versions (`npm run test:notes`). It also runs the portfolio-app tool's
 `check-env` (the pre-prod environment of both Worker configs shares nothing with
 the live Workers, and each environment's `FLAGS` binding names a store of its
-own) and its `flags check` (`flags.json`, which declares no switch yet), both
-configs as wrangler resolves them (`npm run test:config`),
+own; its `flags check` is not run yet, since `flags.json` declares no switch, and
+arrives with the first one), both configs as wrangler resolves them (`npm run test:config`),
 the deploy's own helper tests (`.github/scripts/test_*.py`) and a dry-run bundle
 of both Workers for both environments.
 
