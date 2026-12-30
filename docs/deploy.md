@@ -100,9 +100,9 @@ copy desk.
    ```
 
    To roll back, delete `Quiz Room (public)`, then add `quiz` back to `Quiz Room`.
-9. **The release-notes page, public like the quiz list.** One edit, the owner's
-   to make or to order, once the change that adds the page is merged
-   ([ADR 0038](adr/0038-a-release-has-a-version-a-public-release-notes-page-and-a-tag.md)):
+9. **The release-notes page, public like the quiz list.** One edit, made after
+   the change that adds the page is merged and before the release that puts it
+   live ([ADR 0038](adr/0038-a-release-has-a-version-a-public-release-notes-page-and-a-tag.md)):
    in `Quiz Room (public)`, add the destination `quiz/release-notes`, domain
    `akshayprabhakant.com`. Nothing else: not `quiz/release-notes.txt`, not
    `quiz/release-notes/*`; the Access check of a release refuses a Bypass on
@@ -334,8 +334,8 @@ The `preprod` environment and its secrets are not entered by hand:
 `portfolio-app bootstrap --env preprod` made them, with the pre-prod Workers and
 database ([ADR 0036](adr/0036-pre-prod-and-release.md)). The two key-value
 stores the release notes are kept in, `quiz-app-flags` and
-`quiz-app-flags-preprod`, are made by `portfolio-app bootstrap --flags-only`,
-without and with `--env preprod`, which also writes each id into
+`quiz-app-flags-preprod`, were made by `portfolio-app bootstrap --flags-only`,
+without and with `--env preprod`, which also wrote each id into
 `frontend/wrangler.jsonc` (the README, "The first versioned release", has the
 commands; [ADR 0038](adr/0038-a-release-has-a-version-a-public-release-notes-page-and-a-tag.md)).
 

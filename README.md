@@ -173,9 +173,11 @@ did before it had versions. The quiz home links it at its foot.
 - **`flags.json` declares the app's feature switches: none yet.** CI checks it with the
   tool's `flags check`.
 - **Who can read it.** On pre-prod, anyone signed in to pre-prod. On the live site it is
-  public once `akshayprabhakant.com/quiz/release-notes` is a destination of the Access
-  application `Quiz Room (public)`; until then a signed-out visitor is sent to the sign-in,
-  and a signed-in solver reads it ([deploy §A.9](docs/deploy.md)).
+  public, like the quiz list: `akshayprabhakant.com/quiz/release-notes` is added as a
+  destination of the Access application `Quiz Room (public)` after the change that adds the
+  page is merged and before the release that puts it live. Without that destination a
+  signed-out visitor is sent to the sign-in, and a signed-in solver reads the page
+  ([deploy §A.9](docs/deploy.md)).
 
 [ADR 0038](docs/adr/0038-a-release-has-a-version-a-public-release-notes-page-and-a-tag.md)
 has the reasons, and what the tests show against what only pre-prod and the first release
@@ -270,23 +272,20 @@ earlier one**: an earlier version writes a record from its key alone and can wri
 copy back over a newer one. `<name>` is who runs them. No workflow runs any of them, and
 none of them deploys.
 
-**Once, before any of it: the two stores.** They are made by the tool, from the branch
-that adds the page, and their ids are committed with it (`check-env` refuses the config
-until they are):
+**The two stores exist.** They were made once, on 2026-12-30, by the tool at `v9.0.0`,
+from the branch that adds the page, and their ids are in `frontend/wrangler.jsonc`
+(`check-env` refuses a config without them):
 
 ```sh
-portfolio-app bootstrap --flags-only --repo akshaydev17-portfolio-apps/quiz-app --clone <checkout>                 # the plan: reads only
-portfolio-app bootstrap --flags-only --repo akshaydev17-portfolio-apps/quiz-app --clone <checkout> --apply         # creates quiz-app-flags
-portfolio-app bootstrap --env preprod --flags-only --repo akshaydev17-portfolio-apps/quiz-app --clone <checkout>   # the plan: reads only
-portfolio-app bootstrap --env preprod --flags-only --repo akshaydev17-portfolio-apps/quiz-app --clone <checkout> --apply   # creates quiz-app-flags-preprod
+portfolio-app bootstrap --flags-only --repo akshaydev17-portfolio-apps/quiz-app --clone <checkout> --apply                 # created quiz-app-flags
+portfolio-app bootstrap --env preprod --flags-only --repo akshaydev17-portfolio-apps/quiz-app --clone <checkout> --apply   # created quiz-app-flags-preprod
 ```
 
-Each plan lists `+ create key-value store "<name>"` and `+ write the store's id over
-REPLACE_AFTER_kv_create` (or `…_preprod`) `in frontend/wrangler.jsonc`, a `·` line saying
-`backend/wrangler.jsonc` binds no store (intended: the API Worker reads none), and whether
-each token may use key-value stores. Both the setup token and the deploy token need the
-account permission **Workers KV Storage: Edit**; the plan names the one that lacks it and,
-for the setup token, exits 2 and creates nothing.
+Run again without `--apply`, each prints a plan and reads only: the store it found, each
+Worker config's binding (and a `·` line saying `backend/wrangler.jsonc` binds no store,
+which is intended: the API Worker reads none), and whether each token may use key-value
+stores. Both the setup token and the deploy token need the account permission **Workers KV
+Storage: Edit**; the plan names the one that lacks it.
 
 **What a recording command does, and what the operator sees.** Each command reads its own
 write back before it prints its closing line. A read of the store can answer with what a
@@ -350,13 +349,15 @@ reaches pre-prod before the release, the commit to release is the new one: run s
 for it, with the same version and the same line (the version is a label on pre-prod and
 moves with it); step 2 is not run again while step 4 still prints its lines.
 
-**(b) Making the page public on the live site** is one edit in Cloudflare Access, the
-owner's to make or to order, after the change is merged and before the release: add the
+**(b) The page is made public on the live site after the merge and before the release.**
+It is one edit in Cloudflare Access, made by the fleet and by no workflow: add the
 destination `akshayprabhakant.com/quiz/release-notes` to the application `Quiz Room
-(public)` ([deploy §A.9](docs/deploy.md)). Before the release nothing links the page, so
-the edit shows nowhere. If it is left until after the release, the release still passes its
-Access check, and in the meantime a signed-out visitor who follows "Release notes" at the
-foot of the quiz home is sent to the sign-in.
+(public)` ([deploy §A.9](docs/deploy.md)). In that order the edit shows nowhere when it is
+made: until the release, nothing links the page and the live Worker has no such page, so a
+signed-out visitor who types the address gets the app's "not found". From the release on,
+the link at the foot of the quiz home leads a signed-out visitor to the page. The release
+passes its Access check with or without the destination; were the edit left until after the
+release, the link would lead a signed-out visitor to the sign-in in the meantime.
 
 **(c) The live release, on the owner's word for it.** `<commit>` is the commit pre-prod runs
 and holds as `v1.0.0`; `<the owner's words>` are the words of that go-ahead, as given. If

@@ -27,8 +27,9 @@ Two things make the Quiz Room different from the atlas:
   visitor may reach (ADR 0009). A new page is signed-in only until it is on that list.
 
 Not in this change: recording any release note (the owner approves the wording first, and
-the lines are in no file of this repository), any deploy or release, any store on
-Cloudflare, any setting in Cloudflare Access or GitHub, and any feature switch.
+the lines are in no file of this repository), any deploy or release, any setting in
+Cloudflare Access or GitHub, and any feature switch. The two stores were made for it by
+the fleet, with the tool (below); nothing in this repository creates one.
 
 ## Decision
 
@@ -74,18 +75,19 @@ binds none. `check-env` (rule C9) holds the binding: the only key-value binding 
 each environment has a real id, and pre-prod's is not the live one. `frontend/config.test.mjs`
 holds the same of the configs as wrangler resolves them.
 
-**This change created nothing on Cloudflare.** The two stores are made by the tool, run by
-the fleet from this branch:
+**The two stores were made on 2026-12-30 by the tool at `v9.0.0`, run by the fleet from
+this branch**, and by nothing in this repository:
 
 ```sh
 portfolio-app bootstrap --flags-only --repo akshaydev17-portfolio-apps/quiz-app --clone <checkout> [--apply]                # quiz-app-flags
 portfolio-app bootstrap --env preprod --flags-only --repo akshaydev17-portfolio-apps/quiz-app --clone <checkout> [--apply]  # quiz-app-flags-preprod
 ```
 
-Without `--apply` each prints a plan and reads only: `+ create key-value store "<name>"`
-and `+ write the store's id over REPLACE_AFTER_kv_create[_preprod] in frontend/wrangler.jsonc`
-(and a `·` line saying `backend/wrangler.jsonc` binds no store, which is intended). With
-`--apply` it creates the store with the setup token and writes its id into the config. Both
+Without `--apply` each prints a plan and reads only. For a store that does not exist yet
+the plan lists `+ create key-value store "<name>"` and that it will write the store's id
+over the marker in `frontend/wrangler.jsonc` (and a `·` line saying `backend/wrangler.jsonc`
+binds no store, which is intended). With `--apply` it created the store with the setup
+token and wrote its id into the config: two lines of that file, committed here. Both
 tokens need the account permission **Workers KV Storage: Edit**: the setup token to create
 a store, the deploy token (the `CLOUDFLARE_API_TOKEN` secret of both GitHub environments) to
 deploy a Worker that binds one and to record notes. The plan names the token that lacks it.
@@ -143,16 +145,20 @@ Only routes under `/quiz` are touched: the frontend Worker's one route is
 **On pre-prod**, the whole host is behind one sign-in, so the page is read signed in, as
 every pre-prod page is.
 
-**On the live site the page is meant to be public**, because the quiz's other public pages
-are: signed out, `/quiz` and `/quiz/view` answer `200` today (checked 2026-12-30). It
-becomes public by one edit in Cloudflare Access, which is not part of this change and is
-the owner's to make or to order: **add the destination `akshayprabhakant.com/quiz/release-notes`
-to the application `Quiz Room (public)`** (the Bypass application of ADR 0009).
+**On the live site the page is public**, because the quiz's other public pages are: signed
+out, `/quiz` and `/quiz/view` answer `200` today (checked 2026-12-30). It becomes public by
+one edit in Cloudflare Access, which no workflow makes and which is not part of this
+change: **the destination `akshayprabhakant.com/quiz/release-notes` is added to the
+application `Quiz Room (public)`** (the Bypass application of ADR 0009). **The decided
+order: after this change is merged, and before the release that puts the page live.**
+Until the release nothing links the page and the live Worker has none, so the edit shows
+nowhere when it is made; from the release on, the link at the foot of the quiz home works
+for a signed-out visitor at once.
 
-- **Until that destination is added**, a signed-out visitor who asks for
-  `/quiz/release-notes`, or follows the link at the foot of the quiz home, is sent to the
-  Access login (`302`), as for any signed-in page; a signed-in solver reads the page. That
-  is what the live host answers today for the path, with or without this change.
+- **Without that destination**, a signed-out visitor who asks for `/quiz/release-notes`,
+  or follows the link at the foot of the quiz home, is sent to the Access login (`302`),
+  as for any signed-in page; a signed-in solver reads the page. That is what the live host
+  answers today for the path.
 - **Once it is added**, a signed-out visitor gets the page: the masthead with "Sign in",
   the notes, and "Back to quizzes". The page's one API call, `/quiz/api/me`, stays behind
   Access and is how the page learns that nobody is signed in, exactly as on the quiz home.
@@ -227,9 +233,10 @@ Shown here, with no Cloudflare account:
 
 Not shown by any of it, and seen only on the real thing:
 
-- **That the two stores exist and both tokens may use them.** Until their ids are in
-  `frontend/wrangler.jsonc`, `check-env` refuses the config (`[C9] … has no store id`) and
-  the test job fails. That is intended: a deploy with a marker for an id would fail later.
+- **That both tokens may use the two stores.** The ids in `frontend/wrangler.jsonc` are
+  the ones the tool wrote when it created them; `check-env` refuses a config without a
+  store id (`[C9] … has no store id`), and `config.test.mjs` a marker in its place. No test
+  here asks Cloudflare whether a store of that id exists: the first pre-prod deploy does.
 - **That a deployed Worker reads a real store**, and what the tool's commands write to one:
   first seen when the notes are recorded on pre-prod. The lines used in the tests are the
   tests' own.
@@ -241,10 +248,10 @@ Not shown by any of it, and seen only on the real thing:
 
 ## Consequences
 
-- The first release needs, in this order: the two stores and their ids on `main`; the
-  merge's pre-prod deploy; the notes recorded on pre-prod and read by the owner; the
-  owner's word; the release with `version=v1.0.0`; the notes recorded on live. Making the
-  page public on the live host is one more edit, in Access.
+- The first release needs, in this order: the merge, and its pre-prod deploy; the Access
+  destination that makes the page public on live; the notes recorded on pre-prod and read
+  by the owner; the owner's word; the release with `version=v1.0.0`; the notes recorded on
+  live.
 - Adding a public page is still three edits (ADR 0009): the Access application,
   `PUBLIC_DESTINATIONS`, and an ADR. The check passes in either order.
 - Each request for the page reads two keys of the store. The provider asks for the notes
