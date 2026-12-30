@@ -64,10 +64,10 @@ count — until the solver submits or the clock runs out.
   questions, so the per-question breakdown survives even after the quiz is gone.
 - **Invite-only to take a quiz.** Cloudflare Access with an email one-time PIN
   guards every signed-in path. Once the public View is switched on, a fixed
-  Access Bypass list (the quiz list, the View page, its static code and
-  `/quiz/api/public/*`) is open to signed-out visitors, and the Worker still
-  refuses every other route without an identity
-  ([ADR 0009](docs/adr/0009-signed-out-view-via-access-bypass.md)).
+  Access Bypass list ([deploy §A.8 and §A.9](docs/deploy.md): the quiz list, the
+  View page, the release notes, the static code and `/quiz/api/public/*`) is open
+  to signed-out visitors, and the Worker still refuses every other route without
+  an identity ([ADR 0009](docs/adr/0009-signed-out-view-via-access-bypass.md)).
 - **A quiz's taker is told when marking stops, once.** When AI marking has been stopped
   for a submitted quiz for 15 minutes, or an answer in it couldn't be marked, that quiz's
   taker gets one email and a banner on the quiz home, History and results, with a link

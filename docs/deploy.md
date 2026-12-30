@@ -2,9 +2,9 @@
 
 A checklist, in order. **Access is set up before anything is deployed**, so
 `/quiz` is never publicly reachable, not even for a minute. Only §A.8, applied
-later with the owner's approval, opens a fixed list of pages to signed-out
-visitors. Sections A to G match the order you do them in; "Verify after first
-deploy" lists what only the real platform can prove.
+later with the owner's approval, and the one page §A.9 adds to it, open a fixed
+list of pages to signed-out visitors. Sections A to G match the order you do
+them in; "Verify after first deploy" lists what only the real platform can prove.
 
 > **Precondition: §A to §C come first** (Access, D1 with its `database_id`
 > committed, and the `ADMIN_EMAILS` secret), plus the GitHub `production`
@@ -15,7 +15,7 @@ deploy" lists what only the real platform can prove.
 > run while `backend/wrangler.jsonc` still holds the `REPLACE_AFTER_d1_create`
 > placeholder, and a release refuses to deploy unless Cloudflare Access keeps
 > every signed-in path behind an Allow policy and any Bypass under `/quiz` to
-> the fixed public list of §A.8.
+> the fixed public list of §A.8 and §A.9.
 
 Topology (details in [design.md](design.md) §2 and §7):
 
@@ -84,10 +84,11 @@ copy desk.
       `Quiz Room (public)`. Between the two edits no application covers
       `/quiz`, so a release started then is refused. Re-run it afterwards.
 
-   That list is the whole public surface. The Access check of a release (§E) refuses any
-   Bypass application that reaches `/quiz` and holds anything else, so adding a
-   public page means editing `PUBLIC_DESTINATIONS` in
-   `.github/scripts/access_check.py` and ADR 0009 too. Each public destination
+   That list, with the one destination step 9 adds, is the whole public surface.
+   The Access check of a release (§E) refuses any Bypass application that
+   reaches `/quiz` and holds anything else, so adding a public page
+   means editing `PUBLIC_DESTINATIONS` in `.github/scripts/access_check.py` and
+   ADR 0009 too. Each public destination
    is more specific than `quiz/*`, so it wins. Every other path stays behind
    `Invited solvers`, and the Worker answers `401` to every non-public API route
    without an identity even if Access let a request through. Then check:
