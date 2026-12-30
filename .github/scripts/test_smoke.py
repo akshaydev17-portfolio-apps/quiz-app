@@ -31,13 +31,13 @@ LOGIN = 'https://team.cloudflareaccess.com/cdn-cgi/access/login/host'
 CHUNK = '/quiz/_next/static/chunks/webpack-0123456789abcdef.js'
 RIBBON = '<style data-site-shell>html::before{content:"PRE-PROD"}</style>'
 PREPROD_PATHS = ['/quiz', CHUNK, '/quiz/play', '/quiz/api/me', '/quiz/api/attempts', '/quiz/api/public/topics', '/quiz/release-notes', '/quizfoo']
-# The page's place for its notes, as built and as the Worker writes it (frontend/release-notes.js).
+# The release-notes page's place for its notes, as site-shell draws it (site-themes, shell/releaseNotes.ts).
 NO_NOTES = '<p class="none" data-release-notes>No release notes yet.</p>'
-SOME_NOTES = '<ol class="notes" data-release-notes>\n<li><h3>v1.0.0 · 30 December 2026</h3><ul><li>A line of the notes.</li></ul></li>\n</ol>'
+SOME_NOTES = '<main data-release-notes>\n<section><h2>v1.0.0</h2><ul><li>A line of the notes.</li></ul></section>\n</main>'
 
 
-def page(ribbon, body=''):
-    return (f'<!DOCTYPE html><html><head><title>The Quiz Room</title>{RIBBON if ribbon else ""}</head>'
+def page(ribbon, body='', title='The Quiz Room'):
+    return (f'<!DOCTYPE html><html><head><title>{title}</title>{RIBBON if ribbon else ""}</head>'
             f'<body>{body}<script src="{CHUNK}" async=""></script></body></html>')
 
 
@@ -73,9 +73,9 @@ class StandIn:
     def has(self, fault):
         return fault in self.faults
 
-    def html(self, body=''):
+    def html(self, body='', title='The Quiz Room'):
         composed = {} if self.has('not_composed') else {'x-site-shell': 'b1d2; app=quiz'}
-        return 200, {'content-type': 'text/html; charset=utf-8', **composed}, page(not self.has('wrong_shell'), body).encode()
+        return 200, {'content-type': 'text/html; charset=utf-8', **composed}, page(not self.has('wrong_shell'), body, title).encode()
 
     def answer(self, path, headers):
         login = 302, {'location': LOGIN}, b''
@@ -114,11 +114,14 @@ class StandIn:
         if path == '/quiz/release-notes':
             if self.has('notes_404'):
                 return not_found
+            title = 'Release notes: Quiz Room'
+            if self.has('notes_bare'):  # the Worker's own list, when site-shell cannot draw the page
+                return 200, {'content-type': 'text/html; charset=utf-8'}, page(False, NO_NOTES, title).encode()
             if self.has('notes_no_place'):
-                return self.html()
+                return self.html(title=title)
             if self.has('notes_twice'):
-                return self.html(f'<div class="relnotes">{SOME_NOTES}{NO_NOTES}</div>')
-            return self.html(f'<div class="relnotes">{SOME_NOTES if self.has("notes_recorded") else NO_NOTES}</div>')
+                return self.html(SOME_NOTES + NO_NOTES, title)
+            return self.html(SOME_NOTES if self.has('notes_recorded') else NO_NOTES, title)
         if path == '/quizfoo' and self.has('outside_served'):
             return self.html()
         return not_found
@@ -201,6 +204,9 @@ class Fails(Case):
 
     def test_the_release_notes_page_not_served(self):
         self.assertFails('notes_404', '/quiz/release-notes is its page', 'not the Quiz Room page (404, text/html)')
+
+    def test_the_bare_list_in_place_of_the_release_notes_page(self):
+        self.assertFails('notes_bare', '/quiz/release-notes is its page', 'not composed by site-shell')
 
     def test_a_release_notes_page_with_no_place_for_the_notes(self):
         self.assertFails('notes_no_place', '0 places for the release notes in the page, not one')

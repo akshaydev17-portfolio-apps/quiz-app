@@ -1,4 +1,5 @@
-// Test only: a site-shell whose compose() always rejects. Never deployed.
+// Test only: a site-shell whose compose() always rejects, and which has no releaseNotes()
+// at all, as one deployed before that method would. Never deployed.
 import { WorkerEntrypoint } from 'cloudflare:workers';
 
 export default class ThrowingShell extends WorkerEntrypoint {

@@ -115,7 +115,7 @@ copy desk.
    ```sh
    curl -sI  https://akshayprabhakant.com/quiz/release-notes      # 200 once a release has deployed the page; 404 from the Worker before that
    curl -sI  https://akshayprabhakant.com/quiz/release-notes/     # expected: 307 to /quiz/release-notes, as /quiz/view/ answers
-   curl -sI  https://akshayprabhakant.com/quiz/release-notes.txt  # 302 to Access: the page's data file is not public
+   curl -sI  https://akshayprabhakant.com/quiz/release-notes.txt  # 302 to Access: only the page's one path is public
    ```
 
    To take it back, remove that one destination.
@@ -301,7 +301,10 @@ routes to site-shell (public, outside Access); `/quiz/_site/*` also forwards to
 site-shell's files. It fails open: with site-shell missing, unreachable or
 throwing, `worker.js` fetches the page again and serves it exactly as built
 (Classic Light, from the `:where(:root)` block at the top of `globals.css`, with
-an empty picker element).
+an empty picker element). The release-notes page is the exception: it is not in the
+export, site-shell draws it whole with `releaseNotes()`, and when it cannot (a site-shell
+without that method included) the Worker answers a bare list
+([ADR 0039](adr/0039-site-shell-draws-the-release-notes-page.md)).
 `compose()` also fills the masthead's `<site-slot name="site-path">` with the
 site row and the page's trail, built from site-themes' app list (`src/apps.ts`),
 so adding, renaming or hiding an app there reaches the quiz with no change here.
@@ -450,9 +453,10 @@ After a release, on the live site, from a machine that is not a GitHub runner:
   versioned release"): in a browser that is not signed in,
   `https://akshayprabhakant.com/quiz` has "Release notes" at its foot, and
   following it shows `/quiz/release-notes` with a block for each version, the
-  newest first, then "Before v1.0.0", under a masthead that offers "Sign in".
-  That needs §A.9; before it the link leads to the sign-in. Signed in, the same
-  page shows History and Sign out. `/quiz/set` and `/quiz/api/me` still give a
+  newest first, then "Before v1.0.0", on the page site-shell draws (a bare
+  unstyled list there means site-shell could not draw it).
+  That needs §A.9; before it the link leads to the sign-in. Signed in, it is the
+  same page. `/quiz/set` and `/quiz/api/me` still give a
   302 to Access signed out.
 
 Then work through "Verify after first deploy" below.

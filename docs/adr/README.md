@@ -42,4 +42,5 @@ or *Open questions*).
 | 0035 | The guide suggests a time limit from the finished set's written and choice questions: 3 minutes and 30 seconds each | 2026-12-25 | Accepted |
 | 0036 | A merge deploys to pre-prod only; a release, started by hand, promotes the commit to the live site; pre-prod sends no email | 2026-12-30 | Accepted (amended 2026-12-30 by 0037: a model endpoint's label is declared as not an address, and the tool's actions are at `v7.1.0`; and by 0038: a release is started with a version, the gate asks pre-prod's release record about it, and a second job tags the commit) |
 | 0037 | In the pre-prod copy a model endpoint's label is declared as not an address; the tool's actions move to v7.1.0 | 2026-12-30 | Accepted (amended 2026-12-30 by 0038: the tool's actions are at `v9.0.0`, and release notes by version are taken up) |
-| 0038 | A release has a version, a public release-notes page and a tag; the tool's actions move to v9.0.0 | 2026-12-30 | Accepted |
+| 0038 | A release has a version, a public release-notes page and a tag; the tool's actions move to v9.0.0 | 2026-12-30 | Accepted (amended 2026-12-30 by 0039: site-shell draws the page) |
+| 0039 | site-shell draws the release-notes page | 2026-12-30 | Accepted |
