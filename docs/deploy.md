@@ -100,6 +100,24 @@ copy desk.
    ```
 
    To roll back, delete `Quiz Room (public)`, then add `quiz` back to `Quiz Room`.
+9. **The release-notes page, public like the quiz list.** One edit, the owner's
+   to make or to order, once the change that adds the page is merged
+   ([ADR 0038](adr/0038-a-release-has-a-version-a-public-release-notes-page-and-a-tag.md)):
+   in `Quiz Room (public)`, add the destination `quiz/release-notes`, domain
+   `akshayprabhakant.com`. Nothing else: not `quiz/release-notes.txt`, not
+   `quiz/release-notes/*`; the Access check of a release refuses a Bypass on
+   either. Before the edit a signed-out visitor who asks for the page, or follows
+   "Release notes" at the foot of the quiz home, is sent to the sign-in, and a
+   signed-in solver reads the page; a release passes its Access check before and
+   after. Then check, signed out:
+
+   ```sh
+   curl -sI  https://akshayprabhakant.com/quiz/release-notes      # 200 once a release has deployed the page; 404 from the Worker before that
+   curl -sI  https://akshayprabhakant.com/quiz/release-notes/     # expected: 307 to /quiz/release-notes, as /quiz/view/ answers
+   curl -sI  https://akshayprabhakant.com/quiz/release-notes.txt  # 302 to Access: the page's data file is not public
+   ```
+
+   To take it back, remove that one destination.
 
 ## B. D1 (CLI, not the dashboard)
 
@@ -306,11 +324,20 @@ and cannot be copied across or read back, so both must be entered again:
   **Account · D1 · Edit** and **Account · Access: Apps and Policies · Read**, and
   scope the zone to `akshayprabhakant.com`. Reusing
   the archive's token also works if you still have its value, but Cloudflare shows
-  a token only once.
+  a token only once. The token also needs **Account · Workers KV Storage · Edit**
+  (the template has it): the frontend Worker binds a key-value store, the release
+  gate and the tag step read both stores' release records, and the release notes
+  are recorded with it. `portfolio-app bootstrap --flags-only` says whether it
+  has it.
 
 The `preprod` environment and its secrets are not entered by hand:
 `portfolio-app bootstrap --env preprod` made them, with the pre-prod Workers and
-database ([ADR 0036](adr/0036-pre-prod-and-release.md)).
+database ([ADR 0036](adr/0036-pre-prod-and-release.md)). The two key-value
+stores the release notes are kept in, `quiz-app-flags` and
+`quiz-app-flags-preprod`, are made by `portfolio-app bootstrap --flags-only`,
+without and with `--env preprod`, which also writes each id into
+`frontend/wrangler.jsonc` (the README, "The first versioned release", has the
+commands; [ADR 0038](adr/0038-a-release-has-a-version-a-public-release-notes-page-and-a-tag.md)).
 
 `.github/workflows/ci.yml` runs the tests on every push and pull request,
 including the export tests (`npm run test:export`: no bundled theme, the picker
@@ -322,9 +349,13 @@ the masthead after hydration and after a client-side navigation, and each unboun
 page in Classic Light (`npm run test:hydration`), and every page type, filled from
 fixtures, laying out at exactly the phone's width at 360, 390 and 412 px in both
 themes, with the results score on one line and History not scrolling sideways at 320
-and 390 px (`npm run test:overflow`). It also runs the portfolio-app tool's
+and 390 px (`npm run test:overflow`), and the release-notes page read from the
+screen with a local store holding a first version and the lines from before
+versions (`npm run test:notes`). It also runs the portfolio-app tool's
 `check-env` (the pre-prod environment of both Worker configs shares nothing with
-the live Workers), both configs as wrangler resolves them (`npm run test:config`),
+the live Workers, and each environment's `FLAGS` binding names a store of its
+own) and its `flags check` (`flags.json`, which declares no switch yet), both
+configs as wrangler resolves them (`npm run test:config`),
 the deploy's own helper tests (`.github/scripts/test_*.py`) and a dry-run bundle
 of both Workers for both environments.
 
@@ -337,7 +368,7 @@ address is stored but the owner's. Pre-prod sends no email. The job checks the
 pre-prod sign-in, builds, copies and migrates the pre-prod database, deploys the
 API Worker (with its email binding and its cron trigger) and then the frontend
 Worker, has Cloudflare read the commit back from both, and smoke-checks the
-pre-prod pages (`.github/scripts/smoke.py`). The pre-prod Workers, database and
+pre-prod pages, the release-notes page among them (`.github/scripts/smoke.py`). The pre-prod Workers, database and
 GitHub environment were made once by `portfolio-app bootstrap --env preprod`.
 A manual run of `deploy.yml` on `main` deploys `main`'s head to pre-prod again;
 with `refresh` ticked it first replaces the pre-prod database with a fresh copy.
@@ -345,17 +376,27 @@ with `refresh` ticked it first replaces the pre-prod database with a fresh copy.
 **A release deploys to the live site**, and nothing else does:
 
 ```sh
-gh workflow run release.yml --ref main -f sha=<the full sha pre-prod is running>
+gh workflow run release.yml --ref main -f sha=<the full sha pre-prod is running> -f version=vX.Y.Z
 ```
 
-It is started by hand, on the owner's word for that release. `deploy.yml` then
-runs for `production`: the release gate first (the commit is on `main`, its
-newest pre-prod deployment succeeded, and both pre-prod Workers are running it
-now), then the Access check below, the D1 checks, the build, the commit's pending
-migrations on the live database, both deploys, and Cloudflare reading the commit
-back. Nothing is requested from the live site by the job (Cloudflare answers
-GitHub's runners with 403); its summary points at the manual checks of §F.
-[ADR 0036](adr/0036-pre-prod-and-release.md) has which job touches which database, and what only the first real run can show.
+It is started by hand, on the owner's word for that release, with the commit and
+the release's version: the one pre-prod's release record holds that commit under
+(the README, "Releases", has how it gets there). A run with no version is
+refused. `deploy.yml` then runs for `production`: the release gate first (the
+commit is on `main`, its newest pre-prod deployment succeeded, both pre-prod
+Workers are running it now, and pre-prod's release record holds it under exactly
+that version, which live's record holds it under too or can take), then the
+Access check below, the D1 checks, the build, the commit's pending migrations on
+the live database, both deploys, and Cloudflare reading the commit back. Nothing
+is requested from the live site by the job (Cloudflare answers GitHub's runners
+with 403); its summary points at the manual checks of §F. A second job, `tag`,
+then runs only if that one succeeded: it creates the tag `vX.Y.Z` at the released
+commit and pushes that one ref, without force. It is the only job of any workflow
+here whose token may write (`contents: write`), and it never moves or deletes a
+tag. A release records no release note: those are recorded by hand, before it on
+pre-prod and after it on live.
+[ADR 0036](adr/0036-pre-prod-and-release.md) has which job touches which database, and what only the first real run can show;
+[ADR 0038](adr/0038-a-release-has-a-version-a-public-release-notes-page-and-a-tag.md) has the version, the tag and the release notes.
 
 **The Access check of a release.** Before anything is built or migrated, a
 release runs this repo's own script, `.github/scripts/access_check.py`; the
@@ -370,13 +411,13 @@ one. The release fails unless:
   `/quiz/api/topics`, `/quiz/api/attempts`, `/quiz/api/admin/sets`) is covered
   by an application with an Allow policy and no Bypass policy (Cloudflare
   evaluates Bypass before Allow);
-- each public path of §A.8 is covered by an application with an Allow policy
-  (before §A.8) or a Bypass policy (after it);
+- each public path of §A.8 and §A.9 is covered by an application with an Allow
+  policy (before the step) or a Bypass policy (after it);
 - any application with a Bypass policy that reaches `/quiz` or anything below
-  it holds only the §A.8 destinations plus `quiz`.
+  it holds only the §A.8 destinations, `quiz` and `quiz/release-notes`.
 
 So a missing or broken §A never publishes the quiz, and the check passes both
-before and after §A.8. It reads the API rather than the pages because
+before and after §A.8 and §A.9. It reads the API rather than the pages because
 Cloudflare answers GitHub's runners with a 403 instead of the login redirect.
 A token without
 **Access: Apps and Policies · Read** fails this step with a message naming that
@@ -402,6 +443,16 @@ After a release, on the live site, from a machine that is not a GitHub runner:
   `/quiz/api/me` shows `role: admin`.
 - An email *not* on the policy gets "A code has been emailed to you", but no code
   ever arrives. That is Access's documented behaviour.
+- The tag: `git ls-remote --tags https://github.com/akshaydev17-portfolio-apps/quiz-app vX.Y.Z`
+  names the released commit.
+- The release notes, once they are recorded on live (the README, "The first
+  versioned release"): in a browser that is not signed in,
+  `https://akshayprabhakant.com/quiz` has "Release notes" at its foot, and
+  following it shows `/quiz/release-notes` with a block for each version, the
+  newest first, then "Before v1.0.0", under a masthead that offers "Sign in".
+  That needs §A.9; before it the link leads to the sign-in. Signed in, the same
+  page shows History and Sign out. `/quiz/set` and `/quiz/api/me` still give a
+  302 to Access signed out.
 
 Then work through "Verify after first deploy" below.
 

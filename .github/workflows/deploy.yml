@@ -11,8 +11,8 @@ name: Deploy
 #   deploys main's head again.
 # - production: the live Workers quiz-app-backend and quiz-app-frontend, on
 #   akshayprabhakant.com, with the database quiz-app. Called only by release.yml, which a
-#   person starts by hand. A merge never reaches it, and a manual run of this workflow
-#   cannot ask for it.
+#   person starts by hand, with a commit and the release's version. A merge never reaches
+#   it, and a manual run of this workflow cannot ask for it.
 #
 # Which step touches which database:
 #
@@ -33,13 +33,20 @@ name: Deploy
 # Steps, in this order:
 #  1. Guard: the environment is one of the two; the run is on main; production only in a
 #     run a person started by hand; the commit is a full sha; pre-prod takes only the
-#     commit the run was started on, so it always equals one commit of main; both deploy
-#     secrets are set and, for preprod, both values of the service token step 13 needs.
-#     The commit is then checked out.
+#     commit the run was started on, so it always equals one commit of main; a release
+#     names its version; both deploy secrets are set and, for preprod, both values of the
+#     service token step 13 needs. The commit is then checked out.
 #  2. production only, the release gate: the commit is on main, GitHub's newest preprod
-#     deployment of it succeeded, and Cloudflare says both pre-prod Workers are running it
-#     now. It runs here, in the job that deploys, before any file of the commit is run, so
-#     nothing that calls this workflow can reach the live Workers or database around it.
+#     deployment of it succeeded, Cloudflare says both pre-prod Workers are running it
+#     now, and pre-prod's release record holds the commit under exactly the version the
+#     release was started with, which live's record holds it under too or can take. That
+#     fourth rule makes the release the one the owner read on pre-prod: a version that was
+#     never recorded there for this commit is refused with the command that records it,
+#     and one that is not vX.Y.Z is refused before any request. The gate reads the release
+#     records of the two switch stores (quiz-app-flags-preprod, quiz-app-flags) and writes
+#     nothing. It runs here, in the job that deploys, before any file of the commit is run
+#     and before the live database is migrated, so nothing that calls this workflow can
+#     reach the live Workers or database around it.
 #  3. check-env: refuses a config whose pre-prod environment could touch a live resource
 #     (wrangler copies the live routes into an environment that does not state its own),
 #     a pre-prod cron other than the one named here, a pre-prod send_email binding that
@@ -73,13 +80,20 @@ name: Deploy
 #     the live host, since the zone's bot protection answers GitHub's runners with 403;
 #     the job summary says so and names the manual checks (docs/deploy.md §F).
 #
+# A release's tag is not made here: release.yml has a second job for it, which runs only
+# after this one succeeded. No step of this workflow can push, and none writes a switch
+# store: the release notes are recorded by hand, with the tool's `flags` commands
+# (docs/adr/0038).
+#
 # One job, not one per Worker: the job is the one that makes GitHub's deployment record,
 # and the release gate reads the newest preprod record of a commit. With one job that
 # record ends in success only when both Workers are deployed, confirmed and smoke-checked.
 #
 # Steps 2, 3, 7, 8, 9 and 12, and step 4 for preprod, are the portfolio-app tool's actions
 # (akshaydev17-portfolio-apps/my-skills-package), the same for every app, each at the same
-# exact version. Dependabot proposes a newer one (.github/dependabot.yml).
+# exact version, never below v9.0.0: the gate decides from the release records, and an
+# older version reads them from their keys alone, which can answer with what a key held
+# before its last write. Dependabot proposes a newer one (.github/dependabot.yml).
 #
 # This repository is public, so this log is too. The tool's seed and migrate print no
 # figure about the data: `counts match: yes` or `counts match: no` for a copy, one yes/no
@@ -142,6 +156,13 @@ on:
         description: 'The full commit sha to deploy'
         type: string
         required: true
+      # production only: release.yml passes the version the release was started with, and
+      # the release gate asks pre-prod's release record about it. A pre-prod deploy has none.
+      version:
+        description: "For production: the release's version, as vX.Y.Z, the one pre-prod's release record holds this commit under"
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -178,6 +199,7 @@ jobs:
           # The event that started the run. In a called workflow it is the caller's: `push`
           # for a merge (ci.yml), `workflow_dispatch` for a release (release.yml).
           EVENT: ${{ github.event_name }}
+          VERSION: ${{ inputs.version }}
           CF_ACCESS_CLIENT_ID: ${{ inputs.environment == 'preprod' && secrets.CF_ACCESS_CLIENT_ID || '' }}
           CF_ACCESS_CLIENT_SECRET: ${{ inputs.environment == 'preprod' && secrets.CF_ACCESS_CLIENT_SECRET || '' }}
         run: |
@@ -201,6 +223,13 @@ jobs:
             echo "::error title=Not deployed::Pre-prod takes only the commit this run was started on ($GITHUB_SHA), not $SHA."
             exit 1
           fi
+          # A release names its version. Whether it is a version, and the right one, is the
+          # release gate's to say; asked with none, the gate would pass for as long as
+          # live's record holds no version, which is the case at the first versioned release.
+          if [ "$ENVIRONMENT" = production ] && [ -z "$VERSION" ]; then
+            echo "::error title=Not deployed::A release names its version, as vX.Y.Z: the one pre-prod's release record holds this commit under. None was given."
+            exit 1
+          fi
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::error title=Not deployed::CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must both be set in the $ENVIRONMENT environment (docs/deploy.md §E). For preprod, 'portfolio-app bootstrap --env preprod --repo $GITHUB_REPOSITORY' creates the environment and sets both."
             exit 1
@@ -215,14 +244,21 @@ jobs:
           ref: ${{ env.SHA }}
 
       # production only, and before any file of the commit is run: the commit must be on
-      # main, GitHub's newest preprod deployment of it must have succeeded, and Cloudflare
-      # must say both pre-prod Workers are running it now. So a commit pre-prod is not
-      # running is refused, whoever calls this workflow.
+      # main, GitHub's newest preprod deployment of it must have succeeded, Cloudflare
+      # must say both pre-prod Workers are running it now, and pre-prod's release record
+      # must hold the commit under exactly this version. So a commit pre-prod is not
+      # running is refused, whoever calls this workflow, with nothing built, migrated or
+      # live; so is a version the owner did not read on pre-prod for this commit: the step
+      # then prints the command that records it there first. `version` is given as the
+      # release was started with it; the gate exits 2 on one that is not vX.Y.Z, before
+      # any request. It reads both switch stores' release records with the deploy token
+      # and writes neither.
       - name: Release gate (production)
         if: inputs.environment == 'production'
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/release-gate@v7.1.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/release-gate@v9.0.0
         with:
           sha: ${{ env.SHA }}
+          version: ${{ inputs.version }}
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
@@ -240,7 +276,7 @@ jobs:
       # pre-prod, and pre-prod's send_email binding may name one address only, one nothing
       # can be delivered to.
       - name: Refuse a config whose pre-prod environment could touch a live resource
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-env@v7.1.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-env@v9.0.0
         with:
           domain: ${{ env.DOMAIN }}
           allow-cron: '* * * * *'
@@ -248,7 +284,7 @@ jobs:
 
       - name: Refuse to deploy unless the pre-prod hostname is behind its sign-in app (preprod)
         if: inputs.environment == 'preprod'
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-access@v7.1.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-access@v9.0.0
         with:
           env: preprod
           domain: ${{ env.DOMAIN }}
@@ -320,7 +356,7 @@ jobs:
       # Workers here, before anything is copied or migrated. `portfolio-app bootstrap`
       # made them and waited. It reads the API and changes nothing.
       - name: Cloudflare must already report both Workers this run deploys
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-workers@v7.1.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-workers@v9.0.0
         with:
           env: ${{ env.ENVIRONMENT }}
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -332,7 +368,7 @@ jobs:
       # is replaced by a placeholder, and the tool refuses to copy anything without it.
       - name: Replace the pre-prod database with a copy of the live one (preprod, on request)
         if: inputs.environment == 'preprod' && inputs.refresh
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/seed@v7.1.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/seed@v9.0.0
         with:
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -348,7 +384,7 @@ jobs:
       # run every migration is pending, so the first run makes the first copy.
       - name: Apply pending migrations to the pre-prod database (preprod)
         if: inputs.environment == 'preprod'
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v7.1.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v9.0.0
         with:
           env: preprod
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -360,7 +396,7 @@ jobs:
       # copies nothing, so it is not given the owner's address and the tool does not read it.
       - name: Apply pending migrations to the live database (production)
         if: inputs.environment == 'production' && github.event_name == 'workflow_dispatch'
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v7.1.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v9.0.0
         with:
           env: production
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -386,7 +422,7 @@ jobs:
           npx wrangler deploy $WRANGLER_ENV --tag "$SHA" --message "$SHA"
 
       - name: Cloudflare must say both Workers are running this commit
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/verify-deploy@v7.1.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/verify-deploy@v9.0.0
         with:
           env: ${{ env.ENVIRONMENT }}
           sha: ${{ env.SHA }}
@@ -398,6 +434,8 @@ jobs:
       # the pre-prod host and to no other, and follows no redirect. To the API the token is
       # nobody: it carries no email, so every signed-in route must answer it 401. The
       # API's public list must answer it, which shows the Worker reads its database.
+      # /quiz/release-notes must be its page with one place for the notes; the log says
+      # whether that place holds the notes of pre-prod's store or none, never a line of them.
       # No `continue-on-error` and nothing after it: when it fails, the job fails, GitHub's
       # preprod deployment record of this commit ends in "failure", and the release gate
       # refuses the commit until a later pre-prod deploy of it passes.

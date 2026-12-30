@@ -1,9 +1,10 @@
 """The deploy's Access check against fixture app lists.
 
 Run: python3 .github/scripts/test_access_check.py
-The fixtures mirror the live config read on 2026-11-12 and the planned change
-in docs/adr/0009-signed-out-view-via-access-bypass.md, as the flat records
-access_check.main() builds from the Cloudflare API.
+The fixtures mirror the live config read on 2026-11-12, the change planned then
+in docs/adr/0009-signed-out-view-via-access-bypass.md, and that config with the
+release-notes page added to the public application (ADR 0038), as the flat
+records access_check.main() builds from the Cloudflare API.
 """
 
 import os
@@ -37,10 +38,22 @@ TODAY = [
 # After step 1 of the change: the public app exists, /quiz still on the quiz app.
 STEP_ONE = TODAY + [app("Quiz Room (public)", PUBLIC, ["bypass"])]
 
-# After step 2: the bare /quiz moved to the public app.
+# After step 2: the bare /quiz moved to the public app. The layout ADR 0009 left
+# on the live host, before the release-notes page is added to the public app.
 PLANNED = [
     app("akshayprabhakant.com", [f"{H}/quiz/*"], ["allow"]),
     app("Quiz Room (public)", PUBLIC + [f"{H}/quiz"], ["bypass"]),
+    GRAPH,
+    DESK,
+    ELSEWHERE,
+]
+
+NOTES = "/quiz/release-notes"
+
+# With the release-notes page added to the public app (ADR 0038).
+WITH_NOTES = [
+    app("akshayprabhakant.com", [f"{H}/quiz/*"], ["allow"]),
+    app("Quiz Room (public)", PUBLIC + [f"{H}/quiz", f"{H}{NOTES}"], ["bypass"]),
     GRAPH,
     DESK,
     ELSEWHERE,
@@ -61,7 +74,20 @@ class Passes(unittest.TestCase):
         self.assertEqual(refusals(STEP_ONE), [])
 
     def test_planned_config(self):
+        # The live layout before the release-notes page is added to the public app: a release
+        # passes, and the page is behind sign-in, by /quiz/*, until the destination is added.
         problems, notes = find_problems(PLANNED)
+        self.assertEqual(problems, [])
+        for path in PUBLIC_PATHS:
+            if path != NOTES:
+                self.assertIn(f"{H}{path}: public, by the Bypass on 'Quiz Room (public)'.", notes)
+        self.assertIn(f"{H}{NOTES}: signed in only, by 'akshayprabhakant.com'.", notes)
+        for path in PROTECTED_PATHS:
+            self.assertIn(f"{H}{path}: signed in only, by 'akshayprabhakant.com'.", notes)
+
+    def test_with_the_release_notes_page_made_public(self):
+        self.assertIn(NOTES, PUBLIC_PATHS)
+        problems, notes = find_problems(WITH_NOTES)
         self.assertEqual(problems, [])
         for path in PUBLIC_PATHS:
             self.assertIn(f"{H}{path}: public, by the Bypass on 'Quiz Room (public)'.", notes)
@@ -115,6 +141,11 @@ class Refuses(unittest.TestCase):
 
     def test_bypass_on_a_glob_reaching_into_the_quiz(self):
         self.assertRefused(PLANNED + [app("views", [f"{H}/quiz/view*"], ["bypass"])], f"{H}/quiz/view*")
+
+    def test_the_release_notes_page_is_public_by_its_one_path_and_nothing_wider(self):
+        # Its page data, anything below it and a glob over it are not on the list.
+        for wider in (f"{H}{NOTES}.txt", f"{H}{NOTES}/*", f"{H}{NOTES}*", f"{H}/quiz/release*"):
+            self.assertRefused(PLANNED + [app("notes", [wider], ["bypass"])], wider)
 
     def test_public_app_also_holding_another_host(self):
         apps = [a for a in PLANNED if a["name"] != "Quiz Room (public)"]

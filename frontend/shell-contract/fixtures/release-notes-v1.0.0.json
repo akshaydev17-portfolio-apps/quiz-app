@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "updated": "2026-12-30T09:00:00Z",
+  "entries": [
+    {
+      "date": "2026-12-30",
+      "kind": "change",
+      "note": "A line recorded with a release, written for this test.",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "version": "v1.0.0",
+      "released": "2026-12-30"
+    }
+  ],
+  "before": {
+    "version": "v1.0.0",
+    "notes": [
+      "A first line from before versions, written for this test.",
+      "A second one, as long as a line may be: it says nothing about the quiz and is here for its length, since the tool takes a line of up to 200 characters and a phone must still wrap it inside the page.",
+      "A third, with marks a page must write as text: Q&A, \"quoted\" and the taker's own."
+    ]
+  },
+  "entry": "2026-12-30T09:00:00Z-02020202",
+  "after": "2026-12-30T09:00:00Z-01010101"
+}

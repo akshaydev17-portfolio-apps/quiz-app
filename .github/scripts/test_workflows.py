@@ -14,9 +14,13 @@ two things:
 
 They hold the rules that keep a merge from writing the live database or deploying the live
 Workers, a pre-prod step off the live database, a release from reaching either around the
-release gate, and pre-prod from sending email. They show what the files say and what the
-Guard does; what a real run does on GitHub and Cloudflare, only a real run shows
-(docs/adr/0036-pre-prod-and-release.md).
+release gate, and pre-prod from sending email; and the rules of a versioned release: it
+names its version, the version reaches the gate before anything is built, migrated or
+deployed, the tag is made by one job that runs only after the deploy succeeded and is the
+only job whose token may write, and no workflow writes a switch store. They show what the
+files say and what the Guard does; what a real run does on GitHub and Cloudflare, only a
+real run shows (docs/adr/0036-pre-prod-and-release.md,
+docs/adr/0038-a-release-has-a-version-a-public-release-notes-page-and-a-tag.md).
 """
 
 import itertools
@@ -45,6 +49,10 @@ ON_MERGE = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 PREPROD_ONLY = "inputs.environment == 'preprod'"
 PRODUCTION_ONLY = "inputs.environment == 'production'"
 WRANGLER_ENV = "${{ inputs.environment == 'preprod' && '--env preprod' || '' }}"
+# The lowest version of the tool any line may name: from it on, the release gate and the tag
+# step read the release records through the store's log, not from their keys alone.
+TOOL_FLOOR = (9, 0, 0)
+A_VERSION = 'v1.0.0'
 A_SHA = 'a379796bf8a5fb7bcc877c2ee05ee8fc8bfa5a5e'
 ANOTHER_SHA = '036f760c2f1d4e5b6a7988776655443322110fed'
 TOKEN_SECRETS = ('CF_ACCESS_CLIENT_ID', 'CF_ACCESS_CLIENT_SECRET')
@@ -162,7 +170,7 @@ def guard(**env):
         'PATH': os.environ['PATH'], 'ENVIRONMENT': 'preprod', 'GITHUB_REF': 'refs/heads/main', 'EVENT': 'push',
         'SHA': A_SHA, 'GITHUB_SHA': A_SHA, 'GITHUB_REPOSITORY': 'akshaydev17-portfolio-apps/quiz-app',
         'CLOUDFLARE_API_TOKEN': 'token', 'CLOUDFLARE_ACCOUNT_ID': 'account',
-        'CF_ACCESS_CLIENT_ID': 'id', 'CF_ACCESS_CLIENT_SECRET': 'secret',
+        'CF_ACCESS_CLIENT_ID': 'id', 'CF_ACCESS_CLIENT_SECRET': 'secret', 'VERSION': '',
     }
     done = run_script(step, {**base, **env})
     return done.returncode, done.stdout + done.stderr
@@ -190,9 +198,36 @@ class TheTool(unittest.TestCase):
                 self.assertRegex(match.group(2), r'\Av\d+\.\d+\.\d+\Z', f'{name}: {uses}')
                 versions.add(match.group(2))
                 used.append((name, match.group(1)))
-        self.assertEqual(used, [('ci.yml', 'check-env')] + [('deploy.yml', action) for action in (
-            'release-gate', 'check-env', 'check-access', 'check-workers', 'seed', 'migrate', 'migrate', 'verify-deploy')])
+        self.assertEqual(used, [('ci.yml', 'check-env'), ('ci.yml', 'flags-check')] + [('deploy.yml', action) for action in (
+            'release-gate', 'check-env', 'check-access', 'check-workers', 'seed', 'migrate', 'migrate', 'verify-deploy')]
+            + [('release.yml', 'release-tag')])
         self.assertEqual(len(versions), 1, versions)
+        (version,) = versions
+        self.assertGreaterEqual(tuple(int(part) for part in version[1:].split('.')), TOOL_FLOOR, version)
+
+    def test_no_line_of_a_workflow_names_an_older_version_of_it_even_in_a_comment(self):
+        for name in ALL:
+            for line in (WORKFLOWS / name).read_text(encoding='utf-8').splitlines():
+                for found in re.finditer(r'my-skills-package/actions/[a-z-]+@v(\d+)\.(\d+)\.(\d+)', line):
+                    self.assertGreaterEqual(tuple(int(part) for part in found.groups()), TOOL_FLOOR, f'{name}: {line.strip()}')
+
+    def test_no_workflow_writes_a_switch_store(self):
+        # The release notes and the switch states are written by hand, with the tool's `flags`
+        # commands (README, "Releases"). No job runs one, uses an action of the tool that writes
+        # a store's log (flags-record-check, rollback), or runs a wrangler kv command.
+        for name in ALL:
+            for item in every_job_and_step(name):
+                self.assertNotIn(tool_action(item), ('flags-record-check', 'rollback', 'flags'), f'{name}: {item.get("name")}')
+                for command in commands(item):
+                    self.assertNotIn('kv', command, f'{name}: {item.get("name")}')
+                    self.assertNotIn('flags', command, f'{name}: {item.get("name")}')
+
+    def test_the_switches_are_checked_in_every_run_of_the_tests_from_the_checkout_with_no_token(self):
+        (check,) = [step for step in jobs('ci.yml')['test']['steps'] if tool_action(step) == 'flags-check']
+        self.assertNotIn('if', check)
+        self.assertNotIn('with', check)  # the checkout, and nothing else: it reads tracked files only
+        self.assertNotIn('env', check)
+        self.assertEqual(jsonc('flags.json'), {'version': 1, 'flags': {}, 'retired': []})
 
     def test_no_step_filters_or_wraps_what_the_tool_prints(self):
         # The tool prints no figure about the data itself, so its seed and migrate run as actions.
@@ -217,6 +252,9 @@ class TheTool(unittest.TestCase):
                 self.assertEqual(step['with'][key], value, step['name'])
         self.assertEqual(jobs('deploy.yml')['deploy']['env']['CLOUDFLARE_API_TOKEN'], '${{ secrets.CLOUDFLARE_API_TOKEN }}')
         self.assertEqual(jobs('deploy.yml')['deploy']['env']['CLOUDFLARE_ACCOUNT_ID'], '${{ secrets.CLOUDFLARE_ACCOUNT_ID }}')
+        (tag,) = [step for step in jobs('release.yml')['tag']['steps'] if tool_action(step) == 'release-tag']
+        for key, value in DEPLOY_TOKEN.items():
+            self.assertEqual(tag['with'][key], value)
 
     def test_check_env_reads_both_worker_configs_and_the_environments_branch_rule(self):
         in_ci = [s for s in jobs('ci.yml')['test']['steps'] if tool_action(s) == 'check-env']
@@ -252,22 +290,30 @@ class WhoStartsWhat(unittest.TestCase):
             self.assertIn('--dry-run', command)
         self.assertEqual([command[command.index('--env') + 1] for command in deploys if '--env' in command], ['preprod', 'preprod'])
 
-    def test_the_release_is_started_by_hand_with_a_commit_and_deploys_exactly_that_commit(self):
+    def test_the_release_is_started_by_hand_with_a_commit_and_a_version_and_deploys_exactly_that_commit(self):
         self.assertEqual(set(triggers('release.yml')), {'workflow_dispatch'})
-        self.assertEqual(triggers('release.yml')['workflow_dispatch']['inputs'], {
-            'sha': {'description': 'The full 40-character sha of the commit to release: the one pre-prod is running',
-                    'required': True, 'type': 'string'}})
-        (job,) = jobs('release.yml').values()
+        inputs = triggers('release.yml')['workflow_dispatch']['inputs']
+        self.assertEqual(set(inputs), {'sha', 'version'})
+        self.assertEqual(inputs['sha'], {'description': 'The full 40-character sha of the commit to release: the one pre-prod is running',
+                                         'required': True, 'type': 'string'})
+        # GitHub refuses a run with no version; the Guard refuses an empty one (TheGuard).
+        self.assertEqual((inputs['version']['required'], inputs['version']['type']), (True, 'string'))
+        self.assertNotIn('default', inputs['version'])
+        self.assertEqual(list(jobs('release.yml')), ['production', 'tag'])
+        job = jobs('release.yml')['production']
         self.assertEqual(job['uses'], DEPLOY)
-        self.assertEqual(job['with'], {'environment': 'production', 'sha': '${{ inputs.sha }}'})
+        self.assertEqual(job['with'], {'environment': 'production', 'sha': '${{ inputs.sha }}', 'version': '${{ inputs.version }}'})
+        self.assertNotIn('if', job)
 
     def test_every_call_of_the_deploy_is_by_ci_for_pre_prod_or_by_the_release(self):
         calls = [(name, job['with']['environment']) for name in ALL for job in jobs(name).values() if job.get('uses') == DEPLOY]
         self.assertEqual(calls, [('ci.yml', 'preprod'), ('release.yml', 'production')])
-        # No job names the production environment itself: the only way into it is the deploy's
-        # one job, which takes its environment from the input the Guard checks.
+        # The only job that deploys is the deploy's one job, which takes its environment from
+        # the input the Guard checks. One other job names an environment: the release's tag
+        # job, `production`, for the deploy token it reads Cloudflare with (TheTag). No job
+        # but the deploy's can name `preprod`, whose deployment records the gate reads.
         environments = {name: [job['environment'] for job in jobs(name).values() if 'environment' in job] for name in ALL}
-        self.assertEqual(environments, {'ci.yml': [], 'deploy.yml': ['${{ inputs.environment }}'], 'release.yml': []})
+        self.assertEqual(environments, {'ci.yml': [], 'deploy.yml': ['${{ inputs.environment }}'], 'release.yml': ['production']})
 
     def test_a_manual_run_of_the_deploy_offers_pre_prod_only(self):
         self.assertEqual(set(triggers('deploy.yml')), {'workflow_dispatch', 'workflow_call'})
@@ -294,6 +340,13 @@ class WhoStartsWhat(unittest.TestCase):
         for name in ALL:
             self.assertEqual(workflow(name)['permissions'], {'contents': 'read'})
 
+    def test_the_tag_job_is_the_only_job_whose_token_may_write_and_it_may_write_contents_only(self):
+        may = {(name, job_name): job['permissions'] for name in ALL for job_name, job in jobs(name).items() if 'permissions' in job}
+        writers = {key: value for key, value in may.items() if 'write' in value.values()}
+        self.assertEqual(writers, {('release.yml', 'tag'): {'contents': 'write'}})
+        # A job with no `permissions` of its own takes the workflow's, which is read-only (above).
+        self.assertEqual([(name, job_name) for name in ALL for job_name, job in jobs(name).items() if 'permissions' not in job], [('ci.yml', 'test')])
+
 
 class TheGuard(unittest.TestCase):
     def assertRefused(self, said, **env):
@@ -305,6 +358,7 @@ class TheGuard(unittest.TestCase):
     def test_it_is_the_first_step_and_sees_the_event_that_started_the_run(self):
         step = deploy_steps()[0]
         self.assertEqual(step['env']['EVENT'], '${{ github.event_name }}')
+        self.assertEqual(step['env']['VERSION'], '${{ inputs.version }}')
         for name in TOKEN_SECRETS:
             self.assertEqual(step['env'][name], f"${{{{ inputs.environment == 'preprod' && secrets.{name} || '' }}}}")
 
@@ -316,10 +370,28 @@ class TheGuard(unittest.TestCase):
         for event in ('push', 'pull_request', 'schedule', 'workflow_call', ''):
             self.assertRefused('change only in a release a person starts by hand', ENVIRONMENT='production', EVENT=event)
 
-    def test_a_release_started_by_hand_may_go_on_to_the_gate(self):
-        self.assertEqual(guard(ENVIRONMENT='production', EVENT='workflow_dispatch', CF_ACCESS_CLIENT_ID='', CF_ACCESS_CLIENT_SECRET=''), (0, ''))
+    def test_a_release_started_by_hand_with_a_version_may_go_on_to_the_gate(self):
+        release = {'ENVIRONMENT': 'production', 'EVENT': 'workflow_dispatch', 'VERSION': A_VERSION}
+        self.assertEqual(guard(**release, CF_ACCESS_CLIENT_ID='', CF_ACCESS_CLIENT_SECRET=''), (0, ''))
         # An older commit of main: the gate, not the Guard, decides whether pre-prod runs it.
-        self.assertEqual(guard(ENVIRONMENT='production', EVENT='workflow_dispatch', SHA=ANOTHER_SHA)[0], 0)
+        self.assertEqual(guard(**release, SHA=ANOTHER_SHA)[0], 0)
+        # Whether the text is a version, and the one pre-prod recorded, is the gate's to say too.
+        self.assertEqual(guard(**{**release, 'VERSION': '1.0'})[0], 0)
+
+    def test_a_release_with_no_version_is_refused_before_the_gate(self):
+        # Asked with none, the gate passes for as long as live's record holds no version: the
+        # case at the first versioned release. So the refusal is here, in the step before it.
+        self.assertRefused('A release names its version, as vX.Y.Z', ENVIRONMENT='production', EVENT='workflow_dispatch')
+        self.assertRefused('None was given.', ENVIRONMENT='production', EVENT='workflow_dispatch', VERSION='')
+        self.assertLess(index_of(named('Guard')), index_of(lambda s: tool_action(s) == 'release-gate'))
+
+    def test_a_pre_prod_deploy_has_no_version_and_needs_none(self):
+        self.assertEqual(guard(VERSION=''), (0, ''))
+        self.assertEqual(jobs('ci.yml')['deploy-preprod']['with'], {'environment': 'preprod', 'sha': '${{ github.sha }}'})
+        self.assertEqual(triggers('deploy.yml')['workflow_call']['inputs']['version'], {
+            'description': "For production: the release's version, as vX.Y.Z, the one pre-prod's release record holds this commit under",
+            'type': 'string', 'required': False, 'default': ''})
+        self.assertNotIn('version', triggers('deploy.yml')['workflow_dispatch']['inputs'])  # a manual run offers pre-prod only
 
     def test_no_other_environment(self):
         for environment in ('', 'staging', 'Production', 'preprod production'):
@@ -338,7 +410,8 @@ class TheGuard(unittest.TestCase):
     def test_both_deploy_secrets(self):
         for missing in ('CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'):
             self.assertRefused('must both be set in the preprod environment', **{missing: ''})
-            self.assertRefused('must both be set in the production environment', ENVIRONMENT='production', EVENT='workflow_dispatch', **{missing: ''})
+            self.assertRefused('must both be set in the production environment', ENVIRONMENT='production', EVENT='workflow_dispatch',
+                               VERSION=A_VERSION, **{missing: ''})
 
     def test_pre_prod_needs_the_service_token_or_its_pages_could_not_be_checked(self):
         for missing in TOKEN_SECRETS:
@@ -378,7 +451,7 @@ class TheDatabases(unittest.TestCase):
         (seed,) = tool_steps('seed')  # the action takes no environment: it writes only the twin
         self.assertEqual(seed['if'], f'{PREPROD_ONLY} && inputs.refresh')
         self.assertNotIn('env', seed['with'])
-        self.assertEqual(set(triggers('deploy.yml')['workflow_call']['inputs']), {'environment', 'sha'})  # so no called deploy can ask for it
+        self.assertEqual(set(triggers('deploy.yml')['workflow_call']['inputs']), {'environment', 'sha', 'version'})  # so no called deploy can ask for it
 
     def test_each_migrate_step_has_its_environment_written_out(self):
         preprod, production = tool_steps('migrate')
@@ -488,14 +561,67 @@ class NoMailFromPreProd(unittest.TestCase):
         self.assertEqual(re.findall(r'https?://[^\s"\']+', step['run']), ['https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database?per_page=1'])
 
 
+class TheTag(unittest.TestCase):
+    """release.yml's second job: the tag vX.Y.Z at the released commit, after a deploy that succeeded."""
+
+    def job(self):
+        return jobs('release.yml')['tag']
+
+    def test_it_runs_only_after_the_deploy_job_succeeded(self):
+        self.assertEqual(self.job()['needs'], 'production')
+        # No `if`: a job that needs another runs only when that one succeeded. An `if` with
+        # always() or failure() would tag a release that did not happen.
+        self.assertNotIn('if', self.job())
+        for step in self.job()['steps']:
+            self.assertNotIn('if', step)
+            self.assertNotIn('continue-on-error', step)
+        self.assertNotIn('continue-on-error', self.job())
+
+    def test_it_is_three_steps_and_runs_no_file_of_the_commit(self):
+        checkout, node, tag = self.job()['steps']
+        self.assertEqual(checkout['uses'].split('@')[0], 'actions/checkout')
+        # the released commit, with main and the tags the step compares it with
+        self.assertEqual(checkout['with'], {'ref': '${{ inputs.sha }}', 'fetch-depth': 0})
+        self.assertEqual(node['uses'].split('@')[0], 'actions/setup-node')
+        self.assertEqual(tool_action(tag), 'release-tag')
+        self.assertEqual(tag['with'], {'sha': '${{ inputs.sha }}', 'version': '${{ inputs.version }}', **DEPLOY_TOKEN})
+        for step in self.job()['steps']:
+            self.assertNotIn('run', step)
+
+    def test_it_reads_cloudflare_with_the_live_environments_deploy_token(self):
+        self.assertEqual(self.job()['environment'], 'production')
+        self.assertEqual(self.job()['runs-on'], 'ubuntu-latest')
+        self.assertNotIn('env', self.job())
+
+    def test_no_other_step_of_any_workflow_can_push(self):
+        for name in ALL:
+            for job_name, job in jobs(name).items():
+                for step in job.get('steps', []):
+                    for command in commands(step):
+                        self.assertFalse(command[:1] == ['git'] and ('push' in command or 'tag' in command), f'{name}: {step.get("name")}')
+                    if (name, job_name) != ('release.yml', 'tag'):
+                        self.assertNotEqual(tool_action(step), 'release-tag', f'{name}: {job_name}')
+
+
 class TheDeploy(unittest.TestCase):
     def test_the_gate_sits_in_the_job_that_deploys_before_any_step_that_runs_a_file_of_the_commit(self):
         gate = index_of(lambda s: tool_action(s) == 'release-gate')
         before = deploy_steps()[:gate]
         self.assertEqual([s.get('name') or s['uses'].split('@')[0] for s in before], ['Guard', 'actions/checkout'])
         self.assertEqual(deploy_steps()[gate]['if'], PRODUCTION_ONLY)
-        self.assertEqual(deploy_steps()[gate]['with']['sha'], '${{ env.SHA }}')
+        self.assertEqual(deploy_steps()[gate]['with'], {'sha': '${{ env.SHA }}', 'version': '${{ inputs.version }}', **DEPLOY_TOKEN})
         self.assertEqual(before[1]['with'], {'ref': '${{ env.SHA }}'})
+
+    def test_the_version_reaches_a_program_only_as_an_input_or_an_environment_variable(self):
+        # Never as text in a script: what a person typed into the release form is not shell.
+        holders = []
+        for name in ALL:
+            for job_name, job in jobs(name).items():
+                for step in job.get('steps', []):
+                    self.assertNotIn('inputs.version', step.get('run', ''), f'{name}: {step.get("name")}')
+                    holders += [(name, step.get('name')) for where in ('with', 'env') if 'inputs.version' in str(step.get(where, {}))]
+        self.assertEqual(holders, [('deploy.yml', 'Guard'), ('deploy.yml', 'Release gate (production)'),
+                                   ('release.yml', 'Tag the released commit with its version')])
 
     def test_it_checks_builds_migrates_deploys_confirms_and_then_smoke_checks_in_that_order(self):
         order = [index_of(p) for p in (

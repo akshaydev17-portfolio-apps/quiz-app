@@ -9,6 +9,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { NO_NOTES } from './release-notes-slot.mjs';
 
 const out = join(dirname(fileURLToPath(import.meta.url)), 'out');
 // The shared token names (site-themes' catalogue).
@@ -49,7 +50,7 @@ test('no exported page carries a theme boot script or theme tokens of its own', 
 // it as their Suspense fallback), so site-shell finds the site path slot in each.
 const MASTHEAD_PAGES = ['index.html', 'set.html', 'play.html', 'results.html', 'history.html', 'admin.html', 'admin/edit.html',
   'admin/evaluators.html',
-  'view.html', 'signin.html'];
+  'view.html', 'signin.html', 'release-notes.html'];
 
 test('every page declares the tab icon inline, so it never requests a path outside /quiz', () => {
   for (const file of pages()) {
@@ -79,8 +80,8 @@ test('every page\'s masthead has one site path slot, empty until site-shell fill
 
 // The pages a signed-out visitor can reach prerender neither set of masthead links: which one
 // applies is known only once /me answers, so neither History/Sign out nor Sign in flashes wrongly.
-test('the home page and View prerender no sign-in links; protected pages keep History and Sign out', () => {
-  for (const name of ['index.html', 'view.html', 'signin.html']) {
+test('the home page, View and the release notes prerender no sign-in links; protected pages keep History and Sign out', () => {
+  for (const name of ['index.html', 'view.html', 'signin.html', 'release-notes.html']) {
     const html = readFileSync(join(out, name), 'utf8');
     assert.equal(/>(History|Sign out|Sign in)</.test(html), false, `${name}: no masthead links before /me answers`);
   }
@@ -89,6 +90,29 @@ test('the home page and View prerender no sign-in links; protected pages keep Hi
     assert.match(html, />History</, name);
     assert.match(html, />Sign out</, name);
   }
+});
+
+// The release-notes page is built with one line where its notes go; worker.js replaces that
+// exact text with the notes of the switch store (release-notes.js). So the export must hold
+// it once, byte for byte, inside the page's place for the notes, and in no other page.
+test('the release-notes page is built with the one line the Worker replaces, once, in its place for the notes', () => {
+  const html = readFileSync(join(out, 'release-notes.html'), 'utf8');
+  assert.equal(html.split(NO_NOTES).length - 1, 1, 'the line, exactly once');
+  assert.ok(html.includes(`<div class="relnotes" data-notes-slot="">${NO_NOTES}</div>`), 'inside the place the page reads its notes from');
+  assert.match(html, /<h2 class="hl">Release notes<\/h2>/);
+  assert.equal(/v\d+\.\d+\.\d+/.test(html.split('<body')[1].split('<script')[0]), false, 'no version is built into the page: the notes are the store\'s');
+  for (const file of pages()) {
+    if (relative(out, file) !== 'release-notes.html') assert.equal(readFileSync(file, 'utf8').includes('data-release-notes'), false, relative(out, file));
+  }
+});
+
+// A plain link, not a <Link>: following it loads the page from the Worker, which is what
+// writes the notes into it, and asks for no /quiz/release-notes.txt, which a signed-out
+// visitor of the live host could not be given (docs/adr/0038).
+test('the quiz home links the release notes at its foot with a plain link to /quiz/release-notes', () => {
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  assert.ok(html.includes('<footer class="pagefoot"><a class="linkbtn" href="/quiz/release-notes">Release notes</a></footer>'));
+  assert.equal(html.split('release-notes').length - 1, 1, 'named once in the page as built: nothing prefetches its page data');
 });
 
 test('the CSS declares the shared tokens only in the :where(:root) Classic Light fallback', () => {

@@ -10,7 +10,9 @@ GitHub's runners with a 403 and no redirect to the Access login, so a curl
 check cannot pass in CI. The deploy token needs the account permission
 "Access: Apps and Policies Read" (docs/deploy.md §E).
 
-The rules (docs/adr/0009-signed-out-view-via-access-bypass.md):
+The rules (docs/adr/0009-signed-out-view-via-access-bypass.md; the release-notes
+page joined the public list with
+docs/adr/0038-a-release-has-a-version-a-public-release-notes-page-and-a-tag.md):
 
 1. Every PROTECTED path resolves to an Access application with an Allow
    policy and no Bypass policy.
@@ -71,12 +73,15 @@ PROTECTED_PATHS = [
 ]
 
 # The only destinations a Bypass application may hold: the list page, the View
-# page, their Next.js page data, the static code, and the read-only public API.
+# page, their Next.js page data, the release-notes page, the static code, and
+# the read-only public API. The release-notes page has no page data here: the
+# app links it with a plain link, which loads the page (ADR 0038).
 PUBLIC_DESTINATIONS = [
     "/quiz",
     "/quiz/index.txt",
     "/quiz/view",
     "/quiz/view.txt",
+    "/quiz/release-notes",
     "/quiz/_next/*",
     "/quiz/api/public/*",
 ]

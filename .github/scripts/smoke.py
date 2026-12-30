@@ -18,7 +18,11 @@ passes it. deploy.yml runs this after every pre-prod deploy.
   5. /quiz/api/public/topics, the read-only list the API gives with nobody signed in,
      answers 200 with a JSON object holding a "topics" list: the API Worker read its
      database. Nothing of the answer is printed;
-  6. /quizfoo, which the route quiz* also catches, is not answered with a Quiz Room page.
+  6. /quiz/release-notes answers 200 with its page, composed, holding exactly one place
+     for the release notes: either the Worker's list of them, read from pre-prod's switch
+     store, or the line the page is built with while nothing is recorded. Which of the two
+     is printed; no line of the notes is;
+  7. /quizfoo, which the route quiz* also catches, is not answered with a Quiz Room page.
 
 A new deployment is given 180 seconds to start answering: until then the
 first page is asked again while it is not the page, and a later request while it is
@@ -45,6 +49,9 @@ SHELL_APP = 'app=quiz'
 # What site-shell-preprod adds to every page it composes (site-themes, shell/preprod.ts).
 RIBBON = re.compile(r'<style data-site-shell>[^<]*PRE-PROD')
 CHUNK = re.compile(r'"(/quiz/_next/static/[^"]+\.js)"')
+# The one place a release-notes page has for its notes (frontend/release-notes.js): the
+# list the Worker writes from the switch store, or the line the page is built with.
+NOTES_PLACE = re.compile(r'<(ol|p) class="(?:notes|none)" data-release-notes>')
 SIGN_IN_REQUIRED = {'error': 'sign-in required'}
 ACCESS_HEADERS = {'CF_ACCESS_CLIENT_ID': 'CF-Access-Client-Id', 'CF_ACCESS_CLIENT_SECRET': 'CF-Access-Client-Secret'}
 USER_AGENT = 'quiz-app-smoke/1'
@@ -149,6 +156,25 @@ def page_problem(res):
     return None
 
 
+def notes_problem(res):
+    """Why an answer is not the composed release-notes page with one place for its notes, or None."""
+    problem = page_problem(res)
+    if problem:
+        return problem
+    places = NOTES_PLACE.findall(res.text)
+    if len(places) != 1:
+        return f'{len(places)} places for the release notes in the page, not one'
+    return None
+
+
+def notes_state(res):
+    """In a few words, what the page's place for the notes holds. Never a line of them."""
+    places = NOTES_PLACE.findall(res.text)
+    if len(places) != 1:
+        return 'not read'
+    return 'the notes of pre-prod\'s store' if places[0] == 'ol' else 'no notes: nothing is recorded in pre-prod\'s store, or it could not be read'
+
+
 def api_refuses_nobody(res):
     """Why an answer is not the API Worker's own 401 for a request with no identity, or None."""
     if res.status == 200:
@@ -214,6 +240,10 @@ def run(client, wait=180, pause=5, log=print):
         check(f'{path} answers the service token 401, as nobody', api_refuses_nobody(settled(path)))
     check(f'{APP}/api/public/topics answers with the public list, read from the database',
           public_list_problem(settled(f'{APP}/api/public/topics')))
+
+    notes = settled(f'{APP}/release-notes')
+    check(f'{APP}/release-notes is its page, composed by site-shell-preprod, with one place for the notes', notes_problem(notes))
+    log(f'       ({APP}/release-notes shows {notes_state(notes)})')
 
     outside = client.get(f'{APP}foo')
     check(f'{APP}foo is outside the app and is not answered with its page',

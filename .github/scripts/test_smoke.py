@@ -5,7 +5,7 @@ Run: python3 -B .github/scripts/test_smoke.py
 The stand-in is a local HTTP server that answers the way the pre-prod host is meant to: it
 lets nothing through without the service token's two headers and then serves the pages
 composed with the PRE-PROD ribbon, an API that answers 401 to a request with no identity,
-and the API's public list. Each test
+the API's public list, and the release-notes page. Each test
 breaks one thing and the check must fail on it.
 
 These show what smoke.py does with an answer. That the real host gives these answers,
@@ -30,12 +30,15 @@ GATE = smoke.access_headers(TOKEN)
 LOGIN = 'https://team.cloudflareaccess.com/cdn-cgi/access/login/host'
 CHUNK = '/quiz/_next/static/chunks/webpack-0123456789abcdef.js'
 RIBBON = '<style data-site-shell>html::before{content:"PRE-PROD"}</style>'
-PREPROD_PATHS = ['/quiz', CHUNK, '/quiz/play', '/quiz/api/me', '/quiz/api/attempts', '/quiz/api/public/topics', '/quizfoo']
+PREPROD_PATHS = ['/quiz', CHUNK, '/quiz/play', '/quiz/api/me', '/quiz/api/attempts', '/quiz/api/public/topics', '/quiz/release-notes', '/quizfoo']
+# The page's place for its notes, as built and as the Worker writes it (frontend/release-notes.js).
+NO_NOTES = '<p class="none" data-release-notes>No release notes yet.</p>'
+SOME_NOTES = '<ol class="notes" data-release-notes>\n<li><h3>v1.0.0 · 30 December 2026</h3><ul><li>A line of the notes.</li></ul></li>\n</ol>'
 
 
-def page(ribbon):
+def page(ribbon, body=''):
     return (f'<!DOCTYPE html><html><head><title>The Quiz Room</title>{RIBBON if ribbon else ""}</head>'
-            f'<body><script src="{CHUNK}" async=""></script></body></html>')
+            f'<body>{body}<script src="{CHUNK}" async=""></script></body></html>')
 
 
 class StandIn:
@@ -70,9 +73,9 @@ class StandIn:
     def has(self, fault):
         return fault in self.faults
 
-    def html(self):
+    def html(self, body=''):
         composed = {} if self.has('not_composed') else {'x-site-shell': 'b1d2; app=quiz'}
-        return 200, {'content-type': 'text/html; charset=utf-8', **composed}, page(not self.has('wrong_shell')).encode()
+        return 200, {'content-type': 'text/html; charset=utf-8', **composed}, page(not self.has('wrong_shell'), body).encode()
 
     def answer(self, path, headers):
         login = 302, {'location': LOGIN}, b''
@@ -108,6 +111,14 @@ class StandIn:
             if self.has('play_404'):
                 return not_found
             return self.html()
+        if path == '/quiz/release-notes':
+            if self.has('notes_404'):
+                return not_found
+            if self.has('notes_no_place'):
+                return self.html()
+            if self.has('notes_twice'):
+                return self.html(f'<div class="relnotes">{SOME_NOTES}{NO_NOTES}</div>')
+            return self.html(f'<div class="relnotes">{SOME_NOTES if self.has("notes_recorded") else NO_NOTES}</div>')
         if path == '/quizfoo' and self.has('outside_served'):
             return self.html()
         return not_found
@@ -138,6 +149,15 @@ class Passes(Case):
         failed, lines, deployment = self.check()
         self.assertEqual(failed, 0, '\n'.join(lines))
         self.assertEqual([path for path, _ in deployment.seen], PREPROD_PATHS)
+        self.assertIn('       (/quiz/release-notes shows no notes: nothing is recorded in pre-prod\'s store, or it could not be read)', lines)
+
+    def test_a_deployment_whose_store_holds_notes_and_says_which_without_a_line_of_them(self):
+        failed, lines, _ = self.check(['notes_recorded'])
+        self.assertEqual(failed, 0, '\n'.join(lines))
+        self.assertIn('       (/quiz/release-notes shows the notes of pre-prod\'s store)', lines)
+        for line in lines:
+            self.assertNotIn('A line of the notes.', line)
+            self.assertNotIn('v1.0.0', line)
 
 
 class Fails(Case):
@@ -179,6 +199,15 @@ class Fails(Case):
     def test_a_public_answer_that_is_not_the_list(self):
         self.assertFails('public_not_the_list', 'not a JSON object with a "topics" list (200, application/json)')
 
+    def test_the_release_notes_page_not_served(self):
+        self.assertFails('notes_404', '/quiz/release-notes is its page', 'not the Quiz Room page (404, text/html)')
+
+    def test_a_release_notes_page_with_no_place_for_the_notes(self):
+        self.assertFails('notes_no_place', '0 places for the release notes in the page, not one')
+
+    def test_a_release_notes_page_holding_the_notes_and_the_line_it_was_built_with(self):
+        self.assertFails('notes_twice', '2 places for the release notes in the page, not one')
+
     def test_a_path_outside_the_app_served_as_the_app(self):
         self.assertFails('outside_served', '/quizfoo is outside the app', 'answered with a Quiz Room page')
 
@@ -201,7 +230,7 @@ class ANewDeployment(Case):
         return smoke.run(smoke.Client(deployment.base, GATE, timeout=10), wait=5, pause=0.01, log=lines.append), lines, deployment
 
     def test_a_request_answered_404_at_first_is_asked_again(self):
-        for path in ('/quiz', CHUNK, '/quiz/play', '/quiz/api/me', '/quiz/api/public/topics'):
+        for path in ('/quiz', CHUNK, '/quiz/play', '/quiz/api/me', '/quiz/api/public/topics', '/quiz/release-notes'):
             failed, lines, deployment = self.settling(path, 3)
             self.assertEqual(failed, 0, f'{path}\n' + '\n'.join(lines))
             self.assertEqual([seen for seen, _ in deployment.seen].count(path), 4, path)
