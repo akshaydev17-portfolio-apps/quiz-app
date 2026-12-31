@@ -116,11 +116,11 @@ jobs:
       # The released commit, with main and every tag: the step checks that the commit is on
       # origin/main and that no such tag exists. The job needed the deploy job, whose Guard
       # refused any sha that is not 40 hex characters.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha }}
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Tag the released commit with its version

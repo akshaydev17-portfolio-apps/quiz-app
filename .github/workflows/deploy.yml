@@ -239,7 +239,7 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.SHA }}
 
@@ -264,13 +264,13 @@ jobs:
 
       # wrangler is pinned as an exact devDependency in frontend/package.json; the frontend
       # install below puts that version where the frontend deploy finds it.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
 
       # allow-cron and allowed-destination: as in ci.yml. The every-minute job runs in
       # pre-prod, and pre-prod's send_email binding may name one address only, one nothing
