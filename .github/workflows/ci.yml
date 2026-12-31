@@ -30,9 +30,9 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -58,7 +58,7 @@ jobs:
           allowed-destination: nobody@preprod.invalid
 
       # ── backend ──────────────────────────────────────────────────────────
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
 
       # `uv sync` then `uv run`, not `uvx --with pytest`: this resolves the
       # project's own dev dependency group, which is what provides pywrangler.
@@ -166,7 +166,7 @@ jobs:
       # running, site-shell throwing). site-themes is public,
       # and its main branch is what deploys site-shell. `build`, not
       # `build:check`: wrangler.jsonc serves out/, which only `build` writes.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           repository: akshaydev17-portfolio-apps/site-themes
           ref: main
