@@ -124,7 +124,7 @@ jobs:
         with:
           node-version: 22
       - name: Tag the released commit with its version
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/release-tag@v9.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/release-tag@v10.0.0
         with:
           sha: ${{ inputs.sha }}
           version: ${{ inputs.version }}
