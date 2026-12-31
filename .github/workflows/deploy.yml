@@ -255,7 +255,7 @@ jobs:
       # and writes neither.
       - name: Release gate (production)
         if: inputs.environment == 'production'
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/release-gate@v9.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/release-gate@v10.0.0
         with:
           sha: ${{ env.SHA }}
           version: ${{ inputs.version }}
@@ -276,7 +276,7 @@ jobs:
       # pre-prod, and pre-prod's send_email binding may name one address only, one nothing
       # can be delivered to.
       - name: Refuse a config whose pre-prod environment could touch a live resource
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-env@v9.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-env@v10.0.0
         with:
           domain: ${{ env.DOMAIN }}
           allow-cron: '* * * * *'
@@ -284,7 +284,7 @@ jobs:
 
       - name: Refuse to deploy unless the pre-prod hostname is behind its sign-in app (preprod)
         if: inputs.environment == 'preprod'
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-access@v9.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-access@v10.0.0
         with:
           env: preprod
           domain: ${{ env.DOMAIN }}
@@ -356,7 +356,7 @@ jobs:
       # Workers here, before anything is copied or migrated. `portfolio-app bootstrap`
       # made them and waited. It reads the API and changes nothing.
       - name: Cloudflare must already report both Workers this run deploys
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-workers@v9.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/check-workers@v10.0.0
         with:
           env: ${{ env.ENVIRONMENT }}
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -368,7 +368,7 @@ jobs:
       # is replaced by a placeholder, and the tool refuses to copy anything without it.
       - name: Replace the pre-prod database with a copy of the live one (preprod, on request)
         if: inputs.environment == 'preprod' && inputs.refresh
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/seed@v9.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/seed@v10.0.0
         with:
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -384,7 +384,7 @@ jobs:
       # run every migration is pending, so the first run makes the first copy.
       - name: Apply pending migrations to the pre-prod database (preprod)
         if: inputs.environment == 'preprod'
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v9.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v10.0.0
         with:
           env: preprod
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -396,7 +396,7 @@ jobs:
       # copies nothing, so it is not given the owner's address and the tool does not read it.
       - name: Apply pending migrations to the live database (production)
         if: inputs.environment == 'production' && github.event_name == 'workflow_dispatch'
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v9.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/migrate@v10.0.0
         with:
           env: production
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -422,7 +422,7 @@ jobs:
           npx wrangler deploy $WRANGLER_ENV --tag "$SHA" --message "$SHA"
 
       - name: Cloudflare must say both Workers are running this commit
-        uses: akshaydev17-portfolio-apps/my-skills-package/actions/verify-deploy@v9.0.0
+        uses: akshaydev17-portfolio-apps/my-skills-package/actions/verify-deploy@v10.0.0
         with:
           env: ${{ env.ENVIRONMENT }}
           sha: ${{ env.SHA }}
